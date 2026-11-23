@@ -1,12 +1,17 @@
-# Secrets & Environment
-.env
-.env.*
+# Secrets & local environment (never commit real values; see quickstart.md §2)
+.env*
 !.env.example
+.local/
 *.pem
 *.key
+*.p12
+*service-account*.json
+.claude/settings.local.json
 
-# Go
+# Go build artifacts & binaries
 /bin/
+**/bin/
+services/collector-go/collector
 *.exe
 *.exe~
 *.dll
@@ -15,6 +20,7 @@
 *.test
 *.out
 coverage.txt
+*.coverprofile
 
 # Python
 __pycache__/
@@ -22,21 +28,29 @@ __pycache__/
 *$py.class
 .venv/
 venv/
+build/
+dist/
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
 
 # Terraform
 **/.terraform/*
-*.tfstate
-*.tfstate.*
+*.tfstate*
 crash.log
+crash.*.log
 *.tfvars
 *.tfvars.json
+*.tfplan
 override.tf
 override.tf.json
+*_override.tf
+*_override.tf.json
 
 # IDE & OS
 .vscode/*
@@ -45,3 +59,5 @@ override.tf.json
 .idea/
 .DS_Store
 Thumbs.db
+*.swp
+*.tmp

@@ -25,11 +25,52 @@ Builder rules:
 5. **TDD is non-negotiable**: for every test task (`T012`, `T015`, `T018`, `T019`, `T021`, `T023`, `T026`–`T028`, `T034`, `T036`–`T038`, `T042`, `T044`–`T045`, `T048`), write the test, run it, and confirm it **fails for the right reason** before touching the implementation file.
 6. **Verify before claiming done**: run the relevant quality gates (below) and show the real output. A task is only `[X]` when its tests and gates pass.
 7. **Spec Kit execution**: when asked to implement, read and follow `.agents/skills/speckit-implement/SKILL.md` (it runs `check-prerequisites.ps1 -Json -RequireTasks -IncludeTasks`, gates on checklists, and walks `tasks.md`).
-8. **Git**: work on the feature branch `001-game-price-radar` (not `main`). Commit only when the user asks. Use Conventional Commits in English referencing task IDs, e.g. `feat(collector-go): add exact string-to-cents parser (T036, T039)`.
+8. **Git**: work on the feature branch `001-game-price-radar` (not `main`). The user has durably authorized **one commit at the end of each completed `tasks.md` phase (or batch of tasks)**, made only after the Phase-End Protocol below passes; any other commit, and every `git push` / PR, still requires an explicit request. **Commit ownership:** the Architect (agy) commits its own changes (design artifacts, `GEMINI.md`, etc.) by itself; you commit **only files you changed** — stage paths explicitly (never `git add -A` / `git add .`), and if you find uncommitted design-artifact changes in the tree, leave them alone and mention them to the user. Use Conventional Commits in English referencing task IDs, e.g. `feat(collector-go): add exact string-to-cents parser (T036, T039)`.
+
+## Skills & MCP Tooling (use proactively — do not wait to be asked)
+
+### MCP servers
+
+| Need | Tool | Rule |
+| --- | --- | --- |
+| Library / framework / SDK / CLI / cloud API docs (Go stdlib, `cloud.google.com/go/*`, `x/time/rate`, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, asyncpg, structlog, google-auth, pytest-asyncio, Terraform `google` provider, GitHub Actions, n8n, golangci-lint, ruff, mypy, Trivy, etc.) | **context7** (`mcp__context7__resolve-library-id` → `mcp__context7__query-docs`) | Call it **before** writing code or config that depends on a library/platform API, when choosing versions, and when debugging library-specific errors — even for APIs you think you know. Prefer it over web search. If docs contradict `plan.md`/`contracts/`, escalate (Builder rule 3) instead of silently adapting. |
+| GitHub repo state: PRs, issues, CI status, reviews, remote files | **github** (`mcp__github__*`) or `gh` CLI | Read-only use is free. Creating PRs/issues/comments, pushing or merging only on explicit user request. |
+| Driving a browser (e.g. checking the n8n UI, verifying a deployed endpoint page) | **playwright** (`mcp__playwright__*`) | Only when a real browser is needed; prefer `curl`/tests for APIs. |
+| Editor diagnostics after edits | **ide** (`mcp__ide__getDiagnostics`) | Quick sanity check; never a substitute for the Quality Gates. |
+
+### Superpowers skills (invoke via the Skill tool)
+
+| Situation | Skill |
+| --- | --- |
+| Starting implementation of a task/phase | `superpowers:executing-plans` (inline) or `superpowers:subagent-driven-development` (independent `[P]` tasks), always together with `.agents/skills/speckit-implement/SKILL.md` |
+| Any test task or production code (TDD, Builder rule 5) | `superpowers:test-driven-development` |
+| Independent `[P]` tasks with no shared state | `superpowers:dispatching-parallel-agents` |
+| Any failing test, gate error, or unexpected behavior | `superpowers:systematic-debugging` (before proposing fixes) |
+| About to mark `[X]`, claim "done/passing", or commit | `superpowers:verification-before-completion` |
+| End of a phase / batch of tasks | `superpowers:requesting-code-review` |
+| Receiving review feedback (from the review agent or the user) | `superpowers:receiving-code-review` |
+| All 61 tasks done, branch ready to integrate | `superpowers:finishing-a-development-branch` (user decides merge/PR) |
+| Security-sensitive changes (OIDC, auth, IAM, secrets, WIF) | `security-review` skill before the phase commit |
+
+Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`) are **not** used for Spec Kit features — the design is owned by the Architect. Use them only if the user explicitly asks for new design work outside `specs/`.
+
+### Phase-End Protocol (default at the end of every `tasks.md` phase or batch of tasks)
+
+1. **Verify** — invoke `superpowers:verification-before-completion`; run every Quality Gate that applies to the touched areas (plus the phase checkpoint in `tasks.md`) and show the real output. Any failure → `superpowers:systematic-debugging`, fix, re-run.
+2. **Review** — invoke `superpowers:requesting-code-review` on the phase diff; process findings with `superpowers:receiving-code-review`; fix valid issues and re-run step 1. Add `security-review` when the phase touches auth/IAM/secrets.
+3. **Compliance** — write the explicit Constitution Principles I–VI compliance check for the phase.
+4. **Mark & commit** — mark the phase's tasks `[X]` in `tasks.md`, then make **one** Conventional Commit for the phase (English, task IDs, attribution trailer). Do not push.
+5. **Report** — summarize to the user in PT-BR: tasks done, gate results, review findings and how they were handled, commit hash, next phase.
 
 ## Project Status
 
-- **Stage:** Phase 1 design is complete (spec, research, plan, data model, contracts, TDD task breakdown). **Implementation has not started** — no services, tests, CI, or Terraform exist yet. Next step is `tasks.md` Phase 1 (Setup, `T001`–`T007`).
+- **Stage:** Phase 1 design is complete. **Implementation is in progress** — `tasks.md` Phase 1 (Setup, `T001`–`T007`) is done and marked `[X]`, but its files are **not committed yet** (pending the Phase-End Protocol commit). Next step is Phase 2 (Foundational, `T008`–`T020`: analytics-py config, logging, DB base, PG test harness, migrations, schemas, deal engine). Always re-check `tasks.md` `[X]` marks and `git status` for the real state — this line can lag behind.
+- **What exists now (Phase 1 output):**
+  - `LICENSE` (Apache 2.0), `docker-compose.yml` (PostgreSQL 16 + Pub/Sub emulator), root `.gitignore` (covers `.env*`, caches, `*.tfstate*`).
+  - `services/analytics-py/` — `pyproject.toml` (Python `>=3.12`, managed with `uv`, `uv.lock` committed), empty package `src/spawnops_analytics/` (`__init__.py`, `py.typed`), `.dockerignore`. No modules, tests, Alembic, or Dockerfile yet.
+  - `services/collector-go/` — `go.mod` (module `github.com/Jos3Vitor34/spawn-ops/services/collector-go`, `go 1.26.0`), `go.sum`, `.golangci.yml`, `.dockerignore`. No Go source yet.
+  - `.github/workflows/ci.yml` (all gates + scanners) and `deploy.yml` (keyless WIF deploy).
+  - `infra/terraform/{modules,environments/prod}/` and `workflows/n8n/` — placeholders only (`.gitkeep`).
 - **Active feature:** `specs/001-game-price-radar/` (pointer in `.specify/feature.json`, gitignored).
   - `spec.md` — user stories US1–US3, functional requirements (`FR-xxx`), success criteria (`SC-xxx`)
   - `plan.md` — tech context, constitution check, target source tree, FinOps breakdown
@@ -39,8 +80,8 @@ Builder rules:
   - `quickstart.md` — local env vars, 4 end-to-end validation scenarios, gate runbook
   - `contracts/` — `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0), `catalog-manifest.schema.json` (`active-listings.json` v1.0), `analytics-api.openapi.yaml`, `collector-internal.openapi.yaml` (OpenAPI 3.1)
 - **Repository notes:**
-  - There is no root `go.mod` (the former stub was removed). The only Go module will be `services/collector-go/go.mod`, created by task `T005`; do not reintroduce a root module.
-  - `LICENSE` (Apache 2.0), `README.md`, and `README.pt-BR.md` do not exist yet (`T002`, `T058`, `T059`).
+  - There is no root `go.mod`. The only Go module is `services/collector-go/go.mod` (created by `T005`); do not reintroduce a root module.
+  - `README.md` and `README.pt-BR.md` do not exist yet (`T058`, `T059`, Phase 6).
 
 ## Target Architecture (Phase 1)
 

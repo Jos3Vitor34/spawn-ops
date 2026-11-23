@@ -1,0 +1,187 @@
+# SpawnOps keyless production deployment (Constitution Principles III & IV).
+#
+# - Authenticates to GCP exclusively via GitHub Actions OIDC + Workload Identity
+#   Federation (google-github-actions/auth). No Service Account JSON keys and no
+#   static credentials exist in this repository or in GitHub secrets.
+# - Runs only after the CI workflow succeeds on `main` (or on manual dispatch).
+# - Builds slim images, pushes them to Artifact Registry, runs Alembic
+#   migrations over Neon's DIRECT (non-pooled) connection (R-005), then rolls
+#   out new revisions to Cloud Run with min-instances=0 (scale-to-zero FinOps).
+#
+# Cloud Run services, IAM, secrets and the WIF pool/provider are provisioned by
+# Terraform (infra/terraform/); this workflow only ships new images/revisions.
+#
+# Required GitHub repository variables (non-sensitive identifiers, not secrets):
+#   GCP_PROJECT_ID                  e.g. spawnops-prod
+#   GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+#   GCP_DEPLOY_SERVICE_ACCOUNT      deployer SA email impersonated through WIF
+# Optional repository variables:
+#   GCP_REGION                      default: us-central1
+#   ARTIFACT_REGISTRY_REPOSITORY    default: spawnops
+#
+# Runtime secret read from GCP Secret Manager (never stored in GitHub):
+#   NEON_DIRECT_DATABASE_URL        Neon direct (non -pooler) URL used only by Alembic
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # mint the GitHub OIDC token exchanged via Workload Identity Federation
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+  AR_REPOSITORY: ${{ vars.ARTIFACT_REGISTRY_REPOSITORY || 'spawnops' }}
+  PYTHON_VERSION: "3.12"
+  COLLECTOR_SERVICE: collector-go
+  ANALYTICS_SERVICE: analytics-py
+  COLLECTOR_MAX_INSTANCES: "2"
+  ANALYTICS_MAX_INSTANCES: "5"
+
+jobs:
+  deploy:
+    name: Build, migrate & deploy to Cloud Run
+    # Only ship code that CI verified on a push to this repository's main branch.
+    # `branches: [main]` on workflow_run filters by head branch name only, so a
+    # fork PR whose branch is named "main" would otherwise trigger a deploy.
+    # Manual dispatch is restricted to main as well.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Checkout CI-verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - name: Preflight checks
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          missing=0
+          for name in GCP_PROJECT_ID WIF_PROVIDER DEPLOY_SA; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository variable for ${name} is not configured."
+              missing=1
+            fi
+          done
+          for dockerfile in services/collector-go/Dockerfile services/analytics-py/Dockerfile; do
+            if [ ! -f "$dockerfile" ]; then
+              echo "::error::${dockerfile} not found; container images cannot be built."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build & push images
+        id: images
+        run: |
+          registry="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPOSITORY}"
+          collector_image="${registry}/${COLLECTOR_SERVICE}:${DEPLOY_SHA}"
+          analytics_image="${registry}/${ANALYTICS_SERVICE}:${DEPLOY_SHA}"
+
+          docker build --pull \
+            --label "org.opencontainers.image.revision=${DEPLOY_SHA}" \
+            -t "$collector_image" services/collector-go
+          docker build --pull \
+            --label "org.opencontainers.image.revision=${DEPLOY_SHA}" \
+            -t "$analytics_image" services/analytics-py
+
+          docker push "$collector_image"
+          docker push "$analytics_image"
+
+          echo "collector=${collector_image}" >> "$GITHUB_OUTPUT"
+          echo "analytics=${analytics_image}" >> "$GITHUB_OUTPUT"
+
+      - name: Read migration secret from Secret Manager
+        id: secrets
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          secrets: |-
+            direct_database_url:${{ env.GCP_PROJECT_ID }}/NEON_DIRECT_DATABASE_URL
+
+      - name: Set up uv + Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: services/analytics-py/uv.lock
+
+      - name: Run Alembic migrations (Neon direct connection)
+        working-directory: services/analytics-py
+        env:
+          DIRECT_DATABASE_URL: ${{ steps.secrets.outputs.direct_database_url }}
+        run: |
+          uv sync --frozen
+          uv run --frozen alembic upgrade head
+
+      - name: Deploy analytics-py to Cloud Run (min-instances=0)
+        env:
+          IMAGE: ${{ steps.images.outputs.analytics }}
+        run: |
+          gcloud run deploy "$ANALYTICS_SERVICE" \
+            --image "$IMAGE" \
+            --region "$GCP_REGION" \
+            --min-instances 0 \
+            --max-instances "$ANALYTICS_MAX_INSTANCES" \
+            --quiet
+
+      - name: Deploy collector-go to Cloud Run (min-instances=0)
+        env:
+          IMAGE: ${{ steps.images.outputs.collector }}
+        run: |
+          gcloud run deploy "$COLLECTOR_SERVICE" \
+            --image "$IMAGE" \
+            --region "$GCP_REGION" \
+            --min-instances 0 \
+            --max-instances "$COLLECTOR_MAX_INSTANCES" \
+            --quiet
+
+      - name: Verify scale-to-zero guardrail
+        run: |
+          for service in "$ANALYTICS_SERVICE" "$COLLECTOR_SERVICE"; do
+            desc=$(gcloud run services describe "$service" --region "$GCP_REGION" --format=json)
+            # Revision-level and service-level minimum instances must both be zero.
+            revision_min=$(jq -r '.spec.template.metadata.annotations["autoscaling.knative.dev/minScale"] // "0"' <<<"$desc")
+            service_min=$(jq -r '.metadata.annotations["run.googleapis.com/minScale"] // "0"' <<<"$desc")
+            echo "${service}: revision minScale=${revision_min}, service minScale=${service_min}"
+            if [ "$revision_min" != "0" ] || [ "$service_min" != "0" ]; then
+              echo "::error::${service} has non-zero min instances; Constitution Principle III requires 0."
+              exit 1
+            fi
+          done
