@@ -9,7 +9,7 @@ This guide describes how to run SpawnOps locally and execute end-to-end validati
 
 ## 1. Prerequisites
 
-- **Go** `1.23+` (`golangci-lint`, `govulncheck`)
+- **Go** `1.26+` (`golangci-lint`, `govulncheck`)
 - **Python** `3.12+` with `uv` or `venv` (`ruff`, `mypy`, `pytest`, `pytest-cov`, `pip-audit`)
 - **PostgreSQL 16** (local Docker container or a Neon development branch)
 - **Google Cloud Pub/Sub Emulator** (or Docker image `gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators`)
@@ -100,4 +100,6 @@ terraform validate
 # Repository-wide DevSecOps
 gitleaks detect --source .
 trivy fs .
+trivy image --exit-code 1 --severity HIGH,CRITICAL spawnops-collector-go:local
+trivy image --exit-code 1 --severity HIGH,CRITICAL spawnops-analytics-py:local
 ```

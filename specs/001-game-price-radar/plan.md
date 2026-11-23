@@ -6,11 +6,11 @@
 
 ## Summary
 
-SpawnOps Phase 1 delivers an event-driven, 100% serverless game price monitoring and historical-low radar operating strictly below US$ 10.00/month. A Go 1.23+ concurrent collector (`services/collector-go/`) triggered every 6 hours by GCP Cloud Scheduler reads an exported active-listings manifest from Cloud Storage, collects regional pricing (`BRL`, `USD`) from **Steam** and **GOG** using bounded worker pools and per-domain rate limiters, normalizes prices strictly into integer cents, and publishes immutable `PriceCollectedEvent` payloads to Google Cloud Pub/Sub (`raw-game-prices` + `raw-game-prices-dlq`). A Python 3.12+ analytics service (`services/analytics-py/`) built with FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic, and serverless **Neon PostgreSQL 16** verifies Google-signed OIDC push deliveries, ingests snapshots idempotently by `event_id`, evaluates currency-isolated deal rules with strict state-change alert suppression, exposes public read APIs and operator-authenticated write APIs, and drives decoupled Discord/Telegram notifications via declarative n8n workflows (`workflows/n8n/`). All GCP resources are provisioned via Terraform (`infra/terraform/`).
+SpawnOps Phase 1 delivers an event-driven, 100% serverless game price monitoring and historical-low radar operating strictly below US$ 10.00/month. A Go 1.26+ concurrent collector (`services/collector-go/`) triggered every 6 hours by GCP Cloud Scheduler reads an exported active-listings manifest from Cloud Storage, collects regional pricing (`BRL`, `USD`) from **Steam** and **GOG** using bounded worker pools and per-domain rate limiters, normalizes prices strictly into integer cents, and publishes immutable `PriceCollectedEvent` payloads to Google Cloud Pub/Sub (`raw-game-prices` + `raw-game-prices-dlq`). A Python 3.12+ analytics service (`services/analytics-py/`) built with FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic, and serverless **Neon PostgreSQL 16** verifies Google-signed OIDC push deliveries, ingests snapshots idempotently by `event_id`, evaluates currency-isolated deal rules with strict state-change alert suppression, exposes public read APIs and operator-authenticated write APIs, and drives decoupled Discord/Telegram notifications via declarative n8n workflows (`workflows/n8n/`). All GCP resources are provisioned via Terraform (`infra/terraform/`).
 
 ## Technical Context
 
-**Language/Version**: Go 1.23+ (`services/collector-go/`), Python 3.12+ (`services/analytics-py/`), Terraform 1.9+ (`infra/terraform/`)
+**Language/Version**: Go 1.26+ (`services/collector-go/`), Python 3.12+ (`services/analytics-py/`), Terraform 1.9+ (`infra/terraform/`)
 
 **Primary Dependencies**:
 - Go: standard library (`net/http`, `log/slog`), `cloud.google.com/go/pubsub/v2`, `cloud.google.com/go/storage`, `golang.org/x/sync/errgroup`, `golang.org/x/time/rate`, `github.com/google/uuid`
@@ -44,7 +44,7 @@ SpawnOps Phase 1 delivers an event-driven, 100% serverless game price monitoring
 
 | Principle | Status | Verification & Design Compliance |
 |-----------|--------|----------------------------------|
-| **I. Polyglot Architecture & Asynchronous Decoupling** | **PASS (Resolved)** | Go 1.23+ handles all external HTTP scraping under `services/collector-go/`; Python 3.12+ (FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic) handles domain logic, persistence, migrations, and REST API under `services/analytics-py/`. **Gate Resolution (R-001)**: Instead of `collector-go` synchronously calling `analytics-py` over HTTP (which would violate Principle I), `analytics-py` exports `active-listings.json` to GCS on catalog writes and `collector-go` reads it directly from GCS. All price ingestion flows exclusively via Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`. Cloud Scheduler triggers collection; n8n (`workflows/n8n/`) handles alert orchestration and Discord/Telegram delivery. |
+| **I. Polyglot Architecture & Asynchronous Decoupling** | **PASS (Resolved)** | Go 1.26+ (satisfying Constitution Go 1.23+ minimum) handles all external HTTP scraping under `services/collector-go/`; Python 3.12+ (FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic) handles domain logic, persistence, migrations, and REST API under `services/analytics-py/`. **Gate Resolution (R-001)**: Instead of `collector-go` synchronously calling `analytics-py` over HTTP (which would violate Principle I), `analytics-py` exports `active-listings.json` to GCS on catalog writes and `collector-go` reads it directly from GCS. All price ingestion flows exclusively via Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`. Cloud Scheduler triggers collection; n8n (`workflows/n8n/`) handles alert orchestration and Discord/Telegram delivery. |
 | **II. Data Contract & Financial Integrity** | **PASS** | All monetary fields (`base_price_cents`, `final_price_cents`, `target_price_cents`, `last_alerted_price_cents`) use integer minor units across Go (`int64`), JSON Schema (`integer`), Pydantic (`int`), SQLAlchemy (`Integer`), and PostgreSQL (`INTEGER`). GOG decimal strings are parsed via exact string-to-cents integer arithmetic (zero floats). Every listing, snapshot, alert, and query enforces mandatory ISO 4217 `currency` (`CHAR(3)`) with strict isolation. Every event carries UUID v4 `event_id` enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. |
 | **III. FinOps & Cloud-Native Serverless on GCP** | **PASS** | Cloud Run (`min-instances=0`), Cloud Scheduler, Pub/Sub, GCS, Secret Manager, and external Neon Serverless PostgreSQL Free Tier (zero always-on Cloud SQL). Projected spend: **$0.00–$1.50/month** (strictly `< US$ 10.00/month`). All GCP resources declared in `infra/terraform/`. |
 | **IV. Security & DevSecOps** | **PASS** | Zero static GCP keys; CI/CD uses GitHub Actions WIF; runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) and the migration-only direct DB secret (`NEON_DIRECT_DATABASE_URL`, scoped exclusively to the GitHub Actions deploy Service Account) come exclusively from GCP Secret Manager (3/6 Free Tier versions). `POST /internal/pubsub/price-collected` verifies Google-signed OIDC JWT (signature, issuer, audience, service account email). `POST /internal/collect` requires Cloud Run IAM `roles/run.invoker`. Operator catalog writes require Bearer token (`FR-004a`); read endpoints are public. |
@@ -120,7 +120,7 @@ services/
 │
 └── analytics-py/
     ├── alembic/
-    │   ├── env.py                             # Async Alembic migration runner (DIRECT_DATABASE_URL)
+    │   ├── env.py                             # Async Alembic runner (normalizes NEON_DIRECT_DATABASE_URL to postgresql+asyncpg:// + SSL connect_args)
     │   └── versions/                          # Initial schema migration for 5 core tables + indexes
     ├── src/spawnops_analytics/
     │   ├── api/
@@ -156,9 +156,9 @@ workflows/
 infra/
 └── terraform/
     ├── modules/
-    │   ├── iam-wif/                           # Least-privilege Service Accounts & GitHub Actions WIF pool/provider
+    │   ├── iam-wif/                           # Least-privilege SAs & WIF pool/provider (attribute_condition: Jos3Vitor34/spawn-ops + refs/heads/main)
     │   ├── pubsub/                            # raw-game-prices, raw-game-prices-dlq, OIDC push subscription (5 retries)
-    │   ├── cloud-run/                         # collector-go & analytics-py (min-instances=0, Secret Manager refs)
+    │   ├── cloud-run/                         # collector-go & analytics-py (min-instances=0, Secret Manager refs, lifecycle ignore_changes on image)
     │   ├── scheduler/                         # Cloud Scheduler job (0 */6 * * *) invoking collector-go via OIDC
     │   └── storage-secrets/                   # GCS catalog manifest bucket + Secret Manager secret shells
     └── environments/
@@ -189,7 +189,8 @@ infra/
    - **Go (`services/collector-go/`)**: `go vet ./...`, `golangci-lint run`, `go test -race ./...`, `govulncheck ./...`.
    - **Python (`services/analytics-py/`)**: `ruff check .`, `ruff format --check .`, `mypy --strict .`, `pytest --cov --cov-fail-under=85`, `pip-audit`.
    - **Terraform (`infra/terraform/`)**: `terraform fmt -check -recursive`, `terraform validate`.
-   - **Repository & Containers**: `gitleaks` (secret scanning) and `Trivy` (filesystem, Dockerfile, and Terraform IaC misconfiguration/CVE scanning) in `.github/workflows/ci.yml`.
+   - **Repository & Containers**: `gitleaks` (secret scanning) and `Trivy` (filesystem, Dockerfile, and Terraform IaC misconfiguration/CVE scanning in `.github/workflows/ci.yml`, plus `trivy image` vulnerability scanning on built `collector-go` and `analytics-py` Docker images in `.github/workflows/deploy.yml` before pushing to Artifact Registry or deploying to Cloud Run).
+   - **Production Bootstrap Order**: Provision GCP infrastructure first via Terraform (`infra/terraform/environments/prod/`, initializing `google_cloud_run_v2_service` with a public placeholder image and `lifecycle { ignore_changes = [template[0].containers[0].image] }`), populate the 3 Secret Manager secret versions (`NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, `OPERATOR_API_TOKEN`), and then trigger `.github/workflows/deploy.yml` via WIF (`Jos3Vitor34/spawn-ops` on `refs/heads/main`) to build, Trivy-scan, push, migrate Neon via Alembic, and roll out Cloud Run revisions via `gcloud run deploy`.
 3. **Observability**: Both services emit structured JSON logs (`log/slog` and `structlog`) with mandatory `trace_id` and `event_id` correlation fields on every ingestion and collection log line.
 
 ## Complexity Tracking
