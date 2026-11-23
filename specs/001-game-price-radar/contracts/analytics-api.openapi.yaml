@@ -80,6 +80,17 @@ components:
     UpdateListingRequest:
       type: object
       additionalProperties: false
+      description: >
+        Updates listing monitoring status and/or target price threshold.
+        A non-null `target_price_cents` and `clear_target_price: true` are mutually exclusive;
+        sending both simultaneously MUST be rejected with HTTP 422.
+      not:
+        required: ["target_price_cents", "clear_target_price"]
+        properties:
+          target_price_cents:
+            type: integer
+          clear_target_price:
+            const: true
       properties:
         status:
           $ref: "#/components/schemas/ListingStatus"
@@ -89,7 +100,7 @@ components:
         clear_target_price:
           type: boolean
           default: false
-          description: Set true to explicitly clear `target_price_cents` to null.
+          description: Set true to explicitly clear `target_price_cents` to null (mutually exclusive with a non-null `target_price_cents`).
     StorefrontListingResponse:
       type: object
       required:
@@ -475,6 +486,8 @@ paths:
           description: Missing or invalid operator bearer token
         "404":
           description: Listing not found
+        "422":
+          description: Invalid payload (including mutually exclusive non-null `target_price_cents` with `clear_target_price: true`)
   /api/v1/games/{game_id}/history:
     get:
       summary: Query chronological price history timeline for a game (public read)
@@ -619,10 +632,10 @@ paths:
               $ref: "#/components/schemas/PubSubPushEnvelope"
       responses:
         "200":
-          description: Event processed (or duplicate event_id absorbed idempotently)
+          description: Event processed (duplicate event_id absorbed idempotently; out-of-order or paused-listing snapshots recorded without alert emission)
         "401":
           description: Invalid or unauthorized Google OIDC JWT
         "422":
-          description: Malformed event payload (retried up to max_delivery_attempts=5 then routed to raw-game-prices-dlq)
+          description: Malformed event payload, inconsistent price/discount_percent, unknown listing_id, or currency/storefront/external_id mismatch (retried up to max_delivery_attempts=5 then routed to raw-game-prices-dlq)
         "503":
           description: Transient database error (triggers Pub/Sub exponential retry)

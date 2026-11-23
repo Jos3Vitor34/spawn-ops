@@ -176,6 +176,9 @@ Consolidated actionable deal alert generated from a single qualifying `price_sna
 | `store_url` | `TEXT` | `NOT NULL` | Direct storefront link for outbound notification. |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Alert creation timestamp (UTC). |
 
+**Table-Level Constraints**:
+- `ck_price_alerts_triggered_rules_non_empty`: `CHECK (jsonb_typeof(triggered_rules) = 'array' AND jsonb_array_length(triggered_rules) > 0)`.
+
 **Indexes**:
 - `ix_price_alerts_created_at_desc` on `(created_at DESC)` for `GET /api/v1/alerts`.
 - `ix_price_alerts_listing_created` on `(listing_id, created_at DESC)`.
@@ -205,7 +208,43 @@ Tracks outbound notification delivery independently per alert and messaging chan
 
 ## State Transitions & Business Invariants
 
-### A. `storefront_listings.last_alerted_price_cents` (Strict State-Change Suppression — `FR-014`)
+### A. Deal Engine Ingestion, Ordering & Alert Suppression (`FR-009`–`FR-014`)
+
+Every `PriceCollectedEvent` is processed inside a single database transaction after acquiring `SELECT ... FOR UPDATE` on the target `storefront_listings` row:
+
+#### 1. Payload & Listing Identity Consistency (Pre-Persistence Validation)
+
+- **Monetary & Discount Consistency (Integer-Only Arithmetic)**:
+  - `final_price_cents <= base_price_cents` MUST hold (`ck_price_snapshots_price_order`).
+  - If `base_price_cents == 0`: `final_price_cents` MUST be `0` and `discount_percent` MUST be `0` (free-to-play or `unavailable`/`delisted` zero sentinels).
+  - If `base_price_cents > 0`: let `savings = base_price_cents - final_price_cents`.
+    - When `savings == 0` (`final_price_cents == base_price_cents`): `discount_percent` MUST be `0`.
+    - When `savings == base_price_cents` (`final_price_cents == 0`, 100%-off giveaway): `discount_percent` MUST be `100`.
+    - Otherwise (`0 < final_price_cents < base_price_cents`): `discount_percent` MUST lie within the exact integer floor/ceiling bounds `floor_pct <= discount_percent <= ceil_pct`, where `floor_pct = (savings * 100) // base_price_cents` and `ceil_pct = (savings * 100 + base_price_cents - 1) // base_price_cents` (zero floating-point operations).
+- **Listing Identity Match**:
+  - `event.listing_id` MUST exist in `storefront_listings`.
+  - `event.currency == storefront_listings.currency`, `event.storefront == storefront_listings.storefront`, and `event.external_id == storefront_listings.external_id` MUST all match exactly. Any mismatch raises a permanent domain validation error (HTTP `422` → Pub/Sub DLQ after `max_delivery_attempts = 5`).
+
+#### 2. Idempotent Persistence & Out-of-Order Event Handling (`collected_at`)
+
+- Persist the snapshot idempotently via `INSERT INTO price_snapshots ... ON CONFLICT (event_id) DO NOTHING RETURNING id`. If `event_id` already exists, return a no-op duplicate result (`200 OK`).
+- Query the latest previously recorded timestamp for the listing (`prior_max_collected_at = SELECT MAX(collected_at) FROM price_snapshots WHERE listing_id = :listing_id AND id != :snapshot_id`, backed by `ix_price_snapshots_listing_collected_desc`).
+- **Stale / Out-of-Order Event (`prior_max_collected_at IS NOT NULL AND event.collected_at < prior_max_collected_at`)**:
+  - Keep the inserted `price_snapshots` row for historical completeness.
+  - Do **not** mutate `storefront_listings.last_availability` or `storefront_listings.last_alerted_price_cents`.
+  - Do **not** evaluate deal rules or emit any `price_alerts` / `alert_deliveries` (prevents state regression and false alerts for expired promotions during Pub/Sub backlog or DLQ redrives).
+  - Acknowledge as `200 OK` with a structured log entry carrying `trace_id` and `event_id`.
+
+#### 3. Paused Listings & Inactive Games Behavior
+
+- If `storefront_listings.status = 'paused'` (or parent `tracked_games.is_active = FALSE`) when a non-stale event arrives (e.g., an in-flight Pub/Sub message or DLQ redrive):
+  - Keep the inserted `price_snapshots` row and update `storefront_listings.last_availability = event.availability`.
+  - Leave `storefront_listings.last_alerted_price_cents` unchanged.
+  - **Suppress** deal evaluation and do **not** create any `price_alerts` or `alert_deliveries` while paused/inactive.
+
+#### 4. `storefront_listings.last_alerted_price_cents` (Strict State-Change Suppression — `FR-014`)
+
+Applies only to non-stale events for active listings (`storefront_listings.status = 'active'` and `tracked_games.is_active = TRUE`):
 
 1. **Initial state**: `last_alerted_price_cents = NULL`.
 2. **Qualifying snapshot arrives** (`availability = 'available'` and at least one rule in `FR-012` holds):
@@ -218,6 +257,10 @@ Tracks outbound notification delivery independently per alert and messaging chan
    - Reset `last_alerted_price_cents = NULL` so a future drop can trigger a new alert.
 4. **Unavailable / delisted snapshot arrives** (`availability IN ('unavailable', 'delisted')`):
    - Update `last_availability = availability`, do **not** evaluate deals, do **not** overwrite historical lows, and leave `last_alerted_price_cents` unchanged.
+
+#### 5. Target Price Update Mutual Exclusion (`UpdateListingRequest`)
+
+- `PATCH /api/v1/listings/{listing_id}` MUST reject payloads that simultaneously provide a non-null `target_price_cents` and `clear_target_price = true` with HTTP `422 Unprocessable Entity`.
 
 ### B. `alert_deliveries.status` (`FR-019`)
 
