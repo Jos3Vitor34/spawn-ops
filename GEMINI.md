@@ -22,7 +22,7 @@ Every specification, plan, contract, and review MUST include an explicit complia
     - `catalog-manifest.schema.json` (`active-listings.json` v1.0)
     - `analytics-api.openapi.yaml` (OpenAPI 3.1 for `analytics-py`)
     - `collector-internal.openapi.yaml` (OpenAPI 3.1 for `collector-go`)
-- **Repository Note:** A root stub `go.mod` (`github.com/Jos3Vitor34/spawn-ops`) currently exists at the repo root, whereas the canonical Go module belongs in `services/collector-go/go.mod`. Keep this alignment in mind during reviews and migration tasks.
+- **Repository Note:** The former root stub `go.mod` has been removed. The only Go module will be `services/collector-go/go.mod`, created by task `T005`; no root Go module should be reintroduced.
 - **Root Documentation:** `README.md` (EN), `README.pt-BR.md` (PT-BR), and Apache 2.0 `LICENSE` are required by Principle V/VI and still pending creation during Phase 1 delivery.
 
 ## Canonical Architecture & Key Phase 1 Decisions
