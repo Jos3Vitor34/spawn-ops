@@ -1,0 +1,244 @@
+"""Unit tests for pure deal-rule evaluation and alert suppression (T018, FR-012 to FR-014)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from spawnops_analytics.services.deal_engine import DealDecision, evaluate_snapshot
+
+THRESHOLD = 50
+
+
+def _evaluate(**overrides: Any) -> DealDecision:
+    params: dict[str, Any] = {
+        "base_price_cents": 24990,
+        "final_price_cents": 24990,
+        "discount_percent": 0,
+        "availability": "available",
+        "prior_min_price_cents": 24990,
+        "target_price_cents": None,
+        "last_alerted_price_cents": None,
+        "major_discount_threshold": THRESHOLD,
+        **overrides,
+    }
+    return evaluate_snapshot(**params)
+
+
+# (a) first-ever snapshot baseline -------------------------------------------------------------
+
+
+def test_first_snapshot_never_triggers_all_time_low() -> None:
+    decision = _evaluate(prior_min_price_cents=None, final_price_cents=100, discount_percent=10)
+
+    assert "all_time_low" not in decision.triggered_rules
+    assert decision.is_historical_low is False
+    assert decision.should_alert is False
+
+
+def test_first_snapshot_still_evaluates_target_and_major_discount() -> None:
+    decision = _evaluate(
+        prior_min_price_cents=None,
+        final_price_cents=12495,
+        discount_percent=50,
+        target_price_cents=15000,
+    )
+
+    assert decision.triggered_rules == ("target_price_reached", "major_discount_drop")
+    assert decision.should_alert is True
+
+
+# individual rules ---------------------------------------------------------------------------
+
+
+def test_all_time_low_requires_strictly_lower_than_prior_minimum() -> None:
+    assert _evaluate(prior_min_price_cents=20000, final_price_cents=19999).triggered_rules == (
+        "all_time_low",
+    )
+    assert _evaluate(prior_min_price_cents=20000, final_price_cents=20000).triggered_rules == ()
+
+
+def test_target_price_reached_is_inclusive() -> None:
+    assert _evaluate(target_price_cents=24990).triggered_rules == ("target_price_reached",)
+    assert _evaluate(target_price_cents=24989).triggered_rules == ()
+
+
+def test_major_discount_uses_configured_threshold_inclusively() -> None:
+    baseline = {"prior_min_price_cents": None}
+    assert _evaluate(final_price_cents=12495, discount_percent=50, **baseline).triggered_rules == (
+        "major_discount_drop",
+    )
+    assert _evaluate(final_price_cents=12745, discount_percent=49, **baseline).triggered_rules == ()
+    assert _evaluate(
+        final_price_cents=12745, discount_percent=49, major_discount_threshold=40, **baseline
+    ).triggered_rules == ("major_discount_drop",)
+
+
+# (b) consolidation ----------------------------------------------------------------------------
+
+
+def test_three_simultaneous_rules_consolidate_into_one_alert() -> None:
+    decision = _evaluate(
+        prior_min_price_cents=20000,
+        final_price_cents=9990,
+        discount_percent=60,
+        target_price_cents=10000,
+    )
+
+    assert decision.triggered_rules == (
+        "all_time_low",
+        "target_price_reached",
+        "major_discount_drop",
+    )
+    assert decision.should_alert is True
+    assert decision.is_historical_low is True
+    assert decision.new_last_alerted_price_cents == 9990
+
+
+def test_two_simultaneous_rules_consolidate_into_one_alert() -> None:
+    decision = _evaluate(prior_min_price_cents=20000, final_price_cents=12495, discount_percent=50)
+
+    assert decision.triggered_rules == ("all_time_low", "major_discount_drop")
+    assert decision.should_alert is True
+
+
+# (c) free-to-play / (d) giveaway ---------------------------------------------------------------
+
+
+def test_free_to_play_never_triggers_all_time_low_or_major_discount() -> None:
+    decision = _evaluate(
+        base_price_cents=0, final_price_cents=0, discount_percent=0, prior_min_price_cents=0
+    )
+    assert decision.triggered_rules == ()
+
+    # Even a (bogus) 100% discount on a free item never counts as a major drop / new low.
+    decision = _evaluate(
+        base_price_cents=0, final_price_cents=0, discount_percent=100, prior_min_price_cents=5
+    )
+    assert "all_time_low" not in decision.triggered_rules
+    assert "major_discount_drop" not in decision.triggered_rules
+
+
+def test_giveaway_triggers_all_applicable_rules() -> None:
+    decision = _evaluate(
+        base_price_cents=24990,
+        final_price_cents=0,
+        discount_percent=100,
+        prior_min_price_cents=12495,
+        target_price_cents=5000,
+    )
+
+    assert decision.triggered_rules == (
+        "all_time_low",
+        "target_price_reached",
+        "major_discount_drop",
+    )
+    assert decision.should_alert is True
+    assert decision.new_last_alerted_price_cents == 0
+
+
+# (e) missing target --------------------------------------------------------------------------
+
+
+def test_missing_target_price_skips_target_rule_cleanly() -> None:
+    decision = _evaluate(
+        target_price_cents=None,
+        prior_min_price_cents=20000,
+        final_price_cents=9990,
+        discount_percent=60,
+    )
+
+    assert "target_price_reached" not in decision.triggered_rules
+    assert decision.triggered_rules == ("all_time_low", "major_discount_drop")
+
+
+# (f) strict state-change suppression ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("final", [12495, 12600])
+def test_same_or_higher_price_than_last_alerted_is_suppressed(final: int) -> None:
+    decision = _evaluate(
+        final_price_cents=final,
+        discount_percent=50,
+        last_alerted_price_cents=12495,
+        prior_min_price_cents=12495,
+    )
+
+    assert decision.triggered_rules == ("major_discount_drop",)
+    assert decision.should_alert is False
+    assert decision.new_last_alerted_price_cents == 12495
+
+
+def test_strictly_lower_price_than_last_alerted_alerts_again() -> None:
+    decision = _evaluate(
+        final_price_cents=9990,
+        discount_percent=60,
+        last_alerted_price_cents=12495,
+        prior_min_price_cents=12495,
+    )
+
+    assert decision.should_alert is True
+    assert decision.new_last_alerted_price_cents == 9990
+
+
+def test_non_qualifying_price_resets_suppression_state() -> None:
+    decision = _evaluate(
+        final_price_cents=24990, discount_percent=0, last_alerted_price_cents=12495
+    )
+
+    assert decision.triggered_rules == ()
+    assert decision.should_alert is False
+    assert decision.new_last_alerted_price_cents is None
+
+
+def test_promotion_cycle_rise_then_drop_re_alerts() -> None:
+    first = _evaluate(final_price_cents=12495, discount_percent=50)
+    assert first.should_alert is True
+
+    repeat = _evaluate(
+        final_price_cents=12495,
+        discount_percent=50,
+        last_alerted_price_cents=first.new_last_alerted_price_cents,
+    )
+    assert repeat.should_alert is False
+
+    ended = _evaluate(
+        final_price_cents=24990,
+        discount_percent=0,
+        last_alerted_price_cents=repeat.new_last_alerted_price_cents,
+    )
+    assert ended.new_last_alerted_price_cents is None
+
+    again = _evaluate(
+        final_price_cents=12495,
+        discount_percent=50,
+        last_alerted_price_cents=ended.new_last_alerted_price_cents,
+    )
+    assert again.should_alert is True
+
+
+# (g) unavailable / delisted ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("availability", ["unavailable", "delisted"])
+def test_unavailable_snapshots_skip_evaluation_and_keep_state(availability: str) -> None:
+    decision = _evaluate(
+        availability=availability,
+        base_price_cents=0,
+        final_price_cents=0,
+        discount_percent=0,
+        prior_min_price_cents=12495,
+        target_price_cents=20000,
+        last_alerted_price_cents=12495,
+    )
+
+    assert decision.evaluated is False
+    assert decision.triggered_rules == ()
+    assert decision.should_alert is False
+    assert decision.is_historical_low is False
+    assert decision.new_last_alerted_price_cents == 12495
+
+
+def test_available_snapshots_are_evaluated() -> None:
+    assert _evaluate().evaluated is True

@@ -1,0 +1,90 @@
+"""Price history, deal, alert, and delivery schemas (``contracts/analytics-api.openapi.yaml``).
+
+Fields map to ``price_alerts.triggered_rules`` and ``alert_deliveries.channel`` /
+``alert_deliveries.status`` in ``data-model.md``. Deals are always grouped per currency.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import Field, StrictInt, StringConstraints
+
+from spawnops_analytics.schemas.common import (
+    AvailabilityStatus,
+    Cents,
+    CurrencyCode,
+    DealRule,
+    DeliveryChannel,
+    DeliveryStatus,
+    DiscountPercent,
+    ResponseModel,
+    StorefrontSlug,
+    StrictRequestModel,
+)
+
+
+class PriceSnapshotResponse(ResponseModel):
+    id: uuid.UUID
+    event_id: uuid.UUID
+    listing_id: uuid.UUID
+    storefront: StorefrontSlug
+    currency: CurrencyCode
+    base_price_cents: Cents
+    final_price_cents: Cents
+    discount_percent: DiscountPercent
+    availability: AvailabilityStatus
+    store_url: str
+    is_historical_low: bool
+    collected_at: datetime
+
+
+class ActiveDealItem(ResponseModel):
+    listing_id: uuid.UUID
+    game_id: uuid.UUID
+    game_title: str
+    storefront: StorefrontSlug
+    currency: CurrencyCode
+    base_price_cents: Cents
+    final_price_cents: Cents
+    discount_percent: DiscountPercent
+    is_historical_low: bool
+    store_url: str
+    collected_at: datetime
+
+
+class CurrencyDealsGroup(ResponseModel):
+    currency: CurrencyCode
+    deals: list[ActiveDealItem]
+
+
+class AlertDeliveryResponse(ResponseModel):
+    channel: DeliveryChannel
+    status: DeliveryStatus
+    attempt_count: Annotated[StrictInt, Field(ge=0)]
+    last_error: str | None = None
+    delivered_at: datetime | None = None
+
+
+class PriceAlertResponse(ResponseModel):
+    id: uuid.UUID
+    snapshot_id: uuid.UUID
+    listing_id: uuid.UUID
+    game_title: str
+    storefront: StorefrontSlug
+    currency: CurrencyCode
+    base_price_cents: Cents
+    final_price_cents: Cents
+    discount_percent: DiscountPercent
+    is_historical_low: bool
+    triggered_rules: Annotated[list[DealRule], Field(min_length=1)]
+    store_url: str
+    deliveries: list[AlertDeliveryResponse]
+    created_at: datetime
+
+
+class DeliveryAckRequest(StrictRequestModel):
+    status: Literal["delivered", "failed"]
+    error_message: Annotated[str, StringConstraints(strict=True, max_length=1000)] | None = None
