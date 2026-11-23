@@ -13,7 +13,7 @@ SpawnOps Phase 1 delivers an event-driven, 100% serverless game price monitoring
 **Language/Version**: Go 1.23+ (`services/collector-go/`), Python 3.12+ (`services/analytics-py/`), Terraform 1.9+ (`infra/terraform/`)
 
 **Primary Dependencies**:
-- Go: standard library (`net/http`, `log/slog`), `cloud.google.com/go/pubsub`, `cloud.google.com/go/storage`, `golang.org/x/sync/errgroup`, `golang.org/x/time/rate`, `github.com/google/uuid`
+- Go: standard library (`net/http`, `log/slog`), `cloud.google.com/go/pubsub/v2`, `cloud.google.com/go/storage`, `golang.org/x/sync/errgroup`, `golang.org/x/time/rate`, `github.com/google/uuid`
 - Python: `fastapi`, `uvicorn`, `pydantic` (v2 strict), `sqlalchemy[asyncio]` (2.0), `asyncpg`, `alembic`, `structlog`, `google-auth`, `google-cloud-storage`
 - Orchestration: Declarative n8n workflow JSONs (`workflows/n8n/`) for Discord Webhook & Telegram Bot API dispatch
 
@@ -47,7 +47,7 @@ SpawnOps Phase 1 delivers an event-driven, 100% serverless game price monitoring
 | **I. Polyglot Architecture & Asynchronous Decoupling** | **PASS (Resolved)** | Go 1.23+ handles all external HTTP scraping under `services/collector-go/`; Python 3.12+ (FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic) handles domain logic, persistence, migrations, and REST API under `services/analytics-py/`. **Gate Resolution (R-001)**: Instead of `collector-go` synchronously calling `analytics-py` over HTTP (which would violate Principle I), `analytics-py` exports `active-listings.json` to GCS on catalog writes and `collector-go` reads it directly from GCS. All price ingestion flows exclusively via Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`. Cloud Scheduler triggers collection; n8n (`workflows/n8n/`) handles alert orchestration and Discord/Telegram delivery. |
 | **II. Data Contract & Financial Integrity** | **PASS** | All monetary fields (`base_price_cents`, `final_price_cents`, `target_price_cents`, `last_alerted_price_cents`) use integer minor units across Go (`int64`), JSON Schema (`integer`), Pydantic (`int`), SQLAlchemy (`Integer`), and PostgreSQL (`INTEGER`). GOG decimal strings are parsed via exact string-to-cents integer arithmetic (zero floats). Every listing, snapshot, alert, and query enforces mandatory ISO 4217 `currency` (`CHAR(3)`) with strict isolation. Every event carries UUID v4 `event_id` enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. |
 | **III. FinOps & Cloud-Native Serverless on GCP** | **PASS** | Cloud Run (`min-instances=0`), Cloud Scheduler, Pub/Sub, GCS, Secret Manager, and external Neon Serverless PostgreSQL Free Tier (zero always-on Cloud SQL). Projected spend: **$0.00–$1.50/month** (strictly `< US$ 10.00/month`). All GCP resources declared in `infra/terraform/`. |
-| **IV. Security & DevSecOps** | **PASS** | Zero static GCP keys; CI/CD uses GitHub Actions WIF; runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) come exclusively from GCP Secret Manager. `POST /internal/pubsub/price-collected` verifies Google-signed OIDC JWT (signature, issuer, audience, service account email). `POST /internal/collect` requires Cloud Run IAM `roles/run.invoker`. Operator catalog writes require Bearer token (`FR-004a`); read endpoints are public. |
+| **IV. Security & DevSecOps** | **PASS** | Zero static GCP keys; CI/CD uses GitHub Actions WIF; runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) and the migration-only direct DB secret (`NEON_DIRECT_DATABASE_URL`, scoped exclusively to the GitHub Actions deploy Service Account) come exclusively from GCP Secret Manager (3/6 Free Tier versions). `POST /internal/pubsub/price-collected` verifies Google-signed OIDC JWT (signature, issuer, audience, service account email). `POST /internal/collect` requires Cloud Run IAM `roles/run.invoker`. Operator catalog writes require Bearer token (`FR-004a`); read endpoints are public. |
 | **V. Quality, Observability & Maintainability** | **PASS** | TDD mandatory; `go test -race ./...`, `go vet`, `golangci-lint`, `govulncheck ./...` for Go; `ruff`, `mypy --strict`, `pytest --cov --cov-fail-under=85`, `pip-audit` for Python; `terraform fmt -check`, `terraform validate`; `gitleaks` & `Trivy` in CI. Structured JSON logging via `log/slog` and `structlog` propagating `trace_id` and `event_id`. Apache 2.0 `LICENSE` and bilingual `README.md` / `README.pt-BR.md`. |
 | **VI. Code & Communication Language** | **PASS** | All source code, contracts, schemas, comments, logs, commits, and Spec Kit artifacts (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/`) are strictly in English; developer chat is in PT-BR. |
 
@@ -114,7 +114,7 @@ services/
 │   │   ├── domain/event.go                    # PriceCollectedEvent struct (int64 cents, ISO 4217 currency)
 │   │   ├── httpserver/handler.go              # /internal/collect & /healthz handlers with slog trace_id
 │   │   └── publisher/pubsub.go                # GCP Pub/Sub publisher for raw-game-prices
-│   ├── Dockerfile                             # Distroless multi-stage Go 1.23 image
+│   ├── Dockerfile                             # Distroless multi-stage Go 1.26+ image (matching go.mod)
 │   ├── go.mod
 │   └── .golangci.yml
 │
@@ -176,7 +176,7 @@ infra/
 | Cloud Scheduler | 1 cron job (`0 */6 * * *`) | 1 job | **$0.00** (Free tier: 3 jobs) |
 | Cloud Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` | < 100 MB/mo | **$0.00** (Free tier: 10 GB) |
 | Cloud Storage (GCS) | Standard (`us-central1`), `active-listings.json` | < 1 MB, ~150 ops/mo | **$0.00** (Always Free tier) |
-| Secret Manager | 2 active secret versions (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) | < 1,000 accesses/mo | **$0.00** (Free tier: 6 versions) |
+| Secret Manager | 3 active secret versions (`NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, `OPERATOR_API_TOKEN`) | < 1,000 accesses/mo | **$0.00** (Free tier: 6 versions) |
 | Artifact Registry | 2 slim images (retention policy: keep 3) | < 0.4 GB | **$0.00** (Free tier: 0.5 GB) |
 | Neon Serverless PostgreSQL | Free Tier (PostgreSQL 16, `-pooler`) | ~35 MB storage, < 20 CU-hrs/mo | **$0.00** (Free tier: 0.5 GB / 190 CU-h) |
 | Contingency (egress / minor overage) | Cloud Logging / networking buffer | Minimal | **$0.00 – $1.50** |

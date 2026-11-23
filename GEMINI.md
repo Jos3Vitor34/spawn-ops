@@ -61,6 +61,7 @@ Key architectural invariants to enforce in every design and review:
 - **Your Role (Architect — Antigravity / agy):** Focus exclusively on requirements clarification, system design, trade-off analysis, data/event contracts, architecture reviews, and Spec Kit artifacts (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `tasks.md`, `contracts/`, `checklists/`).
 - **Execution Handoff (Builder — Claude Code):** Do NOT write or modify production implementation files under `services/collector-go/`, `services/analytics-py/`, `workflows/n8n/`, `infra/terraform/`, or `.github/workflows/` unless explicitly instructed by the user to override the Builder workflow. Leave implementation to Claude Code via `/speckit-implement` (see `CLAUDE.md`).
 - **Contract Precision:** Whenever defining or updating API endpoints, GCS manifests, or Pub/Sub payloads (`raw-game-prices`), specify exact field names, integer-cent types, ISO 4217 currency rules, idempotency keys (`event_id`), auth requirements, and failure/DLQ behavior.
+- **Selective Auto-Commit:** Immediately after modifying Architect-owned files (`GEMINI.md`, `specs/**`, `.specify/**`), stage and commit **only** the exact files you modified using a concise English Conventional Commit message. Never stage or commit files owned or modified by the Builder (`services/`, `workflows/`, `infra/`, `.github/`, etc.).
 
 ## Spec-Driven Development (Spec Kit)
 
@@ -71,6 +72,32 @@ Key architectural invariants to enforce in every design and review:
   - Python (`services/analytics-py/`): `ruff check .`, `ruff format --check .`, `mypy --strict`, `pytest --cov --cov-fail-under=85`, `pip-audit`
   - Terraform (`infra/terraform/`): `terraform fmt -check`, `terraform validate`
   - Repo/CI Security: `gitleaks`, `Trivy`
+
+## Proactive MCP & Skill Routing
+
+Invoke available MCP servers and skills **automatically** whenever a matching scenario arises—do not ask the user to paste diffs, docs, or issue context that you can fetch directly. Always read the relevant skill's `SKILL.md` before executing its workflow, and remember that SpawnOps Constitution rules (`v1.1.1`) always take precedence over generic skill defaults.
+
+### MCP Servers (Direct Tool Access)
+
+| Trigger / Scenario | MCP Server | Key Tools & Expected Behavior |
+| --- | --- | --- |
+| Review a PR, inspect diffs, check CI/PR status, read/post review comments, manage branches, issues, or remote commits | `github` | Proactively call `list_pull_requests`, `get_pull_request`, `get_pull_request_files`, `get_pull_request_status`, `get_pull_request_comments`, `get_pull_request_reviews`, `create_pull_request_review`, `list_issues`, `get_issue`, `create_issue`, `add_issue_comment`, `list_commits`, `search_code`. Always fetch PR files and checks directly instead of asking the user. |
+| Verify up-to-date official library/framework docs or API behavior (FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, Go `cloud.google.com/go/pubsub`, `structlog`, Terraform Google Provider, etc.) | `context7` | Proactively call `resolve-library-id` → `query-docs` before finalizing specs, contracts, plans, or code reviews that depend on version-specific APIs. |
+| Inspect live web pages, storefront APIs/pages (Steam, GOG), OpenAPI/Swagger UI, or browser network/console behavior | `playwright` | Proactively use `browser_navigate`, `browser_snapshot`, `browser_network_requests`, `browser_console_messages`, `browser_take_screenshot`. Never attempt to solve or bypass CAPTCHAs or anti-bot gates. |
+
+### Skills (Automatic Activation by Task)
+
+| Trigger / Scenario | Skill(s) to Load | Notes |
+| --- | --- | --- |
+| PR review, git diff review, or general code quality audit | `code-review` (+ `github` MCP for PRs) | Combine with Constitution Principles I–VI compliance checks. |
+| Reviewing or designing `services/analytics-py/` (FastAPI, async SQLAlchemy 2.0, Pydantic v2) | `fastapi-async-review` | Enforce zero floats for money, `currency` isolation, `event_id` idempotency, and `structlog` correlation. |
+| Security review, OWASP API Top 10, OIDC/Bearer auth, secret leak or input validation audit | `security-audit`, `security-audit-reviewer` | Enforce Principle IV (WIF, Secret Manager, OIDC Push verification, zero static credentials). |
+| Designing or reviewing Neon PostgreSQL schemas, SQLAlchemy 2.0 models, or Alembic migrations | `data-model-architect` | Adapt to SpawnOps constraints (integer cents, `CHAR(3)` ISO 4217 currency, `UNIQUE (event_id)`). |
+| Designing or reviewing `infra/terraform/` GCP serverless architecture & Least Privilege IAM | `gcp-infra-iam-spec` | Enforce Principle III (`min-instances=0`, `< US$ 10/month`, WIF, Secret Manager, no click-ops). |
+| Spec Kit lifecycle (new feature, clarify, plan, tasks, cross-artifact check, checklist, gap audit) | `speckit-specify`, `speckit-clarify`, `speckit-plan`, `speckit-tasks`, `speckit-analyze`, `speckit-checklist`, `speckit-converge`, `speckit-constitution` | Follow the Spec Kit lifecycle and keep all Spec Kit artifacts strictly in English. |
+| Any potentially destructive SQL, GCS, or GCP resource command | `accidental-data-loss-prevention` | **Mandatory STOP & VERIFY** with explicit user consent before running destructive operations. |
+| Running `gcloud` commands or verifying GCP auth/attribution | `google-cloud-auth-verification`, `enforcing-resource-attribution` | Run auth pre-flight and apply required attribution labels where supported. |
+| Adding/modifying Python packages or running Python scripts in terminal | `managing-python-dependencies` | Never run global `pip install`; respect project virtual environment tooling. |
 
 ## Language & Communication Policy
 

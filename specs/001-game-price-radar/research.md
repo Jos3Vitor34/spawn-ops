@@ -68,7 +68,7 @@ This document resolves all architectural, integration, data-modeling, and FinOps
 
 - **Decision**: Use **Neon Serverless PostgreSQL 16** with `sqlalchemy.ext.asyncio` + `asyncpg`.
   - Runtime (`analytics-py` on Cloud Run): Connect via Neon's PgBouncer **pooled** connection string (`-pooler` hostname) with `ssl=require`, SQLAlchemy `NullPool` (or `pool_size=3, max_overflow=2, pool_pre_ping=True, pool_recycle=300`), and `statement_cache_size=0` (required for PgBouncer transaction pooling compatibility).
-  - Migrations (`alembic`): Run migrations via Neon's **direct** (non-pooled) connection string in CI/release workflows so DDL locks and advisory locks execute reliably.
+  - Migrations (`alembic`): Run migrations via Neon's **direct** (non-pooled) connection string stored in a dedicated third GCP Secret Manager secret shell (`NEON_DIRECT_DATABASE_URL`), keeping total active secrets at 3/6 within the `$0.00` GCP Secret Manager Free Tier. Under least-privilege IAM, `roles/secretmanager.secretAccessor` on `NEON_DIRECT_DATABASE_URL` is granted exclusively to the GitHub Actions deploy Service Account (used by `deploy.yml` to run Alembic migrations via WIF), while the `analytics-py` runtime Service Account remains restricted strictly to `NEON_DATABASE_URL` and `OPERATOR_API_TOKEN`.
 - **Rationale**: Cloud Run scales to zero and can spawn burst containers; Neon's built-in transaction pooler prevents connection exhaustion while keeping database hosting at `$0.00/month` on Neon's Free Tier (up to 0.5 GB storage and 190 compute-hours/month, far above Phase 1's 4-runs/day footprint).
 - **Alternatives Considered**:
   1. *GCP Cloud SQL (PostgreSQL)*: Rejected because even the smallest `db-f1-micro` instance runs ~US$ 9–15/month always-on, violating Constitution Principle III (`< US$ 10.00/month`).
@@ -83,7 +83,7 @@ This document resolves all architectural, integration, data-modeling, and FinOps
   - **Cloud Scheduler**: 1 job (`0 */6 * * *`) → **$0.00** (Free tier: 3 jobs/month).
   - **Cloud Pub/Sub**: ~120,000 messages/month (< 100 MB/month) → **$0.00** (Free tier: 10 GB/month).
   - **Cloud Storage (Catalog Manifest)**: 1 object (`<200 KB`), ~150 ops/month → **$0.00** (Always Free tier in `us-central1`).
-  - **Secret Manager**: 2 active secret versions (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`), <1,000 accesses/month → **$0.00** (Free tier: 6 active secret versions + 10,000 access ops/month).
+  - **Secret Manager**: 3 active secret versions (`NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, `OPERATOR_API_TOKEN`), <1,000 accesses/month → **$0.00** (Free tier: 6 active secret versions + 10,000 access ops/month).
   - **Artifact Registry**: 2 slim container images (< 400 MB total, with cleanup policy keeping latest 3 tags) → **$0.00** (Free tier: 0.5 GB/month).
   - **Neon Serverless PostgreSQL**: Free Tier (0.5 GB storage, 190 CU-hours/month; 100,000 snapshots ≈ ~35 MB) → **$0.00**.
   - **Buffer / Egress / Logging Overage Allowance**: Cloud Logging free tier is 50 GiB/month; estimated total monthly spend is **$0.00 – $1.50/month**, providing >85% safety margin under the constitutional **$10.00/month** hard ceiling.
