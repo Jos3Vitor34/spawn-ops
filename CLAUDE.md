@@ -49,7 +49,7 @@ Builder rules:
 | About to mark `[X]`, claim "done/passing", or commit | `superpowers:verification-before-completion` |
 | End of a phase / batch of tasks | `superpowers:requesting-code-review` |
 | Receiving review feedback (from the review agent or the user) | `superpowers:receiving-code-review` |
-| All 61 tasks done, branch ready to integrate | `superpowers:finishing-a-development-branch` (user decides merge/PR) |
+| All 62 tasks done, branch ready to integrate | `superpowers:finishing-a-development-branch` (user decides merge/PR) |
 | Security-sensitive changes (OIDC, auth, IAM, secrets, WIF) | `security-review` skill before the phase commit |
 
 Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`) are **not** used for Spec Kit features — the design is owned by the Architect. Use them only if the user explicitly asks for new design work outside `specs/`.
@@ -64,7 +64,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ## Project Status
 
-- **Stage:** Phase 1 design is complete. **Implementation is in progress** — `tasks.md` Phase 1 (Setup, `T001`–`T007`) is done and marked `[X]`, but its files are **not committed yet** (pending the Phase-End Protocol commit). Next step is Phase 2 (Foundational, `T008`–`T020`: analytics-py config, logging, DB base, PG test harness, migrations, schemas, deal engine). Always re-check `tasks.md` `[X]` marks and `git status` for the real state — this line can lag behind.
+- **Stage:** Phase 1 design is complete. **Implementation is in progress** — `tasks.md` Phase 1 (Setup, `T001`–`T007`) is done, marked `[X]`, and committed (`f9dbfea`). Next step is Phase 2 (Foundational, `T008`–`T020`: analytics-py config, logging, DB base, PG test harness, migrations, schemas, deal engine). Always re-check `tasks.md` `[X]` marks and `git status` for the real state — this line can lag behind.
 - **What exists now (Phase 1 output):**
   - `LICENSE` (Apache 2.0), `docker-compose.yml` (PostgreSQL 16 + Pub/Sub emulator), root `.gitignore` (covers `.env*`, caches, `*.tfstate*`).
   - `services/analytics-py/` — `pyproject.toml` (Python `>=3.12`, managed with `uv`, `uv.lock` committed), empty package `src/spawnops_analytics/` (`__init__.py`, `py.typed`), `.dockerignore`. No modules, tests, Alembic, or Dockerfile yet.
@@ -76,7 +76,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - `plan.md` — tech context, constitution check, target source tree, FinOps breakdown
   - `research.md` — decisions `R-001`… (e.g. R-001 GCS manifest decoupling, R-002 price normalization, R-003 worker pool/backoff)
   - `data-model.md` — PostgreSQL 16 schema (5 tables), constraints, alert state transitions
-  - `tasks.md` — 61 dependency-ordered TDD tasks (`T001`–`T061`) in 6 phases
+  - `tasks.md` — 62 dependency-ordered TDD tasks (`T001`–`T062`; `T062` = `trivy image` gate in `deploy.yml`, Phase 5) in 6 phases
   - `quickstart.md` — local env vars, 4 end-to-end validation scenarios, gate runbook
   - `contracts/` — `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0), `catalog-manifest.schema.json` (`active-listings.json` v1.0), `analytics-api.openapi.yaml`, `collector-internal.openapi.yaml` (OpenAPI 3.1)
 - **Repository notes:**
@@ -89,7 +89,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ```text
 Cloud Scheduler (0 */6 * * *, OIDC)
-  └─► POST /internal/collect ──► collector-go (Go 1.23+, Cloud Run min=0)
+  └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0)
                                     │ reads active-listings.json from GCS (R-001)
                                     │ rate-limited HTTP: Steam (1 req/s) & GOG (2 req/s), BRL/USD
                                     ▼ publishes PriceCollectedEvent
