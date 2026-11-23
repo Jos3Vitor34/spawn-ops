@@ -1,4 +1,3 @@
-@'
 # Secrets & Environment
 .env
 .env.*
@@ -46,4 +45,3 @@ override.tf.json
 .idea/
 .DS_Store
 Thumbs.db
-'@ | Set-Content -Path .gitignore -Encoding UTF8
