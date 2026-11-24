@@ -97,7 +97,11 @@
 - [X] T032 [US1] Wire FastAPI application factory, exception handlers, and request `trace_id` middleware in `services/analytics-py/src/spawnops_analytics/main.py` and create slim non-root Python 3.12 container image in `services/analytics-py/Dockerfile`
 - [X] T033 [US1] Run full `services/analytics-py/` verification suite (`ruff check .`, `ruff format --check .`, `mypy --strict .`, `pytest --cov --cov-fail-under=85`, `pip-audit`) against PostgreSQL 16 and verify >=85% coverage with zero errors
 
-**Checkpoint**: `services/analytics-py/` is completely implemented, tested against PostgreSQL 16, and passes all Python static, security, and coverage gates.
+### 3.4 TDD: Phase 3 Architect Review Hardening Patch (Code Review CR-002 — Non-Blocking for Phase 4)
+
+- [ ] T064 [US1] [US2] [US3] Apply Phase 3 Architect review hardening patch strictly test-first (write failing unit/PostgreSQL integration tests before production edits) in `services/analytics-py/`: (1) reject `PriceCollectedEvent` payloads with `collected_at > now_utc + 5 minutes` with HTTP `422` (`future_collected_at` → DLQ) using an injectable UTC clock per `data-model.md` §A.1, (2) unify read-time `is_historical_low` in `services/queries.py` (`history_statement` and `get_active_deals`) to partition strictly by `(listing_id, currency)` and require an active discount (`final_price_cents < base_price_cents`) matching the listing's all-time `available` minimum per `data-model.md` §C, (3) add `limit` query parameter (`ge=1, le=200, default=100`, oldest-first) to `GET /api/v1/alerts/pending` matching `contracts/analytics-api.openapi.yaml`, and (4) add a fail-closed startup guard in `core/config.py` rejecting `PUBSUB_OIDC_VERIFY=false` when running on Cloud Run (`K_SERVICE` environment variable is set)
+
+**Checkpoint**: Phase 3 (`31ef959`) is **APPROVED** by Architect review (455 tests, 97.41% coverage, all Python/security gates green). **Phase 4 (`services/collector-go/`) is AUTHORIZED to begin immediately**; `T064` (CR-002) may be executed before Phase 4 or prior to Phase 5/6 integration.
 
 ---
 
@@ -149,7 +153,7 @@
 
 ### 5.1 Declarative n8n Workflow (Discord & Telegram Notifications)
 
-- [ ] T051 [US2] Author declarative n8n workflow in `workflows/n8n/deal-alert-dispatcher.json` that polls `GET /api/v1/alerts/pending` on a 1-minute schedule, formats integer cents with currency code/symbol (zero float drift), branches independently to **Discord** (Webhook Embed) and **Telegram** (Bot API Markdown message) including game title, storefront, original price, final price, discount %, historical-low badge, triggered rules, and direct `store_url` (`FR-018`), and reports per-channel `delivered` or `failed` status to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` using `OPERATOR_API_TOKEN` from n8n credentials (`FR-019`)
+- [ ] T051 [US2] Author declarative n8n workflow in `workflows/n8n/deal-alert-dispatcher.json` that polls `GET /api/v1/alerts/pending` (using bounded `limit`, default `100`, oldest-first) on a 1-minute schedule, formats integer cents with currency code/symbol (zero float drift), branches independently to **Discord** (Webhook Embed) and **Telegram** (Bot API Markdown message) including game title, storefront, original price, final price, discount %, historical-low badge, triggered rules, and direct `store_url` (`FR-018`), and reports per-channel `delivered` or `failed` status to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` using `OPERATOR_API_TOKEN` from n8n credentials (`FR-019`). **Security constraint**: `error_message` sent on `failed` acknowledgments MUST be sanitized to a short, non-sensitive summary (e.g., `"Discord webhook HTTP 502"` or `"Telegram Bot API timeout"`) and MUST NEVER contain webhook URLs, bot tokens, authorization headers, or raw stack/response dumps because `alert_deliveries.last_error` is publicly exposed via `GET /api/v1/alerts`
 
 ### 5.2 Serverless GCP Terraform Modules (`infra/terraform/`)
 

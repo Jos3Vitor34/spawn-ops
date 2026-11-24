@@ -89,7 +89,7 @@
     "collected_at": {
       "type": "string",
       "format": "date-time",
-      "description": "UTC RFC 3339 timestamp when the price snapshot was collected."
+      "description": "UTC RFC 3339 timestamp when the price snapshot was collected. MUST NOT exceed server UTC now + 5 minutes (future-skewed events are permanently rejected with HTTP 422 -> DLQ)."
     }
   },
   "examples": [

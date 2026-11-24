@@ -196,7 +196,7 @@ Tracks outbound notification delivery independently per alert and messaging chan
 | `channel` | `VARCHAR(32)` | `NOT NULL CHECK (channel IN ('discord', 'telegram'))` | Outbound messaging channel. |
 | `status` | `VARCHAR(16)` | `NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed'))` | Current delivery state. |
 | `attempt_count` | `SMALLINT` | `NOT NULL DEFAULT 0 CHECK (attempt_count >= 0)` | Number of delivery attempts recorded. |
-| `last_error` | `TEXT` | `NULL` | Last error message if `status = 'failed'`. |
+| `last_error` | `TEXT` | `NULL` | Last error message if `status = 'failed'`. Callers (n8n) MUST send sanitized error summaries only (no webhook URLs, bot tokens, or credentials) because this field is publicly exposed on `GET /api/v1/alerts`. |
 | `delivered_at` | `TIMESTAMPTZ` | `NULL` | Timestamp when delivery was confirmed (UTC). |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Last status update timestamp (UTC). |
 
@@ -224,6 +224,8 @@ Every `PriceCollectedEvent` is processed inside a single database transaction af
 - **Listing Identity Match**:
   - `event.listing_id` MUST exist in `storefront_listings`.
   - `event.currency == storefront_listings.currency`, `event.storefront == storefront_listings.storefront`, and `event.external_id == storefront_listings.external_id` MUST all match exactly. Any mismatch raises a permanent domain validation error (HTTP `422` → Pub/Sub DLQ after `max_delivery_attempts = 5`).
+- **Collection Timestamp Sanity (`collected_at`)**:
+  - `event.collected_at` MUST NOT exceed `now_utc + 5 minutes` (300 seconds tolerance for normal NTP clock drift). Events with `collected_at > now_utc + 5 minutes` MUST be rejected with HTTP `422` (permanent error → Pub/Sub DLQ after `max_delivery_attempts = 5`) so a single future-skewed timestamp cannot poison `MAX(collected_at)` and block state updates or alerts for subsequent legitimate snapshots of the same listing.
 
 #### 2. Idempotent Persistence & Out-of-Order Event Handling (`collected_at`)
 
@@ -265,5 +267,20 @@ Applies only to non-stale events for active listings (`storefront_listings.statu
 ### B. `alert_deliveries.status` (`FR-019`)
 
 - `pending → delivered` (terminal): Sets `delivered_at = NOW()`, increments `attempt_count`. Subsequent delivery attempts are rejected idempotently (`200 OK` no-op) so a channel is never notified twice.
-- `pending → failed` (retryable while `attempt_count < 5`): Increments `attempt_count`, stores `last_error`. Remains eligible in `GET /api/v1/alerts/pending` for n8n retry.
+- `pending → failed` (retryable while `attempt_count < 5`): Increments `attempt_count`, stores sanitized `last_error` (callers MUST strip webhook URLs, bot tokens, and secrets before posting, as `last_error` is exposed publicly in `GET /api/v1/alerts`). Remains eligible in `GET /api/v1/alerts/pending` for n8n retry.
 - `failed → delivered` (terminal): Succeeds on retry; sets `delivered_at = NOW()`, clears `last_error`.
+
+### C. Unified `is_historical_low` Semantics (Read-Time Queries vs. Alert-Time Rule)
+
+To ensure consistent behavior across `deal_engine.py`, `GET /api/v1/games/{game_id}/history`, and `GET /api/v1/deals` while leveraging `ix_price_snapshots_listing_currency_min`:
+
+1. **Comparison Scope**: Always scoped strictly per `(listing_id, currency)` over `price_snapshots` rows where `availability = 'available'`. Never compare across currencies or across distinct listings (e.g., Standard vs. Deluxe editions sharing a `(storefront, currency)`).
+2. **Read-Time Indicator (`PriceSnapshotResponse.is_historical_low` on `/history` and `ActiveDealItem.is_historical_low` on `/deals`)**:
+   - Let `lowest_price_cents = MIN(final_price_cents)` over all `available` snapshots for that `(listing_id, currency)`.
+   - `is_historical_low = TRUE` **if and only if**:
+     - `availability = 'available'`, AND
+     - `base_price_cents > 0` (excludes permanently free-to-play listings), AND
+     - `final_price_cents < base_price_cents` (requires an active real discount; never-discounted full-price snapshots are `FALSE`, whereas 100%-off giveaways with `base_price_cents > 0, final_price_cents = 0` are eligible), AND
+     - `final_price_cents = lowest_price_cents` (ties at the listing's all-time minimum are all marked `TRUE`).
+3. **Event-Time Alert Rule (`all_time_low` in `deal_engine.py` and `price_alerts.is_historical_low`, `FR-012`)**:
+   - Evaluates whether the incoming snapshot **strictly breaks** the prior record for `(listing_id, currency)`: `prior_min_price_cents IS NOT NULL`, `availability = 'available'`, `base_price_cents > 0`, and `final_price_cents < prior_min_price_cents` (strict `<`; ties and first-ever baseline snapshots do not emit `all_time_low` alerts). `price_alerts.is_historical_low` records `"all_time_low" IN triggered_rules` at alert creation time.

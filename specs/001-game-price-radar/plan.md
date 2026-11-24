@@ -140,7 +140,9 @@ services/
     │   ├── services/
     │   │   ├── catalog_service.py             # Watchlist CRUD & atomic GCS manifest export
     │   │   ├── deal_engine.py                 # Idempotent snapshot insert, 3 deal rules & strict state-change suppression
-    │   │   └── manifest_exporter.py           # GCS + local-file active-listings.json writer
+    │   │   ├── delivery_service.py            # Per-channel delivery acknowledgement state machine (FR-019)
+    │   │   ├── manifest_exporter.py           # GCS + local-file active-listings.json writer (pg_advisory_xact_lock)
+    │   │   └── queries.py                     # Read-side queries (history, currency-grouped deals, alerts, pending)
     │   └── main.py                            # FastAPI app factory
     ├── tests/
     │   ├── unit/                              # Deal engine, cent math, currency isolation, OIDC verifier tests

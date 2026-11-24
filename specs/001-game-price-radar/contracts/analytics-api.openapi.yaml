@@ -354,6 +354,7 @@ components:
         error_message:
           type: ["string", "null"]
           maxLength: 1000
+          description: Sanitized error summary when status is `failed`. Callers (n8n) MUST NOT include webhook URLs, bot tokens, or credentials because `last_error` is publicly exposed on `GET /api/v1/alerts`.
     PubSubPushEnvelope:
       type: object
       required: ["message", "subscription"]
@@ -508,7 +509,7 @@ paths:
             $ref: "#/components/schemas/CurrencyCode"
       responses:
         "200":
-          description: Chronological price snapshots with per-(storefront, currency) historical-low indicators
+          description: Chronological price snapshots with per-(listing_id, currency) historical-low indicators (requires active discount `final_price_cents < base_price_cents` and equality with listing's all-time `available` minimum)
           content:
             application/json:
               schema:
@@ -563,7 +564,7 @@ paths:
                   $ref: "#/components/schemas/PriceAlertResponse"
   /api/v1/alerts/pending:
     get:
-      summary: Fetch alerts with pending or retryable failed channel deliveries for n8n workers (public read)
+      summary: Fetch alerts with pending or retryable failed channel deliveries for n8n workers, ordered oldest-first (public read)
       parameters:
         - name: channel
           in: query
@@ -576,6 +577,14 @@ paths:
             minimum: 1
             maximum: 10
             default: 5
+        - name: limit
+          in: query
+          description: Maximum number of pending alerts to return (oldest-first by `created_at ASC, id ASC`).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
       responses:
         "200":
           description: Pending alerts awaiting Discord/Telegram dispatch
@@ -636,6 +645,6 @@ paths:
         "401":
           description: Invalid or unauthorized Google OIDC JWT
         "422":
-          description: Malformed event payload, inconsistent price/discount_percent, unknown listing_id, or currency/storefront/external_id mismatch (retried up to max_delivery_attempts=5 then routed to raw-game-prices-dlq)
+          description: Malformed event payload, inconsistent price/discount_percent, future `collected_at` (> now + 5 min), unknown listing_id, or currency/storefront/external_id mismatch (retried up to max_delivery_attempts=5 then routed to raw-game-prices-dlq)
         "503":
           description: Transient database error (triggers Pub/Sub exponential retry)
