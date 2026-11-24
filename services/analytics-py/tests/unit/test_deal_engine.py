@@ -8,9 +8,12 @@ from typing import Any
 import pytest
 
 from spawnops_analytics.services.deal_engine import (
+    MAX_COLLECTED_AT_SKEW,
     DealDecision,
     evaluate_snapshot,
+    is_future_collected_at,
     is_out_of_order,
+    utc_now,
 )
 
 THRESHOLD = 50
@@ -299,3 +302,32 @@ def test_event_older_than_prior_max_is_out_of_order() -> None:
 @pytest.mark.parametrize("delta", [timedelta(0), timedelta(hours=6)], ids=["equal", "newer"])
 def test_event_at_or_after_prior_max_is_in_order(delta: timedelta) -> None:
     assert is_out_of_order(collected_at=T0 + delta, prior_max_collected_at=T0) is False
+
+
+# future-skewed collected_at (T064, data-model.md §A.1) ---------------------------------------
+
+NOW = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
+
+
+def test_collected_at_tolerance_is_five_minutes() -> None:
+    assert timedelta(seconds=300) == MAX_COLLECTED_AT_SKEW
+
+
+@pytest.mark.parametrize(
+    ("offset", "expected"),
+    [
+        pytest.param(timedelta(days=-30), False, id="past"),
+        pytest.param(timedelta(0), False, id="now"),
+        pytest.param(timedelta(seconds=300), False, id="exactly-now-plus-5min"),
+        pytest.param(timedelta(seconds=300, microseconds=1), True, id="just-beyond-tolerance"),
+        pytest.param(timedelta(days=365), True, id="far-future"),
+    ],
+)
+def test_is_future_collected_at(offset: timedelta, expected: bool) -> None:
+    assert is_future_collected_at(collected_at=NOW + offset, now=NOW) is expected
+
+
+def test_utc_now_is_timezone_aware_utc() -> None:
+    now = utc_now()
+
+    assert now.utcoffset() == timedelta(0)

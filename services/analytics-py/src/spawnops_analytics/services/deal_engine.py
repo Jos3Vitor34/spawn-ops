@@ -3,6 +3,8 @@
 ``evaluate_snapshot`` is the pure rule core (FR-012 to FR-014). ``process_price_event`` applies it
 transactionally for one ``PriceCollectedEvent``:
 
+0. Events whose ``collected_at`` lies beyond ``now_utc + 5 minutes`` (injectable ``clock``) are
+   rejected before any write so one skewed timestamp cannot poison ``MAX(collected_at)``.
 1. ``SELECT ... FOR UPDATE`` on the parent ``storefront_listings`` row serializes concurrent
    snapshots of the same listing (R-004); unknown listings and any ``currency`` /
    ``storefront`` / ``external_id`` mismatch raise (``data-model.md`` §A.1).
@@ -24,8 +26,9 @@ listing locks at once and could deadlock with concurrent deliveries.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from sqlalchemy import func, insert, select, update
@@ -44,20 +47,35 @@ from spawnops_analytics.schemas.common import DealRule, DeliveryChannel
 from spawnops_analytics.schemas.events import PriceCollectedEvent
 
 __all__ = [
+    "MAX_COLLECTED_AT_SKEW",
+    "Clock",
     "CurrencyMismatchError",
     "DealDecision",
     "DealEngineError",
+    "FutureCollectedAtError",
     "IngestionResult",
     "ListingIdentityMismatchError",
     "UnknownListingError",
     "evaluate_snapshot",
+    "is_future_collected_at",
     "is_out_of_order",
     "process_price_event",
+    "utc_now",
 ]
 
 AVAILABLE: Final = "available"
 ACTIVE_STATUS: Final = "active"
 DELIVERY_CHANNELS: Final[tuple[DeliveryChannel, ...]] = ("discord", "telegram")
+# Tolerance for normal NTP drift between collector and analytics clocks (data-model.md §A.1).
+MAX_COLLECTED_AT_SKEW: Final = timedelta(seconds=300)
+
+Clock = Callable[[], datetime]
+
+
+def utc_now() -> datetime:
+    """Default ``Clock``: the current timezone-aware UTC time."""
+    return datetime.now(UTC)
+
 
 logger = get_logger(__name__)
 
@@ -94,6 +112,14 @@ class CurrencyMismatchError(ListingIdentityMismatchError):
         super().__init__(listing_id, "currency", expected, received)
 
 
+class FutureCollectedAtError(DealEngineError):
+    """The event's ``collected_at`` exceeds ``now_utc + MAX_COLLECTED_AT_SKEW``."""
+
+    def __init__(self, listing_id: uuid.UUID) -> None:
+        super().__init__(f"collected_at is too far in the future for listing {listing_id}")
+        self.listing_id = listing_id
+
+
 @dataclass(frozen=True, slots=True)
 class DealDecision:
     """Outcome of evaluating one snapshot against the deal rules and suppression state."""
@@ -118,6 +144,11 @@ class IngestionResult:
     triggered_rules: tuple[DealRule, ...]
     stale: bool = False
     monitoring_paused: bool = False
+
+
+def is_future_collected_at(*, collected_at: datetime, now: datetime) -> bool:
+    """Return whether ``collected_at`` lies beyond the allowed clock skew (pure)."""
+    return collected_at > now + MAX_COLLECTED_AT_SKEW
 
 
 def is_out_of_order(*, collected_at: datetime, prior_max_collected_at: datetime | None) -> bool:
@@ -187,16 +218,30 @@ def evaluate_snapshot(
 
 
 async def process_price_event(
-    session: AsyncSession, event: PriceCollectedEvent, *, major_discount_threshold: int
+    session: AsyncSession,
+    event: PriceCollectedEvent,
+    *,
+    major_discount_threshold: int,
+    clock: Clock = utc_now,
 ) -> IngestionResult:
     """Record ``event`` idempotently and emit a consolidated alert when warranted.
 
     Raises:
+        FutureCollectedAtError: ``event.collected_at`` exceeds ``clock() + 5 minutes``.
         UnknownListingError: ``event.listing_id`` does not exist.
         ListingIdentityMismatchError: ``event.currency`` (``CurrencyMismatchError``),
             ``event.storefront`` or ``event.external_id`` differs from the listing.
     """
     with correlation_context(trace_id=event.trace_id, event_id=str(event.event_id)):
+        now = clock()
+        if is_future_collected_at(collected_at=event.collected_at, now=now):
+            logger.warning(
+                "price_event_rejected_future_collected_at",
+                listing_id=str(event.listing_id),
+                collected_at=event.collected_at.isoformat(),
+                server_now=now.isoformat(),
+            )
+            raise FutureCollectedAtError(event.listing_id)
         listing = (
             await session.execute(
                 select(

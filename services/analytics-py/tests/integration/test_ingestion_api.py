@@ -395,3 +395,41 @@ async def test_unreachable_database_returns_503(
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Service Unavailable"}
+
+
+# --------------------------------------------------------------------------- future collected_at
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def frozen_push_client(
+    clean_db: AsyncEngine, session_factory: Factory, make_settings: Callable[..., Any]
+) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(make_settings(), session_factory=session_factory, clock=lambda: T0)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+async def test_future_collected_at_returns_422_without_writes(
+    frozen_push_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    listing = await _listing(session_factory)
+    event = _event(listing, collected_at=(T0 + timedelta(minutes=5, seconds=1)).isoformat())
+
+    response = await frozen_push_client.post(PATH, json=_push_body(event))
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["reason"] == "future_collected_at"
+    assert await _count(session_factory, PriceSnapshot) == 0
+
+
+async def test_collected_at_at_skew_tolerance_is_accepted(
+    frozen_push_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    listing = await _listing(session_factory)
+    event = _event(listing, minute=5)
+
+    response = await frozen_push_client.post(PATH, json=_push_body(event))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["result"] == "recorded"

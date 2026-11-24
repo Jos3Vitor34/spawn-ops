@@ -93,7 +93,7 @@ async def _snapshot(
 # --------------------------------------------------------------------------- history
 
 
-async def test_history_is_chronological_with_per_storefront_currency_lows(
+async def test_history_is_chronological_with_per_listing_currency_lows(
     api_client: httpx.AsyncClient, session_factory: Factory
 ) -> None:
     game_id = await _game(session_factory)
@@ -173,6 +173,59 @@ async def test_free_to_play_snapshots_are_not_historical_lows(
     assert row["is_historical_low"] is False
 
 
+async def test_history_lows_are_scoped_per_listing_not_per_storefront(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    game_id = await _game(session_factory)
+    standard = await _listing(session_factory, game_id, external_id="1245620")
+    deluxe = await _listing(session_factory, game_id, external_id="1245621")
+    await _snapshot(session_factory, standard, 0, 5000)
+    await _snapshot(session_factory, deluxe, 1, 8000, base=16000)
+
+    rows = (await api_client.get(f"/api/v1/games/{game_id}/history")).json()
+
+    assert [(r["listing_id"], r["is_historical_low"]) for r in rows] == [
+        (str(standard.id), True),
+        (str(deluxe.id), True),
+    ]
+
+
+async def test_never_discounted_snapshots_are_not_historical_lows(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    game_id = await _game(session_factory)
+    listing = await _listing(session_factory, game_id)
+    await _snapshot(session_factory, listing, 0, 10000)
+    await _snapshot(session_factory, listing, 1, 10000)
+
+    rows = (await api_client.get(f"/api/v1/games/{game_id}/history")).json()
+
+    assert [r["is_historical_low"] for r in rows] == [False, False]
+
+
+async def test_ties_and_giveaways_at_the_listing_minimum_are_historical_lows(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    game_id = await _game(session_factory)
+    tied = await _listing(session_factory, game_id, external_id="1")
+    giveaway = await _listing(session_factory, game_id, external_id="2")
+    await _snapshot(session_factory, tied, 0, 5000)
+    await _snapshot(session_factory, tied, 1, 7000)
+    await _snapshot(session_factory, tied, 2, 5000)
+    await _snapshot(session_factory, giveaway, 3, 10000)
+    await _snapshot(session_factory, giveaway, 4, 0)
+
+    rows = (await api_client.get(f"/api/v1/games/{game_id}/history")).json()
+
+    assert [(r["final_price_cents"], r["is_historical_low"]) for r in rows] == [
+        (5000, True),
+        (7000, False),
+        (5000, True),
+        (10000, False),
+        (0, True),
+    ]
+
+
 async def test_history_of_unknown_game_returns_404(api_client: httpx.AsyncClient) -> None:
     response = await api_client.get(f"/api/v1/games/{uuid.uuid4()}/history")
     assert response.status_code == 404
@@ -220,6 +273,25 @@ async def test_deals_are_grouped_strictly_by_currency(
     assert elden_deal["listing_id"] == str(elden_brl.id)
     assert elden_deal["game_id"] == str(elden)
     assert (elden_deal["base_price_cents"], elden_deal["final_price_cents"]) == (10000, 6000)
+
+
+async def test_deal_lows_are_per_listing_and_include_ties(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    game_id = await _game(session_factory)
+    standard = await _listing(session_factory, game_id, external_id="1245620")
+    deluxe = await _listing(session_factory, game_id, external_id="1245621")
+    rebounded = await _listing(session_factory, game_id, external_id="1245622")
+    await _snapshot(session_factory, standard, 0, 5000)
+    await _snapshot(session_factory, standard, 1, 5000)  # tie with the listing minimum
+    await _snapshot(session_factory, deluxe, 1, 9000, base=16000)  # above standard, own low
+    await _snapshot(session_factory, rebounded, 0, 3000)
+    await _snapshot(session_factory, rebounded, 1, 6000)  # still discounted, above its low
+
+    (group,) = (await api_client.get("/api/v1/deals")).json()
+
+    lows = {d["listing_id"]: d["is_historical_low"] for d in group["deals"]}
+    assert lows == {str(standard.id): True, str(deluxe.id): True, str(rebounded.id): False}
 
 
 async def test_deals_use_latest_snapshot_and_skip_ended_or_unavailable_or_paused(
@@ -378,8 +450,36 @@ async def test_pending_alerts_filter_by_channel_and_max_attempts(
     capped = (await api_client.get("/api/v1/alerts/pending", params={"max_attempts": 2})).json()
     assert [a["id"] for a in capped] == [str(second.alert_id)]
 
-    for bad in ({"max_attempts": 0}, {"max_attempts": 11}, {"channel": "slack"}):
+    for bad in (
+        {"max_attempts": 0},
+        {"max_attempts": 11},
+        {"channel": "slack"},
+        {"limit": 0},
+        {"limit": 201},
+    ):
         assert (await api_client.get("/api/v1/alerts/pending", params=bad)).status_code == 422
+
+
+async def test_pending_alerts_limit_returns_oldest_first(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    created = [await _alerted_listing(session_factory, title) for title in ("A", "B", "C")]
+
+    response = await api_client.get("/api/v1/alerts/pending", params={"limit": 2})
+
+    assert response.status_code == 200
+    assert [a["id"] for a in response.json()] == [str(r.alert_id) for r in created[:2]]
+
+
+async def test_pending_alerts_limit_contract_defaults(api_client: httpx.AsyncClient) -> None:
+    spec = (await api_client.get("/openapi.json")).json()
+    params = spec["paths"]["/api/v1/alerts/pending"]["get"]["parameters"]
+    (limit,) = [p for p in params if p["name"] == "limit"]
+
+    assert limit["in"] == "query"
+    assert limit["schema"]["default"] == 100
+    assert limit["schema"]["minimum"] == 1
+    assert limit["schema"]["maximum"] == 200
 
 
 # --------------------------------------------------------------------------- delivery acks

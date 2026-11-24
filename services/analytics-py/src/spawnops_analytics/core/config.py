@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     pubsub_oidc_audience: str | None = None
     pubsub_push_sa_email: str | None = None
     major_discount_threshold: int = Field(default=50, ge=1, le=100, strict=False)
+    # Injected by Cloud Run into every container; its presence (even empty) means production.
+    k_service: str | None = None
+
+    @model_validator(mode="after")
+    def _forbid_unverified_push_on_cloud_run(self) -> Self:
+        """Fail closed: never accept unauthenticated Pub/Sub pushes on Cloud Run."""
+        if not self.pubsub_oidc_verify and self.k_service is not None:
+            msg = "PUBSUB_OIDC_VERIFY=false is forbidden on Cloud Run (K_SERVICE is set)"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _require_oidc_settings_when_verifying(self) -> Self:

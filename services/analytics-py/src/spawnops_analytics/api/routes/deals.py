@@ -66,8 +66,11 @@ async def list_pending_alerts(
     session: Session,
     channel: DeliveryChannel | None = None,
     max_attempts: Annotated[int, Query(ge=1, le=10)] = 5,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[PriceAlertResponse]:
-    return await queries.list_pending_alerts(session, channel=channel, max_attempts=max_attempts)
+    return await queries.list_pending_alerts(
+        session, channel=channel, max_attempts=max_attempts, limit=limit
+    )
 
 
 @router.post(

@@ -18,6 +18,7 @@ _ENV_KEYS = (
     "PUBSUB_OIDC_AUDIENCE",
     "PUBSUB_PUSH_SA_EMAIL",
     "MAJOR_DISCOUNT_THRESHOLD",
+    "K_SERVICE",
 )
 
 
@@ -109,3 +110,33 @@ def test_database_urls_are_masked_in_repr(clean_env: pytest.MonkeyPatch) -> None
     assert "PooledSecretPw" not in rendered
     assert "DirectSecretPw" not in rendered
     assert settings.database_url.get_secret_value().endswith("@pooler.example/db")
+
+
+# --------------------------------------------------------------------------- Cloud Run guard (T064)
+
+
+@pytest.mark.parametrize("k_service", ["analytics-py", ""])
+def test_oidc_verification_cannot_be_disabled_on_cloud_run(
+    clean_env: pytest.MonkeyPatch, k_service: str
+) -> None:
+    clean_env.setenv("K_SERVICE", k_service)
+
+    with pytest.raises(ValidationError, match="K_SERVICE"):
+        Settings()
+
+
+def test_oidc_verification_enabled_on_cloud_run_is_accepted(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("K_SERVICE", "analytics-py")
+    clean_env.setenv("PUBSUB_OIDC_VERIFY", "true")
+    clean_env.setenv("PUBSUB_OIDC_AUDIENCE", "https://analytics.example.run.app")
+    clean_env.setenv("PUBSUB_PUSH_SA_EMAIL", "push@proj.iam.gserviceaccount.com")
+
+    assert Settings().pubsub_oidc_verify is True
+
+
+def test_oidc_verification_may_be_disabled_outside_cloud_run(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    assert Settings().pubsub_oidc_verify is False

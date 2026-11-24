@@ -4,9 +4,11 @@ Statement builders are public so their PostgreSQL plans can be verified against 
 ``SC-007`` indexes (``ix_price_snapshots_listing_collected_desc`` and the partial
 ``ix_price_snapshots_listing_currency_min``).
 
-Historical lows follow the deal engine (FR-012): the minimum ``final_price_cents`` over
-``available`` snapshots, never comparing across currencies; a snapshot is flagged only when it
-is available, not free-to-play (``base_price_cents > 0``), and equals that minimum.
+Read-time historical lows follow ``data-model.md`` §C: the minimum ``final_price_cents`` over
+``available`` snapshots of the same ``(listing_id, currency)`` (never across currencies or
+editions); a snapshot is flagged only when it is available, not free-to-play
+(``base_price_cents > 0``), actively discounted (``final_price_cents < base_price_cents``), and
+equals that minimum (ties included). The alert-time rule (strict ``<``) lives in the deal engine.
 """
 
 from __future__ import annotations
@@ -51,7 +53,13 @@ RETRYABLE_DELIVERY_STATUSES: Final = ("pending", "failed")
 
 
 def _is_historical_low(base: int, final: int, availability: str, lowest: int | None) -> bool:
-    return availability == AVAILABLE and base > 0 and lowest is not None and final == lowest
+    return (
+        availability == AVAILABLE
+        and base > 0
+        and final < base
+        and lowest is not None
+        and final == lowest
+    )
 
 
 # --------------------------------------------------------------------------- statements
@@ -62,10 +70,14 @@ def history_statement(
     storefront: StorefrontSlug | None,
     currency: CurrencyCode | None,
 ) -> Select[Any]:
-    """Chronological snapshots of one game with the per-(storefront, currency) minimum."""
+    """Chronological snapshots of one game with the per-(listing_id, currency) minimum.
+
+    The storefront/currency filters only remove whole partitions, so each remaining listing's
+    window minimum stays exact.
+    """
     lowest = func.min(
         case((PriceSnapshot.availability == AVAILABLE, PriceSnapshot.final_price_cents))
-    ).over(partition_by=(StorefrontListing.storefront, PriceSnapshot.currency))
+    ).over(partition_by=(PriceSnapshot.listing_id, PriceSnapshot.currency))
     statement = (
         select(
             PriceSnapshot.id,
@@ -265,9 +277,13 @@ async def list_alerts(session: AsyncSession, *, limit: int) -> list[PriceAlertRe
 
 
 async def list_pending_alerts(
-    session: AsyncSession, *, channel: DeliveryChannel | None = None, max_attempts: int = 5
+    session: AsyncSession,
+    *,
+    channel: DeliveryChannel | None = None,
+    max_attempts: int = 5,
+    limit: int = 100,
 ) -> list[PriceAlertResponse]:
-    """Oldest-first alerts with dispatchable deliveries; only those deliveries are embedded.
+    """Up to ``limit`` oldest-first alerts with dispatchable deliveries (only those embedded).
 
     A delivery is dispatchable while ``pending`` or ``failed`` with
     ``attempt_count < max_attempts`` (and on ``channel`` when given), so n8n only sends the
@@ -286,6 +302,7 @@ async def list_pending_alerts(
             .where(PriceAlert.deliveries.any(dispatchable))
             .options(selectinload(PriceAlert.deliveries.and_(dispatchable)))
             .order_by(PriceAlert.created_at, PriceAlert.id)
+            .limit(limit)
         )
     ).all()
     return [_alert_response(alert) for alert in alerts]

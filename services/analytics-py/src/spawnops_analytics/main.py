@@ -33,6 +33,7 @@ from spawnops_analytics.core.config import Settings, get_settings
 from spawnops_analytics.core.logging import configure_logging, correlation_context, get_logger
 from spawnops_analytics.db.base import create_engine, create_session_factory
 from spawnops_analytics.services.catalog_service import CatalogService
+from spawnops_analytics.services.deal_engine import Clock, utc_now
 from spawnops_analytics.services.manifest_exporter import ManifestWriter, build_manifest_writer
 
 __all__ = ["create_app"]
@@ -127,10 +128,12 @@ def create_app(
     *,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     manifest_writer: ManifestWriter | None = None,
+    clock: Clock = utc_now,
 ) -> FastAPI:
     """Build the analytics-py application.
 
-    Tests inject ``session_factory`` (and optionally ``manifest_writer``); otherwise an engine
+    Tests inject ``session_factory`` (and optionally ``manifest_writer`` and a fixed UTC
+    ``clock`` for ingestion timestamp checks); otherwise an engine
     is created from ``DATABASE_URL`` (no connection is opened until the first query) and
     disposed on shutdown.
     """
@@ -155,6 +158,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.session_factory = session_factory
+    app.state.clock = clock
     app.state.catalog_service = CatalogService(
         session_factory, manifest_writer or build_manifest_writer(settings)
     )

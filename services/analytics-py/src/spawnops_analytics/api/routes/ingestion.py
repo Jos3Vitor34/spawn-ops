@@ -4,9 +4,9 @@ Status codes encode Pub/Sub redelivery semantics:
 
 * ``200`` acknowledges the message: recorded, duplicate ``event_id``, out-of-order, or a
   paused listing / inactive game.
-* ``422`` is a permanent rejection (malformed envelope or event, inconsistent prices, unknown
-  listing, identity mismatch): Pub/Sub retries it up to ``max_delivery_attempts = 5`` and then
-  routes it to ``raw-game-prices-dlq``.
+* ``422`` is a permanent rejection (malformed envelope or event, inconsistent prices,
+  ``collected_at`` beyond ``now + 5 min``, unknown listing, identity mismatch): Pub/Sub
+  retries it up to ``max_delivery_attempts = 5`` and then routes it to ``raw-game-prices-dlq``.
 * ``503`` is a transient database failure: Pub/Sub retries with exponential backoff.
 
 The envelope is parsed by hand (not as a FastAPI body parameter) so that OIDC is verified
@@ -30,6 +30,7 @@ from spawnops_analytics.core.logging import correlation_context, get_logger
 from spawnops_analytics.schemas.events import PriceCollectedEvent, PubSubPushEnvelope
 from spawnops_analytics.services.deal_engine import (
     DealEngineError,
+    FutureCollectedAtError,
     IngestionResult,
     ListingIdentityMismatchError,
     UnknownListingError,
@@ -106,8 +107,13 @@ async def receive_price_collected(
         try:
             async with request.app.state.session_factory() as session, session.begin():
                 result = await process_price_event(
-                    session, event, major_discount_threshold=settings.major_discount_threshold
+                    session,
+                    event,
+                    major_discount_threshold=settings.major_discount_threshold,
+                    clock=request.app.state.clock,
                 )
+        except FutureCollectedAtError as exc:
+            raise _reject("future_collected_at", message_id) from exc
         except UnknownListingError as exc:
             raise _reject("unknown_listing", message_id) from exc
         except ListingIdentityMismatchError as exc:

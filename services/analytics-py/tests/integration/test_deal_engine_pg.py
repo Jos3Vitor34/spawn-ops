@@ -26,6 +26,7 @@ from spawnops_analytics.schemas.events import PriceCollectedEvent
 from spawnops_analytics.services.deal_engine import (
     CurrencyMismatchError,
     DealEngineError,
+    FutureCollectedAtError,
     IngestionResult,
     ListingIdentityMismatchError,
     UnknownListingError,
@@ -537,3 +538,39 @@ async def test_resumed_listing_alerts_again(
     resumed = await _process(session_factory, _event(listing, 1, **sale))
     assert resumed.monitoring_paused is False
     assert resumed.alert_id is not None
+
+
+# --------------------------------------------------------------------------- future collected_at
+
+
+async def test_future_collected_at_is_rejected_without_writes(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory)
+    now = BASE_TIME
+    event = _event(listing, collected_at=(now + timedelta(seconds=301)).isoformat())
+
+    with pytest.raises(FutureCollectedAtError) as excinfo:
+        async with session_factory() as session, session.begin():
+            await process_price_event(
+                session, event, major_discount_threshold=THRESHOLD, clock=lambda: now
+            )
+
+    assert isinstance(excinfo.value, DealEngineError)
+    assert await _count(session_factory, PriceSnapshot) == 0
+
+
+async def test_collected_at_within_clock_skew_tolerance_is_recorded(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory)
+    now = BASE_TIME
+    event = _event(listing, collected_at=(now + timedelta(seconds=300)).isoformat())
+
+    async with session_factory() as session, session.begin():
+        result = await process_price_event(
+            session, event, major_discount_threshold=THRESHOLD, clock=lambda: now
+        )
+
+    assert result.snapshot_id is not None
+    assert await _count(session_factory, PriceSnapshot) == 1
