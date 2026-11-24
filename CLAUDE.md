@@ -49,7 +49,7 @@ Builder rules:
 | About to mark `[X]`, claim "done/passing", or commit | `superpowers:verification-before-completion` |
 | End of a phase / batch of tasks | `superpowers:requesting-code-review` |
 | Receiving review feedback (from the review agent or the user) | `superpowers:receiving-code-review` |
-| All 62 tasks done, branch ready to integrate | `superpowers:finishing-a-development-branch` (user decides merge/PR) |
+| All 64 tasks done, branch ready to integrate | `superpowers:finishing-a-development-branch` (user decides merge/PR) |
 | Security-sensitive changes (OIDC, auth, IAM, secrets, WIF) | `security-review` skill before the phase commit |
 
 Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`) are **not** used for Spec Kit features — the design is owned by the Architect. Use them only if the user explicitly asks for new design work outside `specs/`.
@@ -64,19 +64,36 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ## Project Status
 
-- **Stage:** Phase 1 design is complete. **Implementation is in progress** — `tasks.md` Phase 1 (Setup, `T001`–`T007`) is done, marked `[X]`, and committed (`f9dbfea`). Next step is Phase 2 (Foundational, `T008`–`T020`: analytics-py config, logging, DB base, PG test harness, migrations, schemas, deal engine). Always re-check `tasks.md` `[X]` marks and `git status` for the real state — this line can lag behind.
-- **What exists now (Phase 1 output):**
-  - `LICENSE` (Apache 2.0), `docker-compose.yml` (PostgreSQL 16 + Pub/Sub emulator), root `.gitignore` (covers `.env*`, caches, `*.tfstate*`).
-  - `services/analytics-py/` — `pyproject.toml` (Python `>=3.12`, managed with `uv`, `uv.lock` committed), empty package `src/spawnops_analytics/` (`__init__.py`, `py.typed`), `.dockerignore`. No modules, tests, Alembic, or Dockerfile yet.
-  - `services/collector-go/` — `go.mod` (module `github.com/Jos3Vitor34/spawn-ops/services/collector-go`, `go 1.26.0`), `go.sum`, `.golangci.yml`, `.dockerignore`. No Go source yet.
-  - `.github/workflows/ci.yml` (all gates + scanners) and `deploy.yml` (keyless WIF deploy).
-  - `infra/terraform/{modules,environments/prod}/` and `workflows/n8n/` — placeholders only (`.gitkeep`).
+- **Stage:** Implementation is in progress. Phases 1–4 are done, marked `[X]` in `tasks.md`, and committed:
+  - Phase 1 (`T001`–`T007`): `f9dbfea`
+  - Phase 2 (`T008`–`T020`): `68f62e1`
+  - Phase 3 (`T021`–`T033`, `T063`): `31ef959`
+  - CR-002 hardening (`T064`): `33f67cd`
+  - Phase 4 (`T034`–`T050`, collector-go): `b469ab8`
+
+  Next is Phase 5: `T051` n8n workflow, `T052`–`T057` Terraform, `T062` `trivy image` in `deploy.yml`. This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
+- **Open escalations for the Architect (raise before or during Phase 5):**
+  - The GOG adapter uses `api.gog.com/products/{id}/prices?countryCode=..&currency=..`, approved by the user. That endpoint returns `"2499 BRL"` integer minor units, and its `400 PRICES_NOT_FOUND` response maps to `delisted`. The R-002 endpoints don't work, so the text of R-002, `T038` and `T041` must be updated.
+  - Phase 5 must set the collector's Cloud Run `timeout` and the Scheduler's `attempt_deadline` to at least `COLLECTION_TIMEOUT` (default `10m`, max `30m`) + 30s, with Scheduler `retry_count=0`. Consider `max-instances=1`: there is no guard against overlapping cycles.
+- **What exists now:**
+  - **Root:** `LICENSE` (Apache 2.0), `docker-compose.yml` (PostgreSQL 16 + Pub/Sub emulator), `.gitignore`.
+  - **`services/analytics-py/`:**
+    - Complete: FastAPI app, async SQLAlchemy 2.0 + Alembic, deal engine, OIDC Pub/Sub ingestion, operator/public APIs, GCS manifest exporter, non-root Dockerfile.
+    - T064 added: a 5-minute future `collected_at` guard, unified `is_historical_low`, a `limit` on `/alerts/pending`, and a `K_SERVICE` OIDC startup guard.
+    - 476 tests, about 97% coverage.
+  - **`services/collector-go/`:**
+    - Complete: `cmd/collector` plus `internal/{config,domain,adapter,catalog,collector,publisher,httpserver}` and a distroless non-root (`10001:10001`) Dockerfile.
+    - Collection runs a per-storefront bounded pool, with rate limiters and full-jitter backoff.
+    - Events are published with `cloud.google.com/go/pubsub/v2`.
+    - Test coverage is about 91% under `-race`.
+  - **CI/CD:** `.github/workflows/ci.yml` (all gates + scanners) and `deploy.yml` (keyless WIF deploy).
+  - **Not implemented yet:** `infra/terraform/{modules,environments/prod}/` and `workflows/n8n/` are placeholders only (`.gitkeep`).
 - **Active feature:** `specs/001-game-price-radar/` (pointer in `.specify/feature.json`, gitignored).
   - `spec.md` — user stories US1–US3, functional requirements (`FR-xxx`), success criteria (`SC-xxx`)
   - `plan.md` — tech context, constitution check, target source tree, FinOps breakdown
   - `research.md` — decisions `R-001`… (e.g. R-001 GCS manifest decoupling, R-002 price normalization, R-003 worker pool/backoff)
   - `data-model.md` — PostgreSQL 16 schema (5 tables), constraints, alert state transitions
-  - `tasks.md` — 62 dependency-ordered TDD tasks (`T001`–`T062`; `T062` = `trivy image` gate in `deploy.yml`, Phase 5) in 6 phases
+  - `tasks.md` — 64 dependency-ordered TDD tasks (`T001`–`T064`; `T062` = `trivy image` gate in `deploy.yml`, Phase 5; `T063`/`T064` = Architect patch tasks CR-001/CR-002) in 6 phases
   - `quickstart.md` — local env vars, 4 end-to-end validation scenarios, gate runbook
   - `contracts/` — `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0), `catalog-manifest.schema.json` (`active-listings.json` v1.0), `analytics-api.openapi.yaml`, `collector-internal.openapi.yaml` (OpenAPI 3.1)
 - **Repository notes:**
