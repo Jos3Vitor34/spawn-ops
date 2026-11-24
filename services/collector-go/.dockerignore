@@ -10,3 +10,4 @@ bin/
 Dockerfile*
 .dockerignore
 .golangci.yml
+**/*_test.go

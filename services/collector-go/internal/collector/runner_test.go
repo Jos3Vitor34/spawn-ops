@@ -1,0 +1,615 @@
+package collector_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/adapter"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/catalog"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/collector"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/config"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/domain"
+)
+
+const traceID = "run-20261124T120000Z-7a9c1e2b"
+
+var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// ---------------------------------------------------------------------------------- fakes
+
+type staticLoader struct {
+	manifest catalog.Manifest
+	err      error
+}
+
+func (l staticLoader) Load(context.Context) (catalog.Manifest, error) { return l.manifest, l.err }
+
+type fakeAdapter struct {
+	storefront domain.Storefront
+	fetch      func(ctx context.Context, externalID, currency string) (adapter.Quote, error)
+	calls      atomic.Int32
+}
+
+func (a *fakeAdapter) Storefront() domain.Storefront { return a.storefront }
+
+func (a *fakeAdapter) FetchQuote(ctx context.Context, externalID, currency string) (adapter.Quote, error) {
+	a.calls.Add(1)
+	return a.fetch(ctx, externalID, currency)
+}
+
+func okQuote(context.Context, string, string) (adapter.Quote, error) {
+	return adapter.Quote{BasePriceCents: 24990, FinalPriceCents: 12495, DiscountPercent: 50, Availability: domain.AvailabilityAvailable}, nil
+}
+
+type recordingPublisher struct {
+	mu     sync.Mutex
+	events []domain.PriceCollectedEvent
+	fail   func(domain.PriceCollectedEvent) error
+}
+
+func (p *recordingPublisher) Publish(_ context.Context, event domain.PriceCollectedEvent) error {
+	if p.fail != nil {
+		if err := p.fail(event); err != nil {
+			return err
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, event)
+	return nil
+}
+
+type recordingSleeper struct {
+	mu     sync.Mutex
+	delays []time.Duration
+}
+
+func (s *recordingSleeper) Sleep(_ context.Context, d time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delays = append(s.delays, d)
+	return nil
+}
+
+func listings(storefront domain.Storefront, n int) []domain.Listing {
+	out := make([]domain.Listing, n)
+	for i := range out {
+		out[i] = domain.Listing{
+			ListingID:  fmt.Sprintf("00000000-0000-4000-8000-%012d", i+len(storefront)*1000),
+			Storefront: storefront,
+			ExternalID: fmt.Sprintf("%d", 1000+i),
+			Currency:   "BRL",
+			StoreURL:   fmt.Sprintf("https://store.example.com/%s/%d", storefront, i),
+		}
+	}
+	return out
+}
+
+type harness struct {
+	opts      collector.Options
+	publisher *recordingPublisher
+	sleeper   *recordingSleeper
+	logs      *bytes.Buffer
+}
+
+func newHarness(manifestListings []domain.Listing, adapters ...adapter.StoreAdapter) *harness {
+	publisher := &recordingPublisher{}
+	sleeper := &recordingSleeper{}
+	logs := &bytes.Buffer{}
+	return &harness{
+		publisher: publisher,
+		sleeper:   sleeper,
+		logs:      logs,
+		opts: collector.Options{
+			Loader:   staticLoader{manifest: catalog.Manifest{SchemaVersion: "1.0", GeneratedAt: time.Now().UTC(), Listings: manifestListings}},
+			Adapters: adapters,
+			Limiters: map[domain.Storefront]*rate.Limiter{
+				domain.StorefrontSteam: rate.NewLimiter(rate.Inf, 1),
+				domain.StorefrontGOG:   rate.NewLimiter(rate.Inf, 1),
+			},
+			Publisher:      publisher,
+			Logger:         slog.New(slog.NewJSONHandler(logs, nil)),
+			MaxConcurrency: 10,
+			Retry:          collector.DefaultRetryPolicy(),
+			Sleep:          sleeper.Sleep,
+			Jitter:         func(n int64) int64 { return n - 1 },
+			Now:            func() time.Time { return time.Date(2026, 11, 24, 12, 0, 14, 0, time.UTC) },
+		},
+	}
+}
+
+func (h *harness) run(ctx context.Context, t *testing.T) (collector.Summary, error) {
+	t.Helper()
+	runner, err := collector.NewRunner(h.opts)
+	if err != nil {
+		t.Fatalf("NewRunner() error = %v", err)
+	}
+	return runner.Run(ctx, traceID)
+}
+
+func logLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	scanner := bufio.NewScanner(bytes.NewReader(buf.Bytes()))
+	for scanner.Scan() {
+		var line map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+			t.Fatalf("log line is not JSON: %s", scanner.Text())
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// ---------------------------------------------------------------------------------- tests
+
+func TestRunPublishesContractEventsWithUniqueUUIDv4(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	h := newHarness(listings(domain.StorefrontSteam, 50), steam)
+	h.opts.NewEventID = nil // production generator
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if summary != (collector.Summary{TraceID: traceID, TotalListings: 50, PublishedEvents: 50, FailedListings: 0, DurationMS: summary.DurationMS}) {
+		t.Errorf("Summary = %+v", summary)
+	}
+	seen := map[string]bool{}
+	for _, event := range h.publisher.events {
+		if !uuidV4.MatchString(event.EventID) || seen[event.EventID] {
+			t.Fatalf("event_id %q is not a unique UUID v4", event.EventID)
+		}
+		seen[event.EventID] = true
+		if err := event.Validate(); err != nil {
+			t.Errorf("published invalid event: %v", err)
+		}
+		if event.TraceID != traceID || event.SchemaVersion != "1.0" {
+			t.Errorf("event correlation = %q/%q", event.TraceID, event.SchemaVersion)
+		}
+		if !event.CollectedAt.Equal(time.Date(2026, 11, 24, 12, 0, 14, 0, time.UTC)) {
+			t.Errorf("CollectedAt = %v", event.CollectedAt)
+		}
+	}
+	first := h.publisher.events[0]
+	var source domain.Listing
+	for _, l := range listings(domain.StorefrontSteam, 50) {
+		if l.ListingID == first.ListingID {
+			source = l
+		}
+	}
+	if first.Storefront != source.Storefront || first.ExternalID != source.ExternalID ||
+		first.Currency != source.Currency || first.StoreURL != source.StoreURL {
+		t.Errorf("event %+v does not carry listing identity %+v", first, source)
+	}
+	if first.BasePriceCents != 24990 || first.FinalPriceCents != 12495 || first.DiscountPercent != 50 {
+		t.Errorf("event prices = %d/%d/%d", first.BasePriceCents, first.FinalPriceCents, first.DiscountPercent)
+	}
+}
+
+func TestRunBoundsConcurrency(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	slow := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(ctx context.Context, id, cur string) (adapter.Quote, error) {
+		current := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			old := peak.Load()
+			if current <= old || peak.CompareAndSwap(old, current) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		return okQuote(ctx, id, cur)
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 12), slow)
+	h.opts.MaxConcurrency = 3
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.PublishedEvents != 12 {
+		t.Errorf("PublishedEvents = %d, want 12", summary.PublishedEvents)
+	}
+	if got := peak.Load(); got > 3 || got < 2 {
+		t.Errorf("peak concurrency = %d, want bounded at 3 (and actually concurrent)", got)
+	}
+}
+
+func TestRunRateLimitersAreIsolatedPerStorefront(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	gog := &fakeAdapter{storefront: domain.StorefrontGOG, fetch: okQuote}
+	all := append(listings(domain.StorefrontSteam, 2), listings(domain.StorefrontGOG, 3)...)
+	h := newHarness(all, steam, gog)
+	// Steam allows one request per hour: the second Steam listing cannot be served in time.
+	h.opts.Limiters[domain.StorefrontSteam] = rate.NewLimiter(rate.Every(time.Hour), 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	started := time.Now()
+	summary, err := h.run(ctx, t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if time.Since(started) > 3*time.Second {
+		t.Errorf("Run() took %v: Steam throttling blocked the cycle", time.Since(started))
+	}
+	if gog.calls.Load() != 3 {
+		t.Errorf("GOG fetched %d listings, want 3 despite Steam throttling", gog.calls.Load())
+	}
+	if summary.PublishedEvents != 4 || summary.FailedListings != 1 {
+		t.Errorf("Summary = %+v, want 4 published / 1 failed", summary)
+	}
+}
+
+func TestNewLimiterUsesConfiguredRateAndBurst(t *testing.T) {
+	limiter := collector.NewLimiter(config.RateLimit{RequestsPerSecond: 2, Burst: 4})
+
+	if limiter.Limit() != rate.Limit(2) || limiter.Burst() != 4 {
+		t.Errorf("limiter = %v req/s burst %d, want 2 req/s burst 4", limiter.Limit(), limiter.Burst())
+	}
+}
+
+func TestRunRetriesTransientErrorsWithFullJitterBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	flaky := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(ctx context.Context, id, cur string) (adapter.Quote, error) {
+		if attempts.Add(1) < 3 {
+			return adapter.Quote{}, &adapter.TransientError{StatusCode: http.StatusBadGateway, Err: adapter.ErrUpstreamUnavailable}
+		}
+		return okQuote(ctx, id, cur)
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 1), flaky)
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if summary.PublishedEvents != 1 || flaky.calls.Load() != 3 {
+		t.Errorf("published %d after %d calls, want 1 after 3", summary.PublishedEvents, flaky.calls.Load())
+	}
+	// Jitter returns n-1, exposing each ceiling: base 500ms, then 1s.
+	want := []time.Duration{500*time.Millisecond - 1, time.Second - 1}
+	if fmt.Sprint(h.sleeper.delays) != fmt.Sprint(want) {
+		t.Errorf("backoff delays = %v, want %v", h.sleeper.delays, want)
+	}
+}
+
+func TestRunGivesUpAfterThreeAttempts(t *testing.T) {
+	down := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(context.Context, string, string) (adapter.Quote, error) {
+		return adapter.Quote{}, &adapter.TransientError{Err: adapter.ErrTransport}
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 1), down)
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if down.calls.Load() != 3 || len(h.sleeper.delays) != 2 {
+		t.Errorf("calls = %d, sleeps = %d; want 3 attempts and 2 backoffs", down.calls.Load(), len(h.sleeper.delays))
+	}
+	if summary.FailedListings != 1 || summary.PublishedEvents != 0 {
+		t.Errorf("Summary = %+v", summary)
+	}
+}
+
+func TestRunHonorsRetryAfter(t *testing.T) {
+	var attempts atomic.Int32
+	throttled := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(ctx context.Context, id, cur string) (adapter.Quote, error) {
+		if attempts.Add(1) == 1 {
+			return adapter.Quote{}, &adapter.TransientError{StatusCode: http.StatusTooManyRequests, RetryAfter: 3 * time.Second, Err: adapter.ErrRateLimited}
+		}
+		return okQuote(ctx, id, cur)
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 1), throttled)
+
+	if _, err := h.run(t.Context(), t); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(h.sleeper.delays) != 1 || h.sleeper.delays[0] != 3*time.Second {
+		t.Errorf("delays = %v, want [3s] from Retry-After", h.sleeper.delays)
+	}
+}
+
+func TestRunDoesNotWaitForExcessiveRetryAfter(t *testing.T) {
+	throttled := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(context.Context, string, string) (adapter.Quote, error) {
+		return adapter.Quote{}, &adapter.TransientError{StatusCode: http.StatusTooManyRequests, RetryAfter: time.Hour, Err: adapter.ErrRateLimited}
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 1), throttled)
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if throttled.calls.Load() != 1 || len(h.sleeper.delays) != 0 || summary.FailedListings != 1 {
+		t.Errorf("calls=%d sleeps=%v summary=%+v; want an immediate give-up", throttled.calls.Load(), h.sleeper.delays, summary)
+	}
+}
+
+func TestRunDoesNotRetryPermanentErrors(t *testing.T) {
+	broken := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(context.Context, string, string) (adapter.Quote, error) {
+		return adapter.Quote{}, adapter.ErrCurrencyMismatch
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 1), broken)
+
+	summary, _ := h.run(t.Context(), t)
+	if broken.calls.Load() != 1 || summary.FailedListings != 1 {
+		t.Errorf("calls=%d summary=%+v; want a single attempt", broken.calls.Load(), summary)
+	}
+}
+
+func TestRunIsolatesStorefrontOutage(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	gogDown := &fakeAdapter{storefront: domain.StorefrontGOG, fetch: func(context.Context, string, string) (adapter.Quote, error) {
+		return adapter.Quote{}, &adapter.TransientError{StatusCode: http.StatusServiceUnavailable, Err: adapter.ErrUpstreamUnavailable}
+	}}
+	all := append(listings(domain.StorefrontGOG, 5), listings(domain.StorefrontSteam, 5)...)
+	h := newHarness(all, steam, gogDown)
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.PublishedEvents != 5 || summary.FailedListings != 5 || summary.TotalListings != 10 {
+		t.Errorf("Summary = %+v, want every Steam listing published despite the GOG outage", summary)
+	}
+	for _, event := range h.publisher.events {
+		if event.Storefront != domain.StorefrontSteam {
+			t.Errorf("unexpected %s event", event.Storefront)
+		}
+	}
+}
+
+func TestRunCountsUnsupportedStorefrontsAsFailed(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	all := append(listings(domain.StorefrontEpic, 1), listings(domain.StorefrontSteam, 1)...)
+	h := newHarness(all, steam)
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.PublishedEvents != 1 || summary.FailedListings != 1 {
+		t.Errorf("Summary = %+v", summary)
+	}
+}
+
+func TestRunManifestFailureIsFatal(t *testing.T) {
+	h := newHarness(nil, &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote})
+	h.opts.Loader = staticLoader{err: fmt.Errorf("wrap: %w", catalog.ErrManifestUnavailable)}
+
+	summary, err := h.run(t.Context(), t)
+
+	if !errors.Is(err, catalog.ErrManifestUnavailable) {
+		t.Fatalf("Run() error = %v, want ErrManifestUnavailable", err)
+	}
+	if summary.TraceID != traceID {
+		t.Errorf("summary trace_id = %q", summary.TraceID)
+	}
+}
+
+func TestRunPublisherUnavailableIsFatal(t *testing.T) {
+	h := newHarness(listings(domain.StorefrontSteam, 3), &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote})
+	h.publisher.fail = func(domain.PriceCollectedEvent) error { return errors.New("rpc error: code = Unavailable") }
+
+	summary, err := h.run(t.Context(), t)
+
+	if !errors.Is(err, collector.ErrPublisherUnavailable) {
+		t.Fatalf("Run() error = %v, want ErrPublisherUnavailable", err)
+	}
+	if summary.FailedListings != 3 || summary.PublishedEvents != 0 {
+		t.Errorf("Summary = %+v", summary)
+	}
+}
+
+func TestRunPartialPublishFailureIsIsolated(t *testing.T) {
+	var n atomic.Int32
+	h := newHarness(listings(domain.StorefrontSteam, 3), &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote})
+	h.opts.MaxConcurrency = 1
+	h.publisher.fail = func(domain.PriceCollectedEvent) error {
+		if n.Add(1) == 2 {
+			return errors.New("publish failed")
+		}
+		return nil
+	}
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.PublishedEvents != 2 || summary.FailedListings != 1 {
+		t.Errorf("Summary = %+v", summary)
+	}
+}
+
+func TestRunLogsStructuredJSONWithTraceAndEventIDs(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	gogDown := &fakeAdapter{storefront: domain.StorefrontGOG, fetch: func(context.Context, string, string) (adapter.Quote, error) {
+		return adapter.Quote{}, adapter.ErrUnexpectedResponse
+	}}
+	h := newHarness(append(listings(domain.StorefrontSteam, 2), listings(domain.StorefrontGOG, 1)...), steam, gogDown)
+
+	if _, err := h.run(t.Context(), t); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	for _, raw := range bytes.Split(bytes.TrimSpace(h.logs.Bytes()), []byte("\n")) {
+		for _, key := range []string{`"trace_id"`, `"event_id"`, `"listing_id"`} {
+			if n := bytes.Count(raw, []byte(key)); n > 1 {
+				t.Errorf("log line repeats %s %d times (ambiguous JSON): %s", key, n, raw)
+			}
+		}
+	}
+	lines := logLines(t, h.logs)
+	if len(lines) == 0 {
+		t.Fatal("no logs emitted")
+	}
+	published := map[string]bool{}
+	for _, event := range h.publisher.events {
+		published[event.EventID] = true
+	}
+	var publishedLogs, failureLogs int
+	for _, line := range lines {
+		if line["trace_id"] != traceID {
+			t.Errorf("log %v lacks trace_id", line)
+		}
+		eventID, present := line["event_id"]
+		if !present {
+			t.Errorf("log %v lacks event_id key", line)
+		}
+		switch line["msg"] {
+		case "price_event_published":
+			publishedLogs++
+			if id, _ := eventID.(string); !published[id] {
+				t.Errorf("published log event_id %v does not match a published event", eventID)
+			}
+		case "listing_collection_failed":
+			failureLogs++
+			if line["listing_id"] == nil || line["storefront"] != "gog" {
+				t.Errorf("failure log lacks listing context: %v", line)
+			}
+		}
+	}
+	if publishedLogs != 2 || failureLogs != 1 {
+		t.Errorf("published logs = %d, failure logs = %d; want 2 and 1", publishedLogs, failureLogs)
+	}
+}
+
+func TestBackoffIsCappedFullJitter(t *testing.T) {
+	policy := collector.DefaultRetryPolicy()
+	maxJitter := func(n int64) int64 { return n - 1 }
+	if got := policy.Backoff(0, maxJitter); got != 500*time.Millisecond-1 {
+		t.Errorf("Backoff(0) = %v", got)
+	}
+	if got := policy.Backoff(3, maxJitter); got != 4*time.Second-1 {
+		t.Errorf("Backoff(3) = %v", got)
+	}
+	if got := policy.Backoff(62, maxJitter); got != 10*time.Second-1 {
+		t.Errorf("Backoff(62) = %v, want capped at 10s", got)
+	}
+	for retry := range 10 {
+		got := policy.Backoff(retry, nil) // production jitter
+		if got < 0 || got >= 10*time.Second {
+			t.Errorf("Backoff(%d) = %v out of [0, 10s)", retry, got)
+		}
+	}
+}
+
+func TestNewRunnerValidatesOptions(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	base := newHarness(nil, steam).opts
+	cases := map[string]func(*collector.Options){
+		"no loader":        func(o *collector.Options) { o.Loader = nil },
+		"no publisher":     func(o *collector.Options) { o.Publisher = nil },
+		"no logger":        func(o *collector.Options) { o.Logger = nil },
+		"zero concurrency": func(o *collector.Options) { o.MaxConcurrency = 0 },
+		"missing limiter":  func(o *collector.Options) { o.Limiters = map[domain.Storefront]*rate.Limiter{} },
+		"no attempts":      func(o *collector.Options) { o.Retry.MaxAttempts = 0 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			opts := base
+			opts.Limiters = map[domain.Storefront]*rate.Limiter{domain.StorefrontSteam: rate.NewLimiter(rate.Inf, 1)}
+			mutate(&opts)
+			if _, err := collector.NewRunner(opts); err == nil {
+				t.Error("NewRunner() accepted invalid options")
+			}
+		})
+	}
+}
+
+// Regression for head-of-line blocking (SC-002): the manifest lists every GOG listing before
+// Steam (analytics-py orders by storefront). Slow GOG failures must not starve Steam workers.
+func TestRunSlowStorefrontDoesNotStarveOthers(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	gogSlow := &fakeAdapter{storefront: domain.StorefrontGOG, fetch: func(ctx context.Context, _, _ string) (adapter.Quote, error) {
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+		}
+		return adapter.Quote{}, &adapter.TransientError{Err: adapter.ErrTransport}
+	}}
+	all := append(listings(domain.StorefrontGOG, 40), listings(domain.StorefrontSteam, 20)...)
+	h := newHarness(all, steam, gogSlow)
+	h.opts.Sleep = nil // real backoff sleeps
+	h.opts.Jitter = func(int64) int64 { return int64(10 * time.Millisecond) }
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer cancel()
+
+	summary, err := h.run(ctx, t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if steam.calls.Load() != 20 || summary.PublishedEvents != 20 {
+		t.Errorf("steam calls = %d, published = %d; want all 20 Steam listings collected despite slow GOG", steam.calls.Load(), summary.PublishedEvents)
+	}
+	if summary.TotalListings != 60 || summary.PublishedEvents+summary.FailedListings != 60 {
+		t.Errorf("Summary = %+v does not account for every listing", summary)
+	}
+}
+
+func TestRunStopsDispatchingWhenCycleBudgetIsExhausted(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	h := newHarness(listings(domain.StorefrontSteam, 5), steam)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	summary, err := h.run(ctx, t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.FailedListings != 5 || steam.calls.Load() != 0 {
+		t.Errorf("Summary = %+v, calls = %d; want 5 skipped listings and no fetches", summary, steam.calls.Load())
+	}
+	var budgetLogs, listingLogs int
+	for _, line := range logLines(t, h.logs) {
+		switch line["msg"] {
+		case "collection_cycle_budget_exhausted":
+			budgetLogs++
+			if fmt.Sprint(line["skipped_listings"]) != "5" {
+				t.Errorf("budget log = %v, want skipped_listings=5", line)
+			}
+		case "listing_collection_failed":
+			listingLogs++
+		}
+	}
+	if budgetLogs != 1 || listingLogs != 0 {
+		t.Errorf("budget logs = %d, per-listing failure logs = %d; want one summary line only", budgetLogs, listingLogs)
+	}
+}
+
+func TestRunReportsRateLimitDeadlineAsCycleBudgetExhausted(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote}
+	h := newHarness(listings(domain.StorefrontSteam, 2), steam)
+	h.opts.Limiters[domain.StorefrontSteam] = rate.NewLimiter(rate.Every(time.Hour), 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if _, err := h.run(ctx, t); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	var reasons []string
+	for _, line := range logLines(t, h.logs) {
+		if line["msg"] == "listing_collection_failed" {
+			reasons = append(reasons, fmt.Sprint(line["reason"]))
+		}
+	}
+	if fmt.Sprint(reasons) != "[cycle_budget_exhausted]" {
+		t.Errorf("failure reasons = %v, want [cycle_budget_exhausted]", reasons)
+	}
+}
