@@ -4,11 +4,16 @@
 transactionally for one ``PriceCollectedEvent``:
 
 1. ``SELECT ... FOR UPDATE`` on the parent ``storefront_listings`` row serializes concurrent
-   snapshots of the same listing (R-004); unknown listings and currency mismatches raise.
+   snapshots of the same listing (R-004); unknown listings and any ``currency`` /
+   ``storefront`` / ``external_id`` mismatch raise (``data-model.md`` §A.1).
 2. ``INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING id`` absorbs Pub/Sub redeliveries.
-3. For ``available`` snapshots, the prior historical low is computed strictly within the same
+3. Out-of-order events (``collected_at`` older than the listing's prior maximum) are kept for
+   history but never mutate listing state nor emit alerts (§A.2).
+4. Paused listings and inactive games record the snapshot and ``last_availability`` only;
+   deal evaluation and alerts are suppressed (§A.3).
+5. For ``available`` snapshots, the prior historical low is computed strictly within the same
    listing and currency over ``available`` rows only (``0`` sentinels are ignored).
-4. A single consolidated ``price_alerts`` row plus ``discord``/``telegram`` deliveries is
+6. A single consolidated ``price_alerts`` row plus ``discord``/``telegram`` deliveries is
    written when the suppression state allows, and the listing state is updated.
 
 The caller owns the transaction (commit / rollback); this module never commits. Use exactly
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 
 from sqlalchemy import func, insert, select, update
@@ -42,12 +48,15 @@ __all__ = [
     "DealDecision",
     "DealEngineError",
     "IngestionResult",
+    "ListingIdentityMismatchError",
     "UnknownListingError",
     "evaluate_snapshot",
+    "is_out_of_order",
     "process_price_event",
 ]
 
 AVAILABLE: Final = "available"
+ACTIVE_STATUS: Final = "active"
 DELIVERY_CHANNELS: Final[tuple[DeliveryChannel, ...]] = ("discord", "telegram")
 
 logger = get_logger(__name__)
@@ -65,16 +74,24 @@ class UnknownListingError(DealEngineError):
         self.listing_id = listing_id
 
 
-class CurrencyMismatchError(DealEngineError):
+class ListingIdentityMismatchError(DealEngineError):
+    """An event identity field differs from the target listing (``data-model.md`` §A.1)."""
+
+    def __init__(self, listing_id: uuid.UUID, field: str, expected: str, received: str) -> None:
+        super().__init__(
+            f"{field} mismatch for listing {listing_id}: expected {expected!r}, got {received!r}"
+        )
+        self.listing_id = listing_id
+        self.field = field
+        self.expected = expected
+        self.received = received
+
+
+class CurrencyMismatchError(ListingIdentityMismatchError):
     """The event currency differs from the listing currency (FR-011)."""
 
     def __init__(self, listing_id: uuid.UUID, expected: str, received: str) -> None:
-        super().__init__(
-            f"Currency mismatch for listing {listing_id}: expected {expected}, got {received}"
-        )
-        self.listing_id = listing_id
-        self.expected = expected
-        self.received = received
+        super().__init__(listing_id, "currency", expected, received)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +116,13 @@ class IngestionResult:
     duplicate: bool
     alert_id: uuid.UUID | None
     triggered_rules: tuple[DealRule, ...]
+    stale: bool = False
+    monitoring_paused: bool = False
+
+
+def is_out_of_order(*, collected_at: datetime, prior_max_collected_at: datetime | None) -> bool:
+    """Return whether an event is older than the newest snapshot already recorded (pure)."""
+    return prior_max_collected_at is not None and collected_at < prior_max_collected_at
 
 
 def evaluate_snapshot(
@@ -111,9 +135,14 @@ def evaluate_snapshot(
     target_price_cents: int | None,
     last_alerted_price_cents: int | None,
     major_discount_threshold: int,
+    monitoring_active: bool,
 ) -> DealDecision:
-    """Evaluate FR-012 deal rules and FR-014 strict state-change suppression (pure)."""
-    if availability != AVAILABLE:
+    """Evaluate FR-012 deal rules and FR-014 strict state-change suppression (pure).
+
+    Unavailable/delisted snapshots and inactive monitoring (paused listing or inactive game)
+    skip evaluation and keep ``last_alerted_price_cents`` unchanged.
+    """
+    if availability != AVAILABLE or not monitoring_active:
         return DealDecision(
             evaluated=False,
             triggered_rules=(),
@@ -164,7 +193,8 @@ async def process_price_event(
 
     Raises:
         UnknownListingError: ``event.listing_id`` does not exist.
-        CurrencyMismatchError: ``event.currency`` differs from the listing currency.
+        ListingIdentityMismatchError: ``event.currency`` (``CurrencyMismatchError``),
+            ``event.storefront`` or ``event.external_id`` differs from the listing.
     """
     with correlation_context(trace_id=event.trace_id, event_id=str(event.event_id)):
         listing = (
@@ -172,9 +202,12 @@ async def process_price_event(
                 select(
                     StorefrontListing.currency,
                     StorefrontListing.storefront,
+                    StorefrontListing.external_id,
+                    StorefrontListing.status,
                     StorefrontListing.target_price_cents,
                     StorefrontListing.last_alerted_price_cents,
                     TrackedGame.title,
+                    TrackedGame.is_active,
                 )
                 .join(TrackedGame, TrackedGame.id == StorefrontListing.game_id)
                 .where(StorefrontListing.id == event.listing_id)
@@ -184,14 +217,7 @@ async def process_price_event(
         if listing is None:
             logger.warning("price_event_rejected_unknown_listing", listing_id=str(event.listing_id))
             raise UnknownListingError(event.listing_id)
-        if listing.currency != event.currency:
-            logger.warning(
-                "price_event_rejected_currency_mismatch",
-                listing_id=str(event.listing_id),
-                expected_currency=listing.currency,
-                received_currency=event.currency,
-            )
-            raise CurrencyMismatchError(event.listing_id, listing.currency, event.currency)
+        _ensure_identity_matches(event, listing.currency, listing.storefront, listing.external_id)
 
         snapshot_id = await session.scalar(
             pg_insert(PriceSnapshot)
@@ -216,8 +242,35 @@ async def process_price_event(
                 snapshot_id=None, duplicate=True, alert_id=None, triggered_rules=()
             )
 
+        prior_max_collected_at = await session.scalar(
+            select(func.max(PriceSnapshot.collected_at)).where(
+                PriceSnapshot.listing_id == event.listing_id,
+                PriceSnapshot.id != snapshot_id,
+            )
+        )
+        if is_out_of_order(
+            collected_at=event.collected_at, prior_max_collected_at=prior_max_collected_at
+        ):
+            logger.info(
+                "out_of_order_price_event_recorded",
+                listing_id=str(event.listing_id),
+                snapshot_id=str(snapshot_id),
+                collected_at=event.collected_at.isoformat(),
+                prior_max_collected_at=(
+                    prior_max_collected_at.isoformat() if prior_max_collected_at else None
+                ),
+            )
+            return IngestionResult(
+                snapshot_id=snapshot_id,
+                duplicate=False,
+                alert_id=None,
+                triggered_rules=(),
+                stale=True,
+            )
+
+        monitoring_active = listing.status == ACTIVE_STATUS and listing.is_active
         prior_min: int | None = None
-        if event.availability == AVAILABLE:
+        if event.availability == AVAILABLE and monitoring_active:
             prior_min = await session.scalar(
                 select(func.min(PriceSnapshot.final_price_cents)).where(
                     PriceSnapshot.listing_id == event.listing_id,
@@ -236,6 +289,7 @@ async def process_price_event(
             target_price_cents=listing.target_price_cents,
             last_alerted_price_cents=listing.last_alerted_price_cents,
             major_discount_threshold=major_discount_threshold,
+            monitoring_active=monitoring_active,
         )
 
         await session.execute(
@@ -282,6 +336,7 @@ async def process_price_event(
             availability=event.availability,
             currency=event.currency,
             final_price_cents=event.final_price_cents,
+            monitoring_paused=not monitoring_active,
             triggered_rules=list(decision.triggered_rules),
             alert_id=str(alert_id) if alert_id else None,
             alert_suppressed=bool(decision.triggered_rules) and not decision.should_alert,
@@ -291,4 +346,30 @@ async def process_price_event(
             duplicate=False,
             alert_id=alert_id,
             triggered_rules=decision.triggered_rules,
+            monitoring_paused=not monitoring_active,
         )
+
+
+def _ensure_identity_matches(
+    event: PriceCollectedEvent, currency: str, storefront: str, external_id: str
+) -> None:
+    """Raise when the event's currency, storefront, or external_id differs from the listing."""
+    if currency != event.currency:
+        logger.warning(
+            "price_event_rejected_currency_mismatch",
+            listing_id=str(event.listing_id),
+            expected_currency=currency,
+            received_currency=event.currency,
+        )
+        raise CurrencyMismatchError(event.listing_id, currency, event.currency)
+    for field, expected, received in (
+        ("storefront", storefront, event.storefront),
+        ("external_id", external_id, event.external_id),
+    ):
+        if expected != received:
+            logger.warning(
+                "price_event_rejected_identity_mismatch",
+                listing_id=str(event.listing_id),
+                field=field,
+            )
+            raise ListingIdentityMismatchError(event.listing_id, field, expected, received)

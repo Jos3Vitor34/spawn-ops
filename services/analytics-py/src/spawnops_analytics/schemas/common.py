@@ -37,7 +37,18 @@ CurrencyCode = Annotated[
     StringConstraints(strict=True, pattern=r"^[A-Z]{3}$"),
     Field(description="ISO 4217 3-letter currency code.", examples=["BRL", "USD"]),
 ]
-ExternalId = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128)]
+
+
+def reject_nul(value: str) -> str:
+    """PostgreSQL text cannot store NUL (U+0000): reject it at validation time (422)."""
+    if "\x00" in value:
+        msg = "NUL characters are not allowed"
+        raise ValueError(msg)
+    return value
+
+
+NoNul = AfterValidator(reject_nul)
+ExternalId = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128), NoNul]
 
 StorefrontSlug = Literal["steam", "gog", "nuuvem", "epic"]
 ListingStatus = Literal["active", "paused"]
@@ -74,6 +85,7 @@ def _validate_http_url(value: str) -> str:
 HttpUrlStr = Annotated[
     str,
     StringConstraints(strict=True, min_length=1, max_length=MAX_URL_LENGTH),
+    NoNul,
     AfterValidator(_validate_http_url),
 ]
 

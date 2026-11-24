@@ -28,6 +28,15 @@ def _ensure_correlation_fields(
     return event_dict
 
 
+def _add_cloud_logging_severity(
+    _logger: Any, method: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    """Google Cloud Logging reads ``severity`` (not ``level``) from structured JSON entries."""
+    level = event_dict.get("level", method)
+    event_dict["severity"] = "WARNING" if level == "warn" else str(level).upper()
+    return event_dict
+
+
 def configure_logging(level: str = "INFO", stream: TextIO | None = None) -> None:
     """Configure structlog to emit one JSON object per line."""
     structlog.configure(
@@ -35,6 +44,7 @@ def configure_logging(level: str = "INFO", stream: TextIO | None = None) -> None
             structlog.contextvars.merge_contextvars,
             _ensure_correlation_fields,
             structlog.processors.add_log_level,
+            _add_cloud_logging_severity,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,

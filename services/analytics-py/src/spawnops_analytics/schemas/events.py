@@ -28,6 +28,7 @@ from spawnops_analytics.schemas.common import (
     DiscountPercent,
     ExternalId,
     HttpUrlStr,
+    NoNul,
     Rfc3339Datetime,
     StorefrontSlug,
     StrictRequestModel,
@@ -53,7 +54,7 @@ def _require_canonical_uuid4(value: Any) -> Any:
 
 
 EventId = Annotated[uuid.UUID, BeforeValidator(_require_canonical_uuid4)]
-TraceId = Annotated[str, StringConstraints(strict=True, min_length=8, max_length=128)]
+TraceId = Annotated[str, StringConstraints(strict=True, min_length=8, max_length=128), NoNul]
 
 
 class PriceCollectedEvent(StrictRequestModel):
@@ -74,11 +75,33 @@ class PriceCollectedEvent(StrictRequestModel):
     collected_at: Rfc3339Datetime
 
     @model_validator(mode="after")
-    def _final_price_not_above_base(self) -> Self:
+    def _prices_and_discount_are_consistent(self) -> Self:
         if self.final_price_cents > self.base_price_cents:
             msg = "final_price_cents must be <= base_price_cents"
             raise ValueError(msg)
+        low, high = discount_percent_bounds(self.base_price_cents, self.final_price_cents)
+        if not low <= self.discount_percent <= high:
+            msg = (
+                f"discount_percent {self.discount_percent} is inconsistent with "
+                f"base_price_cents/final_price_cents (expected {low}..{high})"
+            )
+            raise ValueError(msg)
         return self
+
+
+def discount_percent_bounds(base_price_cents: int, final_price_cents: int) -> tuple[int, int]:
+    """Inclusive ``discount_percent`` bounds for a price pair (``data-model.md`` §A.1).
+
+    Integer-only arithmetic: ``0`` when there is no saving (including ``base == 0``), ``100``
+    for a 100%-off giveaway, otherwise the floor/ceiling of ``savings * 100 / base``.
+    """
+    savings = base_price_cents - final_price_cents
+    if base_price_cents == 0 or savings == 0:
+        return (0, 0)
+    if savings == base_price_cents:
+        return (100, 100)
+    scaled = savings * 100
+    return (scaled // base_price_cents, (scaled + base_price_cents - 1) // base_price_cents)
 
 
 class ManifestListing(StrictRequestModel):

@@ -25,7 +25,9 @@ from spawnops_analytics.db.models import (
 from spawnops_analytics.schemas.events import PriceCollectedEvent
 from spawnops_analytics.services.deal_engine import (
     CurrencyMismatchError,
+    DealEngineError,
     IngestionResult,
+    ListingIdentityMismatchError,
     UnknownListingError,
     process_price_event,
 )
@@ -43,10 +45,13 @@ async def _create_listing(
     currency: str = "BRL",
     target_price_cents: int | None = None,
     game: TrackedGame | None = None,
+    status: str = "active",
+    last_alerted_price_cents: int | None = None,
+    game_is_active: bool = True,
 ) -> StorefrontListing:
     async with factory() as session, session.begin():
         if game is None:
-            game = TrackedGame(title="Elden Ring")
+            game = TrackedGame(title="Elden Ring", is_active=game_is_active)
             session.add(game)
             await session.flush()
         listing = StorefrontListing(
@@ -56,6 +61,8 @@ async def _create_listing(
             store_url="https://store.steampowered.com/app/1245620/",
             currency=currency,
             target_price_cents=target_price_cents,
+            status=status,
+            last_alerted_price_cents=last_alerted_price_cents,
         )
         session.add(listing)
     return listing
@@ -121,6 +128,28 @@ async def test_currency_mismatch_is_rejected_without_writes(
         await _process(session_factory, _event(listing, currency="USD"))
     assert await _count(session_factory, PriceSnapshot) == 0
     assert (await _listing_state(session_factory, listing.id)).last_availability is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("storefront", "gog"), ("external_id", "999999")],
+)
+async def test_storefront_or_external_id_mismatch_is_rejected_without_writes(
+    clean_db: AsyncEngine, session_factory: Factory, field: str, value: str
+) -> None:
+    listing = await _create_listing(session_factory)
+
+    with pytest.raises(ListingIdentityMismatchError) as exc_info:
+        await _process(session_factory, _event(listing, 0, **{field: value}))
+
+    assert exc_info.value.field == field
+    assert isinstance(exc_info.value, DealEngineError)
+    assert await _count(session_factory, PriceSnapshot) == 0
+    assert (await _listing_state(session_factory, listing.id)).last_availability is None
+
+
+def test_currency_mismatch_is_a_listing_identity_mismatch() -> None:
+    assert issubclass(CurrencyMismatchError, ListingIdentityMismatchError)
 
 
 # --------------------------------------------------------------------------- idempotency
@@ -337,3 +366,174 @@ async def test_listing_row_lock_serializes_concurrent_snapshots(
     # Serialized: the second transaction sees last_alerted_price_cents=12495 and is suppressed.
     assert second.alert_id is None
     assert await _count(session_factory, PriceAlert) == 1
+
+
+# --------------------------------------------------------------------------- CR-001 out-of-order
+
+
+async def test_out_of_order_event_is_recorded_without_state_change_or_alert(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory)
+    await _process(session_factory, _event(listing, 0))
+    alerted = await _process(
+        session_factory, _event(listing, 10, final_price_cents=12495, discount_percent=50)
+    )
+    assert alerted.alert_id is not None
+
+    # Older full-price snapshot (e.g. Pub/Sub backlog): would reset suppression if applied.
+    stale = await _process(session_factory, _event(listing, 5))
+
+    assert stale.duplicate is False
+    assert stale.stale is True
+    assert stale.snapshot_id is not None
+    assert stale.alert_id is None
+    assert stale.triggered_rules == ()
+    assert await _count(session_factory, PriceSnapshot) == 3
+    state = await _listing_state(session_factory, listing.id)
+    assert state.last_alerted_price_cents == 12495
+    assert state.last_availability == "available"
+
+
+async def test_out_of_order_lower_price_never_alerts(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory, target_price_cents=15000)
+    await _process(session_factory, _event(listing, 10))
+
+    stale = await _process(
+        session_factory, _event(listing, 5, final_price_cents=0, discount_percent=100)
+    )
+
+    assert stale.stale is True
+    assert stale.alert_id is None
+    assert await _count(session_factory, PriceAlert) == 0
+    assert await _count(session_factory, AlertDelivery) == 0
+    assert (await _listing_state(session_factory, listing.id)).last_alerted_price_cents is None
+
+
+async def test_out_of_order_unavailable_event_keeps_last_availability(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory)
+    await _process(session_factory, _event(listing, 10))
+
+    stale = await _process(
+        session_factory,
+        _event(
+            listing,
+            5,
+            availability="delisted",
+            base_price_cents=0,
+            final_price_cents=0,
+            discount_percent=0,
+        ),
+    )
+
+    assert stale.stale is True
+    assert (await _listing_state(session_factory, listing.id)).last_availability == "available"
+
+
+async def test_event_with_same_collected_at_as_prior_max_is_not_stale(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory)
+    await _process(session_factory, _event(listing, 10))
+
+    same_time = await _process(
+        session_factory, _event(listing, 10, final_price_cents=12495, discount_percent=50)
+    )
+
+    assert same_time.stale is False
+    assert same_time.alert_id is not None
+
+
+async def test_duplicate_of_stale_event_is_still_absorbed(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory)
+    await _process(session_factory, _event(listing, 10))
+    stale_event = _event(listing, 5)
+
+    first = await _process(session_factory, stale_event)
+    again = await _process(session_factory, stale_event)
+
+    assert (first.stale, first.duplicate) == (True, False)
+    assert again.duplicate is True
+    assert await _count(session_factory, PriceSnapshot) == 2
+
+
+# --------------------------------------------------------------------------- CR-001 paused/inactive
+
+
+@pytest.mark.parametrize("last_alerted", [None, 15000])
+async def test_paused_listing_records_snapshot_and_availability_without_alert(
+    clean_db: AsyncEngine, session_factory: Factory, last_alerted: int | None
+) -> None:
+    listing = await _create_listing(
+        session_factory,
+        status="paused",
+        target_price_cents=20000,
+        last_alerted_price_cents=last_alerted,
+    )
+
+    result = await _process(
+        session_factory, _event(listing, 0, final_price_cents=0, discount_percent=100)
+    )
+
+    assert result.duplicate is False
+    assert result.stale is False
+    assert result.monitoring_paused is True
+    assert result.snapshot_id is not None
+    assert result.alert_id is None
+    assert result.triggered_rules == ()
+    assert await _count(session_factory, PriceSnapshot) == 1
+    assert await _count(session_factory, PriceAlert) == 0
+    state = await _listing_state(session_factory, listing.id)
+    assert state.last_availability == "available"
+    assert state.last_alerted_price_cents == last_alerted
+
+
+async def test_inactive_game_records_snapshot_and_availability_without_alert(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(
+        session_factory, game_is_active=False, last_alerted_price_cents=15000
+    )
+
+    result = await _process(
+        session_factory,
+        _event(
+            listing,
+            0,
+            availability="unavailable",
+            base_price_cents=0,
+            final_price_cents=0,
+            discount_percent=0,
+        ),
+    )
+
+    assert result.monitoring_paused is True
+    assert result.alert_id is None
+    assert await _count(session_factory, PriceSnapshot) == 1
+    state = await _listing_state(session_factory, listing.id)
+    assert state.last_availability == "unavailable"
+    assert state.last_alerted_price_cents == 15000
+
+
+async def test_resumed_listing_alerts_again(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    listing = await _create_listing(session_factory, status="paused")
+    sale = {"final_price_cents": 12495, "discount_percent": 50}
+    paused = await _process(session_factory, _event(listing, 0, **sale))
+    assert paused.alert_id is None
+
+    async with session_factory() as session, session.begin():
+        row = await session.get(StorefrontListing, listing.id)
+        assert row is not None
+        row.status = "active"
+
+    resumed = await _process(session_factory, _event(listing, 1, **sale))
+    assert resumed.monitoring_paused is False
+    assert resumed.alert_id is not None

@@ -97,3 +97,22 @@ def test_module_level_logger_honours_later_configuration() -> None:
 
     (entry,) = _entries(buffer)
     assert entry["logger_name"] == "module.level"
+
+
+@pytest.mark.parametrize(
+    ("method", "severity"),
+    [
+        ("debug", "DEBUG"),
+        ("info", "INFO"),
+        ("warning", "WARNING"),
+        ("error", "ERROR"),
+        ("critical", "CRITICAL"),
+    ],
+)
+def test_entries_carry_google_cloud_logging_severity(
+    stream: io.StringIO, method: str, severity: str
+) -> None:
+    getattr(get_logger("test"), method)("something_happened")
+
+    (entry,) = _entries(stream)
+    assert entry["severity"] == severity

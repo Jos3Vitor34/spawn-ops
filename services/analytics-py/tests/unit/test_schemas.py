@@ -22,6 +22,7 @@ from spawnops_analytics.schemas.catalog import (
     TrackedGameResponse,
     UpdateListingRequest,
 )
+from spawnops_analytics.schemas.common import PG_INTEGER_MAX
 from spawnops_analytics.schemas.deals import (
     AlertDeliveryResponse,
     CurrencyDealsGroup,
@@ -129,6 +130,58 @@ def test_zero_price_edge_cases_are_valid(base: int, final: int, discount: int) -
         )
     )
     assert (event.base_price_cents, event.final_price_cents) == (base, final)
+
+
+# CR-001 (T063): discount_percent must be consistent with base/final using integer-only bounds
+# floor = savings * 100 // base, ceil = (savings * 100 + base - 1) // base.
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("base", "final", "discount"),
+    [
+        pytest.param(0, 0, 0, id="free-to-play"),
+        pytest.param(24990, 24990, 0, id="no-discount"),
+        pytest.param(24990, 0, 100, id="giveaway"),
+        pytest.param(24990, 12495, 50, id="exact-half"),
+        pytest.param(999, 666, 33, id="floor-bound"),
+        pytest.param(999, 666, 34, id="ceil-bound"),
+        pytest.param(10000, 9999, 0, id="tiny-discount-floors-to-zero"),
+        pytest.param(10000, 9999, 1, id="tiny-discount-ceils-to-one"),
+        pytest.param(10000, 1, 100, id="near-giveaway-ceils-to-100"),
+        pytest.param(PG_INTEGER_MAX, 1, 100, id="large-values-integer-only"),
+    ],
+)
+def test_consistent_discount_percent_is_accepted(
+    mode: Mode, base: int, final: int, discount: int
+) -> None:
+    payload = _event(base_price_cents=base, final_price_cents=final, discount_percent=discount)
+    event = _validate(PriceCollectedEvent, payload, mode)
+    assert isinstance(event, PriceCollectedEvent)
+    assert event.discount_percent == discount
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("base", "final", "discount"),
+    [
+        pytest.param(0, 0, 5, id="zero-base-with-discount"),
+        pytest.param(0, 0, 100, id="zero-base-claimed-giveaway"),
+        pytest.param(24990, 24990, 1, id="no-savings-with-discount"),
+        pytest.param(24990, 0, 99, id="giveaway-not-100"),
+        pytest.param(24990, 12495, 49, id="below-floor"),
+        pytest.param(24990, 12495, 51, id="above-ceil"),
+        pytest.param(999, 666, 32, id="below-floor-inexact"),
+        pytest.param(999, 666, 35, id="above-ceil-inexact"),
+        pytest.param(10000, 1, 98, id="near-giveaway-below-floor"),
+    ],
+)
+def test_inconsistent_discount_percent_is_rejected(
+    mode: Mode, base: int, final: int, discount: int
+) -> None:
+    payload = _event(base_price_cents=base, final_price_cents=final, discount_percent=discount)
+    with pytest.raises(ValidationError, match="discount_percent"):
+        _validate(PriceCollectedEvent, payload, mode)
 
 
 # --------------------------------------------------------------------------- manifest & envelope
@@ -299,6 +352,30 @@ def test_invalid_update_listing_request(mode: Mode, payload: dict[str, Any]) -> 
         _validate(UpdateListingRequest, payload, mode)
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("target", [0, 15000])
+def test_update_listing_rejects_target_price_with_clear_flag(mode: Mode, target: int) -> None:
+    payload = {"target_price_cents": target, "clear_target_price": True}
+    with pytest.raises(ValidationError, match="mutually exclusive"):
+        _validate(UpdateListingRequest, payload, mode)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"target_price_cents": None, "clear_target_price": True}, id="null-and-clear"),
+        pytest.param({"clear_target_price": True}, id="clear-only"),
+        pytest.param({"target_price_cents": 15000, "clear_target_price": False}, id="set-only"),
+    ],
+)
+def test_update_listing_allows_non_conflicting_target_changes(
+    mode: Mode, payload: dict[str, Any]
+) -> None:
+    request = _validate(UpdateListingRequest, payload, mode)
+    assert isinstance(request, UpdateListingRequest)
+
+
 # --------------------------------------------------------------------------- delivery ack
 
 
@@ -422,11 +499,12 @@ INT32_MAX = 2_147_483_647
 
 @pytest.mark.parametrize("mode", MODES)
 def test_cents_are_bounded_by_postgres_integer_range(mode: Mode) -> None:
-    at_limit = _event(base_price_cents=INT32_MAX, final_price_cents=INT32_MAX)
+    at_limit = _event(base_price_cents=INT32_MAX, final_price_cents=INT32_MAX, discount_percent=0)
     assert isinstance(_validate(PriceCollectedEvent, at_limit, mode), PriceCollectedEvent)
 
+    # discount_percent is kept consistent so only the INTEGER bound can fail.
     for overrides in (
-        {"base_price_cents": INT32_MAX + 1, "final_price_cents": 0},
+        {"base_price_cents": INT32_MAX + 1, "final_price_cents": 0, "discount_percent": 100},
         {"base_price_cents": 3_000_000_000, "final_price_cents": 3_000_000_000},
     ):
         with pytest.raises(ValidationError):
@@ -445,3 +523,43 @@ def test_timestamps_must_be_rfc3339_strings_not_epoch_numbers(mode: Mode, value:
     manifest = {**_manifest(), "generated_at": value}
     with pytest.raises(ValidationError):
         _validate(ActiveListingsManifest, manifest, mode)
+
+
+# m12: PostgreSQL TEXT/VARCHAR cannot store NUL; such input must fail validation (422), not the
+# insert (5xx / endless Pub/Sub retries).
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("model", "payload"),
+    [
+        pytest.param(PriceCollectedEvent, _event(external_id="12\x0045"), id="event-external-id"),
+        pytest.param(PriceCollectedEvent, _event(trace_id="run-\x00-1234"), id="event-trace-id"),
+        pytest.param(
+            PriceCollectedEvent,
+            _event(store_url="https://store.steampowered.com/app/\x00/"),
+            id="event-store-url",
+        ),
+        pytest.param(CreateGameRequest, {"title": "Elden\x00Ring"}, id="game-title"),
+        pytest.param(
+            CreateListingRequest,
+            {
+                "storefront": "steam",
+                "external_id": "\x00",
+                "store_url": "https://store.steampowered.com/app/1/",
+                "currency": "BRL",
+            },
+            id="listing-external-id",
+        ),
+        pytest.param(
+            DeliveryAckRequest,
+            {"status": "failed", "error_message": "boom\x00"},
+            id="ack-error-message",
+        ),
+    ],
+)
+def test_nul_characters_are_rejected(
+    mode: Mode, model: type[BaseModel], payload: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError, match="NUL"):
+        _validate(model, payload, mode)

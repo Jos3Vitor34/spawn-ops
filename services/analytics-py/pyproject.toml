@@ -128,6 +128,9 @@ markers = [
 [tool.coverage.run]
 source = ["spawnops_analytics"]
 branch = true
+# SQLAlchemy's asyncio layer runs ORM code inside greenlets; without this, lines after an
+# awaited database call are reported as missed.
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
 fail_under = 85

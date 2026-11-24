@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from spawnops_analytics.services.deal_engine import DealDecision, evaluate_snapshot
+from spawnops_analytics.services.deal_engine import (
+    DealDecision,
+    evaluate_snapshot,
+    is_out_of_order,
+)
 
 THRESHOLD = 50
 
@@ -21,6 +26,7 @@ def _evaluate(**overrides: Any) -> DealDecision:
         "target_price_cents": None,
         "last_alerted_price_cents": None,
         "major_discount_threshold": THRESHOLD,
+        "monitoring_active": True,
         **overrides,
     }
     return evaluate_snapshot(**params)
@@ -242,3 +248,54 @@ def test_unavailable_snapshots_skip_evaluation_and_keep_state(availability: str)
 
 def test_available_snapshots_are_evaluated() -> None:
     assert _evaluate().evaluated is True
+
+
+# CR-001 (T063): paused listings / inactive games ------------------------------------------------
+
+
+@pytest.mark.parametrize("last_alerted", [None, 15000])
+def test_inactive_monitoring_suppresses_evaluation_and_keeps_suppression_state(
+    last_alerted: int | None,
+) -> None:
+    # Would trigger every rule (and reset/alert) if monitoring were active.
+    decision = _evaluate(
+        monitoring_active=False,
+        final_price_cents=0,
+        discount_percent=100,
+        prior_min_price_cents=24990,
+        target_price_cents=20000,
+        last_alerted_price_cents=last_alerted,
+    )
+
+    assert decision.evaluated is False
+    assert decision.triggered_rules == ()
+    assert decision.should_alert is False
+    assert decision.new_last_alerted_price_cents == last_alerted
+
+
+def test_inactive_monitoring_does_not_reset_suppression_on_non_qualifying_price() -> None:
+    decision = _evaluate(monitoring_active=False, last_alerted_price_cents=12495)
+
+    assert decision.evaluated is False
+    assert decision.new_last_alerted_price_cents == 12495
+
+
+# CR-001 (T063): out-of-order collected_at ------------------------------------------------------
+
+T0 = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
+
+
+def test_first_event_for_listing_is_never_out_of_order() -> None:
+    assert is_out_of_order(collected_at=T0, prior_max_collected_at=None) is False
+
+
+def test_event_older_than_prior_max_is_out_of_order() -> None:
+    assert (
+        is_out_of_order(collected_at=T0, prior_max_collected_at=T0 + timedelta(microseconds=1))
+        is True
+    )
+
+
+@pytest.mark.parametrize("delta", [timedelta(0), timedelta(hours=6)], ids=["equal", "newer"])
+def test_event_at_or_after_prior_max_is_in_order(delta: timedelta) -> None:
+    assert is_out_of_order(collected_at=T0 + delta, prior_max_collected_at=T0) is False

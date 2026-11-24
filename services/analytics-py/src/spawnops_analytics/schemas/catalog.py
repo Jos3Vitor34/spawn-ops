@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import Field, StrictBool, StringConstraints
+from pydantic import Field, StrictBool, StringConstraints, model_validator
 
 from spawnops_analytics.schemas.common import (
     AvailabilityStatus,
@@ -19,12 +19,13 @@ from spawnops_analytics.schemas.common import (
     ExternalId,
     HttpUrlStr,
     ListingStatus,
+    NoNul,
     ResponseModel,
     StorefrontSlug,
     StrictRequestModel,
 )
 
-GameTitle = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255)]
+GameTitle = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255), NoNul]
 
 
 class CreateListingRequest(StrictRequestModel):
@@ -44,6 +45,13 @@ class UpdateListingRequest(StrictRequestModel):
     status: ListingStatus | None = None
     target_price_cents: Cents | None = None
     clear_target_price: StrictBool = False
+
+    @model_validator(mode="after")
+    def _target_and_clear_are_mutually_exclusive(self) -> Self:
+        if self.clear_target_price and self.target_price_cents is not None:
+            msg = "target_price_cents and clear_target_price=true are mutually exclusive"
+            raise ValueError(msg)
+        return self
 
 
 class StorefrontListingResponse(ResponseModel):

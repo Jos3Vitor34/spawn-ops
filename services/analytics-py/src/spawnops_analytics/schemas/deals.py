@@ -20,6 +20,7 @@ from spawnops_analytics.schemas.common import (
     DeliveryChannel,
     DeliveryStatus,
     DiscountPercent,
+    NoNul,
     ResponseModel,
     StorefrontSlug,
     StrictRequestModel,
@@ -87,4 +88,6 @@ class PriceAlertResponse(ResponseModel):
 
 class DeliveryAckRequest(StrictRequestModel):
     status: Literal["delivered", "failed"]
-    error_message: Annotated[str, StringConstraints(strict=True, max_length=1000)] | None = None
+    error_message: Annotated[str, StringConstraints(strict=True, max_length=1000), NoNul] | None = (
+        None
+    )

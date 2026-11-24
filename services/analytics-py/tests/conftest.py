@@ -12,8 +12,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -22,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine as create_raw_async_engine
 
+from spawnops_analytics.core.config import Settings
 from spawnops_analytics.db.base import create_engine, create_session_factory
 from spawnops_analytics.db.url import normalize_database_url
 
@@ -152,3 +157,131 @@ def asgi_client_factory() -> AsgiClientFactory:
         return httpx.AsyncClient(transport=transport, base_url=base_url)
 
     return factory
+
+
+# --------------------------------------------------------------------------- FastAPI app (Phase 3)
+
+TEST_OPERATOR_TOKEN = "test-operator-token-0123456789abcdef"
+SettingsFactory = Callable[..., Settings]
+
+
+@pytest.fixture
+def manifest_path(tmp_path: Path) -> Path:
+    return tmp_path / "manifest" / "active-listings.json"
+
+
+@pytest.fixture
+def make_settings(migrated_database_url: str, manifest_path: Path) -> SettingsFactory:
+    """Build app settings for the test database; OIDC verification is off unless overridden."""
+
+    def factory(**overrides: Any) -> Settings:
+        values: dict[str, Any] = {
+            "database_url": migrated_database_url,
+            "operator_api_token": TEST_OPERATOR_TOKEN,
+            "pubsub_oidc_verify": False,
+            "pubsub_oidc_audience": None,
+            "pubsub_push_sa_email": None,
+            "catalog_manifest_bucket": None,
+            "catalog_manifest_local_path": str(manifest_path),
+            **overrides,
+        }
+        return Settings(**values)
+
+    return factory
+
+
+@pytest.fixture
+def operator_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {TEST_OPERATOR_TOKEN}"}
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def api_client(
+    clean_db: AsyncEngine,
+    session_factory: async_sessionmaker[AsyncSession],
+    make_settings: SettingsFactory,
+) -> AsyncIterator[httpx.AsyncClient]:
+    """In-process client for the real FastAPI app wired to the PostgreSQL 16 test database."""
+    from spawnops_analytics.main import create_app  # noqa: PLC0415 - Phase 3 module
+
+    app = create_app(make_settings(), session_factory=session_factory)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+# --------------------------------------------------------------------------- Google OIDC (push)
+
+OIDC_AUDIENCE = "https://analytics-py.test.run.app/internal/pubsub/price-collected"
+OIDC_PUSH_SA = "sa-pubsub-push@spawnops-test.iam.gserviceaccount.com"
+_OIDC_KEY_ID = "conftest-key-1"
+
+
+@dataclass(frozen=True)
+class GoogleOidc:
+    """Issues real RS256 Google-style ID tokens trusted by the patched certificate fetch."""
+
+    private_pem: str
+    audience: str = OIDC_AUDIENCE
+    sa_email: str = OIDC_PUSH_SA
+
+    def token(self, **claims: Any) -> str:
+        from google.auth import crypt, jwt  # noqa: PLC0415
+
+        now = int(time.time())
+        payload = {
+            "iss": "https://accounts.google.com",
+            "aud": self.audience,
+            "sub": "1234567890",
+            "email": self.sa_email,
+            "email_verified": True,
+            "iat": now,
+            "exp": now + 3600,
+            **claims,
+        }
+        signer = crypt.RSASigner.from_string(  # type: ignore[no-untyped-call]
+            self.private_pem, key_id=_OIDC_KEY_ID
+        )
+        encoded: bytes = jwt.encode(signer, payload)  # type: ignore[no-untyped-call]
+        return encoded.decode()
+
+    def headers(self, **claims: Any) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token(**claims)}"}
+
+
+@pytest.fixture(scope="session")
+def _oidc_key_material() -> tuple[str, str]:
+    from cryptography import x509  # noqa: PLC0415
+    from cryptography.hazmat.primitives import hashes, serialization  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415
+    from cryptography.x509.oid import NameOID  # noqa: PLC0415
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "spawnops-conftest")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    private_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    return private_pem, cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+@pytest.fixture
+def google_oidc(monkeypatch: pytest.MonkeyPatch, _oidc_key_material: tuple[str, str]) -> GoogleOidc:
+    """Trust the test signing certificate instead of downloading Google's public certs."""
+    from google.oauth2 import id_token  # noqa: PLC0415
+
+    private_pem, cert_pem = _oidc_key_material
+    monkeypatch.setattr(id_token, "_fetch_certs", lambda _request, _url: {_OIDC_KEY_ID: cert_pem})
+    return GoogleOidc(private_pem=private_pem)
