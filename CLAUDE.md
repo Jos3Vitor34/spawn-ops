@@ -71,10 +71,11 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - CR-002 hardening (`T064`): `33f67cd`
   - Phase 4 (`T034`–`T050`, collector-go): `b469ab8`
 
-  Next is Phase 5: `T051` n8n workflow, `T052`–`T057` Terraform, `T062` `trivy image` in `deploy.yml`. This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
-- **Open escalations for the Architect (raise before or during Phase 5):**
-  - The GOG adapter uses `api.gog.com/products/{id}/prices?countryCode=..&currency=..`, approved by the user. That endpoint returns `"2499 BRL"` integer minor units, and its `400 PRICES_NOT_FOUND` response maps to `delisted`. The R-002 endpoints don't work, so the text of R-002, `T038` and `T041` must be updated.
-  - Phase 5 must set the collector's Cloud Run `timeout` and the Scheduler's `attempt_deadline` to at least `COLLECTION_TIMEOUT` (default `10m`, max `30m`) + 30s, with Scheduler `retry_count=0`. Consider `max-instances=1`: there is no guard against overlapping cycles.
+  Next is Phase 5: `T051` n8n workflow, `T052`–`T057` Terraform, `T062` `trivy image` in `deploy.yml` (all **AUTHORIZED** by Architect review of `33f67cd` and `b469ab8`), plus non-blocking Phase 4 hardening patch `T065` (CR-003, required before Phase 6 sign-off). This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
+- **Architect decisions resolved (after Phase 4 review):**
+  - **GOG (`R-002` / `T038` / `T041`)**: Updated in `research.md`, `plan.md`, and `tasks.md` to standardize `api.gog.com/products/{id}/prices?countryCode=BR|US&currency=BRL|USD`, `"2499 BRL"` minor-unit integer parsing, and `404` / `400 PRICES_NOT_FOUND` -> `delisted`.
+  - **Phase 5 Terraform (`T055` / `T056`)**: Formalized `collector-go` Cloud Run `max_instance_count = 1`, Cloud Run `timeout` and Scheduler `attempt_deadline >= COLLECTION_TIMEOUT + 30s` (default `630s`), and Scheduler `retry_count = 0`.
+  - **Rate Limits & Hardening (`T065` / CR-003)**: Conservative float-free `time.Duration` intervals via `rate.Every` (`STEAM_RATE_LIMIT_INTERVAL=2s` = `0.5 req/s`, burst `2`; `GOG_RATE_LIMIT_INTERVAL=500ms` = `2 req/s`, burst `4`), `K_SERVICE` fail-closed guard against emulator hosts / `CATALOG_MANIFEST_PATH`, worker-level `recover()`, and `SIGTERM`-aware cycle cancellation. Non-blocking for Phase 5; must complete before Phase 6 (`T060`/`T061`).
 - **What exists now:**
   - **Root:** `LICENSE` (Apache 2.0), `docker-compose.yml` (PostgreSQL 16 + Pub/Sub emulator), `.gitignore`.
   - **`services/analytics-py/`:**
@@ -93,7 +94,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - `plan.md` — tech context, constitution check, target source tree, FinOps breakdown
   - `research.md` — decisions `R-001`… (e.g. R-001 GCS manifest decoupling, R-002 price normalization, R-003 worker pool/backoff)
   - `data-model.md` — PostgreSQL 16 schema (5 tables), constraints, alert state transitions
-  - `tasks.md` — 64 dependency-ordered TDD tasks (`T001`–`T064`; `T062` = `trivy image` gate in `deploy.yml`, Phase 5; `T063`/`T064` = Architect patch tasks CR-001/CR-002) in 6 phases
+  - `tasks.md` — 65 dependency-ordered TDD tasks (`T001`–`T065`; `T062` = `trivy image` gate in `deploy.yml`, Phase 5; `T063`/`T064`/`T065` = Architect patch tasks CR-001/CR-002/CR-003) in 6 phases
   - `quickstart.md` — local env vars, 4 end-to-end validation scenarios, gate runbook
   - `contracts/` — `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0), `catalog-manifest.schema.json` (`active-listings.json` v1.0), `analytics-api.openapi.yaml`, `collector-internal.openapi.yaml` (OpenAPI 3.1)
 - **Repository notes:**
@@ -108,7 +109,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 Cloud Scheduler (0 */6 * * *, OIDC)
   └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0)
                                     │ reads active-listings.json from GCS (R-001)
-                                    │ rate-limited HTTP: Steam (1 req/s) & GOG (2 req/s), BRL/USD
+                                    │ rate-limited HTTP: Steam (0.5 req/s, 2s interval) & GOG (2 req/s, 500ms interval), BRL/USD
                                     ▼ publishes PriceCollectedEvent
                          Pub/Sub: raw-game-prices (DLQ: raw-game-prices-dlq, max 5 attempts)
                                     │ OIDC push → POST /internal/pubsub/price-collected

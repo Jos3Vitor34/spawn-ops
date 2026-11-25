@@ -9,7 +9,7 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 ## Project Status & Active Feature
 
-- **Stage:** Phase 1 architecture, contracts, data model, and TDD task breakdown are complete; implementation has not started yet (pre-implementation handoff to Builder).
+- **Stage:** Implementation in progress on branch `001-game-price-radar`. Phases 1–4 (`T001`–`T050`, `T063`, `T064`) are complete and **APPROVED** by Architect review (`33f67cd`, `b469ab8`). **Phase 5 (`T051`–`T057`, `T062` — n8n workflow, Terraform IaC, and `trivy image` gate in `deploy.yml`) is AUTHORIZED**; non-blocking hardening patch `T065` (CR-003 for `collector-go`) must complete before Phase 6 (`T060`/`T061`).
 - **Active Feature:** `specs/001-game-price-radar/` (tracked in `.specify/feature.json`).
   - `spec.md` — Functional specification & acceptance criteria
   - `plan.md` — Phase 1 serverless implementation plan
@@ -30,10 +30,10 @@ Every specification, plan, contract, and review MUST include an explicit complia
 Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/month`, Phase 1 projected at `$0.00–$1.50/month`):
 
 ```text
-Cloud Scheduler (0 */6 * * *, OIDC)
-  └─► POST /internal/collect ──► collector-go (Go 1.23+, Cloud Run min=0)
+Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTION_TIMEOUT+30s)
+  └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=1)
                                     │ reads active-listings.json from GCS (R-001)
-                                    │ rate-limited HTTP (Steam & GOG, BRL/USD)
+                                    │ rate-limited HTTP (Steam 0.5 req/s & GOG 2 req/s, BRL/USD)
                                     ▼ publishes PriceCollectedEvent
                          Pub/Sub: raw-game-prices (DLQ: raw-game-prices-dlq, max 5 attempts)
                                     │ OIDC Push (POST /internal/pubsub/price-collected)
