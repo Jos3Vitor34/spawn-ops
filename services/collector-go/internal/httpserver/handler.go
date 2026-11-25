@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,14 +36,19 @@ var cloudTraceIDPattern = regexp.MustCompile(`^([0-9a-fA-F]{32})(?:/|$)`)
 type traceIDKey struct{}
 
 type server struct {
+	shutdown          context.Context // process lifetime (SIGTERM) signal, not a request context
 	collector         Collector
 	logger            *slog.Logger
 	collectionTimeout time.Duration
 }
 
-// NewHandler builds the collector HTTP handler. collectionTimeout bounds each cycle.
-func NewHandler(c Collector, logger *slog.Logger, collectionTimeout time.Duration) http.Handler {
-	s := &server{collector: c, logger: logger, collectionTimeout: collectionTimeout}
+// ErrServerShuttingDown is the cancellation cause of cycles stopped by graceful shutdown.
+var ErrServerShuttingDown = errors.New("server shutting down")
+
+// NewHandler builds the collector HTTP handler. collectionTimeout bounds each cycle, and
+// cancelling shutdown (SIGTERM) stops in-flight cycles so they flush before the process exits.
+func NewHandler(shutdown context.Context, c Collector, logger *slog.Logger, collectionTimeout time.Duration) http.Handler {
+	s := &server{shutdown: shutdown, collector: c, logger: logger, collectionTimeout: collectionTimeout}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("POST /internal/collect", s.collect)
@@ -163,9 +169,14 @@ func (s *server) collect(w http.ResponseWriter, r *http.Request) {
 	traceID, _ := r.Context().Value(traceIDKey{}).(string)
 	// Detached from the client connection: Cloud Scheduler hitting its attempt deadline must not
 	// abort a cycle midway (its retry would re-collect with new event_ids). COLLECTION_TIMEOUT
-	// still bounds the cycle.
+	// still bounds the cycle, and graceful shutdown (SIGTERM) cancels it so in-flight listings
+	// stop and the partial summary is returned within the shutdown grace window.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.collectionTimeout)
 	defer cancel()
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
+	stopShutdownWatch := context.AfterFunc(s.shutdown, func() { cancelCause(ErrServerShuttingDown) }) //nolint:contextcheck // watches the process shutdown signal; the cycle is deliberately detached from the request
+	defer stopShutdownWatch()
 
 	summary, err := s.collector.Run(ctx, traceID)
 	if err != nil {

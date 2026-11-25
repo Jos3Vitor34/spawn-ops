@@ -48,7 +48,7 @@ func freePort(t *testing.T) int {
 func TestRunFailsFastOnInvalidConfiguration(t *testing.T) {
 	logs := &syncBuffer{}
 
-	err := run(t.Context(), func(string) string { return "" }, logs)
+	err := run(t.Context(), func(string) (string, bool) { return "", false }, logs)
 
 	if err == nil {
 		t.Fatal("run() error = nil for an empty environment")
@@ -80,7 +80,9 @@ func TestRunServesHealthzAndShutsDownGracefully(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	logs := &syncBuffer{}
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, func(k string) string { return env[k] }, logs) }()
+	go func() {
+		done <- run(ctx, func(k string) (string, bool) { v, ok := env[k]; return v, ok }, logs)
+	}()
 
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
 	var healthy bool

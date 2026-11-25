@@ -257,11 +257,60 @@ func TestRunRateLimitersAreIsolatedPerStorefront(t *testing.T) {
 	}
 }
 
-func TestNewLimiterUsesConfiguredRateAndBurst(t *testing.T) {
-	limiter := collector.NewLimiter(config.RateLimit{RequestsPerSecond: 2, Burst: 4})
+func TestNewLimiterUsesConfiguredIntervalAndBurst(t *testing.T) {
+	cases := map[string]struct {
+		cfg  config.RateLimit
+		want rate.Limit
+	}{
+		"steam 2s is 0.5 req/s": {cfg: config.RateLimit{Interval: 2 * time.Second, Burst: 2}, want: rate.Every(2 * time.Second)},
+		"gog 500ms is 2 req/s":  {cfg: config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4}, want: rate.Every(500 * time.Millisecond)},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			limiter := collector.NewLimiter(tc.cfg)
 
-	if limiter.Limit() != rate.Limit(2) || limiter.Burst() != 4 {
-		t.Errorf("limiter = %v req/s burst %d, want 2 req/s burst 4", limiter.Limit(), limiter.Burst())
+			if limiter.Limit() != tc.want || limiter.Burst() != tc.cfg.Burst {
+				t.Errorf("limiter = %v req/s burst %d, want %v req/s burst %d", limiter.Limit(), limiter.Burst(), tc.want, tc.cfg.Burst)
+			}
+		})
+	}
+}
+
+// SC-002: a panic while collecting one listing must not crash the process or the cycle.
+func TestRunIsolatesWorkerPanics(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(ctx context.Context, externalID, currency string) (adapter.Quote, error) {
+		if externalID == "1001" {
+			panic("unexpected nil pointer in adapter")
+		}
+		return okQuote(ctx, externalID, currency)
+	}}
+	gog := &fakeAdapter{storefront: domain.StorefrontGOG, fetch: okQuote}
+	all := append(listings(domain.StorefrontSteam, 3), listings(domain.StorefrontGOG, 2)...)
+	h := newHarness(all, steam, gog)
+
+	summary, err := h.run(t.Context(), t)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.PublishedEvents != 4 || summary.FailedListings != 1 {
+		t.Errorf("Summary = %+v, want 4 published and the panicking listing counted as failed", summary)
+	}
+	var found bool
+	for _, line := range logLines(t, h.logs) {
+		if line["msg"] != "listing_collection_failed" || line["reason"] != "worker_panic" {
+			continue
+		}
+		found = true
+		if line["level"] != "ERROR" || line["trace_id"] != traceID || line["storefront"] != "steam" ||
+			line["listing_id"] == nil || line["panic"] != "unexpected nil pointer in adapter" {
+			t.Errorf("worker_panic log = %v", line)
+		}
+		if _, ok := line["event_id"]; !ok {
+			t.Errorf("worker_panic log lacks event_id: %v", line)
+		}
+	}
+	if !found {
+		t.Errorf("no worker_panic log; logs: %s", h.logs)
 	}
 }
 
@@ -611,5 +660,42 @@ func TestRunReportsRateLimitDeadlineAsCycleBudgetExhausted(t *testing.T) {
 	}
 	if fmt.Sprint(reasons) != "[cycle_budget_exhausted]" {
 		t.Errorf("failure reasons = %v, want [cycle_budget_exhausted]", reasons)
+	}
+}
+
+type ctxAwarePublisher struct {
+	mu        sync.Mutex
+	published int
+}
+
+func (p *ctxAwarePublisher) Publish(ctx context.Context, _ domain.PriceCollectedEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.published++
+	return nil
+}
+
+// A quote already fetched when the cycle is cancelled (SIGTERM or COLLECTION_TIMEOUT) is still
+// flushed to Pub/Sub instead of being reported as a publisher outage.
+func TestRunFlushesFetchedQuoteAfterCycleCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, fetch: func(ctx context.Context, externalID, currency string) (adapter.Quote, error) {
+		cancel() // shutdown begins while this listing's response is in hand
+		return okQuote(ctx, externalID, currency)
+	}}
+	h := newHarness(listings(domain.StorefrontSteam, 1), steam)
+	pub := &ctxAwarePublisher{}
+	h.opts.Publisher = pub
+
+	summary, err := h.run(ctx, t)
+	if err != nil {
+		t.Fatalf("Run() error = %v, want the in-hand quote flushed", err)
+	}
+	if summary.PublishedEvents != 1 || summary.FailedListings != 0 || pub.published != 1 {
+		t.Errorf("Summary = %+v, published = %d, want the fetched quote published", summary, pub.published)
 	}
 }

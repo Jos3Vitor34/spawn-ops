@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// RateLimit is a per-storefront token bucket: whole requests per second plus burst size.
+// RateLimit is a per-storefront token bucket: one token every Interval (float-free; 2s is
+// 0.5 req/s) plus burst size.
 type RateLimit struct {
-	RequestsPerSecond int
-	Burst             int
+	Interval time.Duration
+	Burst    int
 }
 
 // Config holds the validated collector settings.
@@ -38,14 +39,21 @@ const (
 	defaultMaxConcurrency    = 10
 	defaultHTTPTimeout       = 10 * time.Second
 	defaultCollectionTimeout = 10 * time.Minute
+	defaultSteamInterval     = 2 * time.Second        // 0.5 req/s: 150 req / 5 min, below Steam's ~200
+	defaultGOGInterval       = 500 * time.Millisecond // 2 req/s
 	maxConcurrencyLimit      = 64
-	maxRequestsPerSecond     = 20
+	minRateLimitInterval     = 50 * time.Millisecond // 20 req/s ceiling per storefront
+	maxRateLimitInterval     = time.Minute
 	maxBurst                 = 50
 	maxHTTPTimeout           = time.Minute
 	minCollectionTimeout     = 10 * time.Second
-	maxCollectionTimeout     = 30 * time.Minute // Cloud Scheduler's maximum attempt deadline.
-	maxObjectNameLength      = 1024
+	// Cloud Scheduler's attempt_deadline (max 1800s) must be >= COLLECTION_TIMEOUT + 30s.
+	maxCollectionTimeout = 29*time.Minute + 30*time.Second
+	maxObjectNameLength  = 1024
 )
+
+// localOnlyVariables are development overrides that must never reach Cloud Run.
+var localOnlyVariables = []string{"CATALOG_MANIFEST_PATH", "PUBSUB_EMULATOR_HOST", "STORAGE_EMULATOR_HOST"}
 
 var (
 	projectIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
@@ -53,9 +61,13 @@ var (
 	bucketPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$`)
 )
 
-// Load reads the configuration through getenv (os.Getenv in production) and validates it.
+// Load reads the configuration through lookup (os.LookupEnv in production) and validates it.
 // All problems are reported together.
-func Load(getenv func(string) string) (Config, error) {
+func Load(lookup func(string) (string, bool)) (Config, error) {
+	getenv := func(key string) string {
+		value, _ := lookup(key)
+		return value
+	}
 	p := parser{getenv: getenv}
 	cfg := Config{
 		Port:                  p.positiveInt("PORT", defaultPort, 65535),
@@ -66,12 +78,12 @@ func Load(getenv func(string) string) (Config, error) {
 		CatalogManifestObject: p.stringOr("CATALOG_MANIFEST_OBJECT", defaultManifestObject),
 		MaxConcurrency:        p.positiveInt("MAX_CONCURRENCY", defaultMaxConcurrency, maxConcurrencyLimit),
 		SteamRateLimit: RateLimit{
-			RequestsPerSecond: p.positiveInt("STEAM_RATE_LIMIT_RPS", 1, maxRequestsPerSecond),
-			Burst:             p.positiveInt("STEAM_RATE_LIMIT_BURST", 2, maxBurst),
+			Interval: p.durationInRange("STEAM_RATE_LIMIT_INTERVAL", defaultSteamInterval, minRateLimitInterval, maxRateLimitInterval),
+			Burst:    p.positiveInt("STEAM_RATE_LIMIT_BURST", 2, maxBurst),
 		},
 		GOGRateLimit: RateLimit{
-			RequestsPerSecond: p.positiveInt("GOG_RATE_LIMIT_RPS", 2, maxRequestsPerSecond),
-			Burst:             p.positiveInt("GOG_RATE_LIMIT_BURST", 4, maxBurst),
+			Interval: p.durationInRange("GOG_RATE_LIMIT_INTERVAL", defaultGOGInterval, minRateLimitInterval, maxRateLimitInterval),
+			Burst:    p.positiveInt("GOG_RATE_LIMIT_BURST", 4, maxBurst),
 		},
 		HTTPTimeout:       p.durationInRange("HTTP_CLIENT_TIMEOUT", defaultHTTPTimeout, time.Second, maxHTTPTimeout),
 		CollectionTimeout: p.durationInRange("COLLECTION_TIMEOUT", defaultCollectionTimeout, minCollectionTimeout, maxCollectionTimeout),
@@ -94,6 +106,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if len(cfg.CatalogManifestObject) > maxObjectNameLength {
 		p.fail("CATALOG_MANIFEST_OBJECT is too long")
+	}
+	// Fail closed on Cloud Run, which injects K_SERVICE (its presence, even empty, means
+	// production): local-only overrides would read an unverified catalog or talk to emulators.
+	if _, onCloudRun := lookup("K_SERVICE"); onCloudRun {
+		for _, key := range localOnlyVariables {
+			if _, set := lookup(key); set {
+				p.fail(key + " is forbidden on Cloud Run (K_SERVICE is set)")
+			}
+		}
 	}
 
 	if len(p.errs) > 0 {

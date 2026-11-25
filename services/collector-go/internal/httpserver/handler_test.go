@@ -48,7 +48,7 @@ func (f *fakeCollector) Run(ctx context.Context, traceID string) (collector.Summ
 
 func newServer(c *fakeCollector) (http.Handler, *bytes.Buffer) {
 	logs := &bytes.Buffer{}
-	return httpserver.NewHandler(c, httpserver.NewLogger(logs, slog.LevelInfo), 4*time.Minute), logs
+	return httpserver.NewHandler(context.Background(), c, httpserver.NewLogger(logs, slog.LevelInfo), 4*time.Minute), logs
 }
 
 func decodeJSON(t *testing.T, body []byte) map[string]any {
@@ -315,5 +315,48 @@ func TestCollectCycleSurvivesClientDisconnect(t *testing.T) {
 	}
 	if !fake.hasDeadline {
 		t.Error("detached collection context lost its COLLECTION_TIMEOUT deadline")
+	}
+}
+
+type blockingCollector struct {
+	started chan struct{}
+	cause   chan error
+}
+
+func (b *blockingCollector) Run(ctx context.Context, traceID string) (collector.Summary, error) {
+	close(b.started)
+	<-ctx.Done()
+	b.cause <- context.Cause(ctx)
+	return collector.Summary{TraceID: traceID}, nil
+}
+
+// SIGTERM: graceful shutdown must stop an in-flight cycle so it flushes within the grace window.
+func TestCollectCycleIsCancelledOnServerShutdown(t *testing.T) {
+	shutdown, beginShutdown := context.WithCancel(context.Background())
+	defer beginShutdown()
+	blocking := &blockingCollector{started: make(chan struct{}), cause: make(chan error, 1)}
+	handler := httpserver.NewHandler(shutdown, blocking, httpserver.NewLogger(&bytes.Buffer{}, slog.LevelInfo), 4*time.Minute)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/collect", http.NoBody)
+	rec := httptest.NewRecorder()
+	served := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(rec, req)
+		close(served)
+	}()
+
+	<-blocking.started
+	beginShutdown()
+
+	select {
+	case cause := <-blocking.cause:
+		if !errors.Is(cause, httpserver.ErrServerShuttingDown) {
+			t.Errorf("cycle cancellation cause = %v, want ErrServerShuttingDown", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight cycle was not cancelled by server shutdown")
+	}
+	<-served
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want the partial cycle summary (200)", rec.Code)
 	}
 }

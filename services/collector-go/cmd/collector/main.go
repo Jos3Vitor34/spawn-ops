@@ -33,18 +33,18 @@ const shutdownGrace = 8 * time.Second
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Getenv, os.Stdout)
+	err := run(ctx, os.LookupEnv, os.Stdout)
 	stop()
 	if err != nil {
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, getenv func(string) string, stdout io.Writer) error {
+func run(ctx context.Context, lookupEnv func(string) (string, bool), stdout io.Writer) error {
 	logger := httpserver.NewLogger(stdout, slog.LevelInfo)
 	lifecycle := logger.With(slog.Any("trace_id", nil), slog.Any("event_id", nil))
 
-	cfg, err := config.Load(getenv)
+	cfg, err := config.Load(lookupEnv)
 	if err != nil {
 		lifecycle.ErrorContext(ctx, "configuration_invalid", slog.String("error", err.Error()))
 		return err
@@ -91,7 +91,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort("", strconv.Itoa(cfg.Port)),
-		Handler:           httpserver.NewHandler(runner, logger, cfg.CollectionTimeout),
+		Handler:           httpserver.NewHandler(ctx, runner, logger, cfg.CollectionTimeout),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      cfg.CollectionTimeout + 30*time.Second,

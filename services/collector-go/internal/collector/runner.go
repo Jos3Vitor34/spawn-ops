@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,10 @@ import (
 
 // ErrPublisherUnavailable is returned when every publish attempt of a cycle failed.
 var ErrPublisherUnavailable = errors.New("pub/sub publisher unavailable")
+
+// publishFlushTimeout bounds the publish of an already-fetched quote once the cycle context has
+// ended; it stays well inside main's 8s graceful-shutdown window.
+const publishFlushTimeout = 3 * time.Second
 
 // errCycleBudget marks listings stopped by the cycle deadline (COLLECTION_TIMEOUT) rather than
 // by a storefront failure.
@@ -81,7 +86,7 @@ func defaultJitter(n int64) int64 {
 
 // NewLimiter builds a per-storefront token bucket from configuration.
 func NewLimiter(cfg config.RateLimit) *rate.Limiter {
-	return rate.NewLimiter(rate.Limit(cfg.RequestsPerSecond), cfg.Burst)
+	return rate.NewLimiter(rate.Every(cfg.Interval), cfg.Burst)
 }
 
 // Options wires a Runner. Now, NewEventID, Sleep, Jitter and Shuffle default to production
@@ -219,7 +224,7 @@ func (r *Runner) dispatch(ctx context.Context, logger *slog.Logger, traceID stri
 	groups := make(map[domain.Storefront][]domain.Listing)
 	for _, listing := range listings {
 		if _, ok := r.adapters[listing.Storefront]; !ok {
-			r.collect(ctx, logger, traceID, listing, stats) // fails fast: no adapter, no I/O
+			r.collectIsolated(ctx, logger, traceID, listing, stats) // fails fast: no adapter, no I/O
 			continue
 		}
 		groups[listing.Storefront] = append(groups[listing.Storefront], listing)
@@ -245,7 +250,7 @@ func (r *Runner) dispatch(ctx context.Context, logger *slog.Logger, traceID stri
 						stats.skipped.Add(1)
 						return nil
 					}
-					r.collect(ctx, logger, traceID, listing, stats)
+					r.collectIsolated(ctx, logger, traceID, listing, stats)
 					return nil // fault isolation: listing failures never cancel the cycle
 				})
 			}
@@ -253,6 +258,27 @@ func (r *Runner) dispatch(ctx context.Context, logger *slog.Logger, traceID stri
 		})
 	}
 	storefronts.Wait()
+}
+
+// collectIsolated runs collect and turns a panic into one failed listing, so an unexpected bug
+// in a single listing never crashes the process or the rest of the cycle (SC-002).
+func (r *Runner) collectIsolated(ctx context.Context, logger *slog.Logger, traceID string, listing domain.Listing, stats *counters) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		stats.failed.Add(1)
+		logger.LogAttrs(ctx, slog.LevelError, "listing_collection_failed",
+			slog.String("listing_id", listing.ListingID),
+			slog.String("storefront", string(listing.Storefront)),
+			slog.String("currency", listing.Currency),
+			slog.Any("event_id", nil),
+			slog.String("reason", "worker_panic"),
+			slog.String("panic", fmt.Sprint(recovered)),
+			slog.String("stack", string(debug.Stack())))
+	}()
+	r.collect(ctx, logger, traceID, listing, stats)
 }
 
 func (r *Runner) collect(ctx context.Context, logger *slog.Logger, traceID string, listing domain.Listing, stats *counters) {
@@ -310,7 +336,11 @@ func (r *Runner) collect(ctx context.Context, logger *slog.Logger, traceID strin
 		fail("invalid_event", err)
 		return
 	}
-	if err := r.opts.Publisher.Publish(ctx, event); err != nil {
+	// A quote already in hand is flushed even if the cycle was just cancelled (SIGTERM or
+	// COLLECTION_TIMEOUT), bounded so it still fits the shutdown grace window.
+	publishCtx, cancelPublish := context.WithTimeout(context.WithoutCancel(ctx), publishFlushTimeout)
+	defer cancelPublish()
+	if err := r.opts.Publisher.Publish(publishCtx, event); err != nil {
 		stats.publishFailures.Add(1)
 		fail("publish_failed", err)
 		return
