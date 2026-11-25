@@ -64,7 +64,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ## Project Status
 
-- **Stage:** Implementation is in progress. Phases 1–5 are done, marked `[X]` in `tasks.md`, and committed:
+- **Stage:** All `tasks.md` tasks (`T001`–`T066`) are done, marked `[X]`, and committed on `001-game-price-radar` (not pushed):
   - Phase 1 (`T001`–`T007`): `f9dbfea`
   - Phase 2 (`T008`–`T020`): `68f62e1`
   - Phase 3 (`T021`–`T033`, `T063`): `31ef959`
@@ -73,9 +73,10 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - CR-003 hardening (`T065`): `0a9462f`
   - Phase 5 (`T051`–`T057`, `T062`): `707e94b`
   - CR-004 hardening (`T066`): `7e22a64`
-  - Phase 6 docs (`T058`–`T059`): the `docs:` commit after `7e22a64` (`git log --grep T058`)
+  - Phase 6 docs (`T058`–`T059`): `68ef6d9`
+  - Phase 6 verification (`T060`–`T061`): the `chore:` commit after `68ef6d9` (`git log --grep T060`). `T060` ran all 4 quickstart scenarios locally: a live Steam/GOG collection through the Pub/Sub emulator push, plus an n8n 2.49.6 smoke against the real analytics-py with mocked Discord/Telegram. The smoke covered failed, mixed and valid runs, sanitized `last_error` and cent-exact `R$`/`US$` formatting. `T061` ran every gate green, including `trivy image` on both images.
 
-  Next are `T060` (local E2E scenarios + n8n smoke) and `T061` (all repository gates), plus the assisted production rollout (push/PR, two-stage Terraform bootstrap, `deploy.yml`, live smoke). Run them together with the user: no `terraform apply`, GCP change or `git push` without explicit confirmation of each step. This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
+  Next is the assisted production rollout, run together with the user in 4 steps: (1) push and open the PR; (2) two-stage Terraform bootstrap plus the 3 secret versions; (3) GitHub variables and merge, which triggers `deploy.yml`; (4) a live E2E smoke, including the README n8n pre-activation smoke with real channels. No `terraform apply`, GCP change or `git push` without explicit confirmation of each step. This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
 - **Architect decisions resolved (after Phase 4 review):**
   - **GOG (`R-002` / `T038` / `T041`)**: Updated in `research.md`, `plan.md`, and `tasks.md` to standardize `api.gog.com/products/{id}/prices?countryCode=BR|US&currency=BRL|USD`, `"2499 BRL"` minor-unit integer parsing, and `404` / `400 PRICES_NOT_FOUND` -> `delisted`.
   - **Phase 5 Terraform (`T055` / `T056`)**: Formalized `collector-go` Cloud Run `max_instance_count = 1`, Cloud Run `timeout` and Scheduler `attempt_deadline >= COLLECTION_TIMEOUT + 30s` (default `630s`), and Scheduler `retry_count = 0`.
