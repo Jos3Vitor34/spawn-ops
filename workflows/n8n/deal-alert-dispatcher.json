@@ -1,0 +1,481 @@
+{
+  "name": "SpawnOps — Deal Alert Dispatcher",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## SpawnOps deal alert dispatcher\n\nPolls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=100`) every minute and sends each\ndispatchable delivery to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019).\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `telegram_chat_id`.\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502`, because\n`last_error` is public on `GET /api/v1/alerts`.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d01",
+      "name": "Setup notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -380,
+        -360
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d02",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -380,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7da1",
+              "name": "api_base_url",
+              "value": "https://REPLACE-WITH-ANALYTICS-PY-CLOUD-RUN-URL.run.app",
+              "type": "string"
+            },
+            {
+              "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7da2",
+              "name": "telegram_chat_id",
+              "value": "REPLACE_WITH_TELEGRAM_CHAT_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d03",
+      "name": "Workflow configuration",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -160,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.api_base_url }}/api/v1/alerts/pending",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "max_attempts",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d04",
+      "name": "Fetch pending alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        60,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Expands each pending alert (GET /api/v1/alerts/pending embeds only the deliveries that are\n// still dispatchable) into one item per Discord/Telegram delivery.\n// Prices are integer cents formatted with string arithmetic only: no floats (Principle II).\nconst config = $('Workflow configuration').first().json;\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nconst CURRENCIES = {\n  BRL: { symbol: 'R$', thousands: '.', decimal: ',' },\n  USD: { symbol: 'US$', thousands: ',', decimal: '.' },\n};\nconst STOREFRONTS = { steam: 'Steam', gog: 'GOG', epic: 'Epic Games Store', nuuvem: 'Nuuvem' };\nconst RULES = {\n  all_time_low: 'All-time historical low',\n  target_price_reached: 'Target price reached',\n  major_discount_drop: 'Major discount drop',\n};\nconst CHANNELS = new Set(['discord', 'telegram']);\n\nconst isCents = (value) => Number.isSafeInteger(value) && value >= 0;\n\nfunction formatCents(cents, currency) {\n  const format = CURRENCIES[currency];\n  const digits = String(cents).padStart(3, '0');\n  const units = digits.slice(0, -2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, format.thousands);\n  return format.symbol + ' ' + units + format.decimal + digits.slice(-2);\n}\n\n// Telegram legacy Markdown: escape the entity markers in user-controlled text.\nconst escapeMarkdown = (text) => String(text).replace(/([_*\\x60\\[])/g, '\\\\$1');\n\nfunction isValidAlert(alert) {\n  return Boolean(alert)\n    && UUID.test(String(alert.id ?? ''))\n    && typeof alert.game_title === 'string' && alert.game_title.length > 0\n    && Object.prototype.hasOwnProperty.call(CURRENCIES, alert.currency)\n    && isCents(alert.base_price_cents) && isCents(alert.final_price_cents)\n    && Number.isInteger(alert.discount_percent) && alert.discount_percent >= 0 && alert.discount_percent <= 100\n    && typeof alert.store_url === 'string' && /^https?:\\/\\/[^\\s]+$/i.test(alert.store_url)\n    && Array.isArray(alert.triggered_rules) && Array.isArray(alert.deliveries);\n}\n\nfunction describe(alert) {\n  return {\n    storefront: STOREFRONTS[alert.storefront] ?? String(alert.storefront),\n    base: formatCents(alert.base_price_cents, alert.currency),\n    final: formatCents(alert.final_price_cents, alert.currency),\n    discounted: alert.final_price_cents < alert.base_price_cents,\n    rules: alert.triggered_rules.map((rule) => RULES[rule] ?? String(rule)),\n  };\n}\n\nfunction discordEmbed(alert) {\n  const d = describe(alert);\n  const price = d.discounted\n    ? '~~' + d.base + '~~ → **' + d.final + '** (-' + alert.discount_percent + '%)'\n    : '**' + d.final + '** (-' + alert.discount_percent + '%)';\n  return {\n    title: alert.game_title.slice(0, 256),\n    url: alert.store_url,\n    color: alert.is_historical_low ? 0x2ecc71 : 0x3498db,\n    description: [\n      '**Storefront:** ' + d.storefront,\n      '**Price (' + alert.currency + '):** ' + price,\n      '**Historical low:** ' + (alert.is_historical_low ? 'Yes 🏆' : 'No'),\n    ].join('\\n'),\n    fields: [{ name: 'Triggered rules', value: d.rules.join(', ').slice(0, 1024) }],\n    footer: { text: 'SpawnOps alert ' + alert.id },\n    timestamp: alert.created_at,\n  };\n}\n\nfunction telegramText(alert) {\n  const d = describe(alert);\n  const price = d.discounted\n    ? 'Was ' + d.base + ' → now *' + d.final + '* (-' + alert.discount_percent + '%)'\n    : 'Now *' + d.final + '* (-' + alert.discount_percent + '%)';\n  return [\n    '🎮 *' + escapeMarkdown(alert.game_title) + '*',\n    'Storefront: ' + escapeMarkdown(d.storefront),\n    'Price (' + alert.currency + '): ' + price,\n    'Historical low: ' + (alert.is_historical_low ? 'Yes 🏆' : 'No'),\n    'Triggered rules: ' + escapeMarkdown(d.rules.join(', ')),\n    escapeMarkdown(alert.store_url),\n  ].join('\\n');\n}\n\nconst items = [];\n$input.all().forEach((item, index) => {\n  const alert = item.json;\n  if (!isValidAlert(alert)) {\n    console.warn('Skipping alert that violates the PriceAlertResponse contract', String(alert && alert.id));\n    return;\n  }\n  for (const delivery of alert.deliveries) {\n    if (!delivery || !CHANNELS.has(delivery.channel)) continue;\n    const base = { alert_id: alert.id, channel: delivery.channel, attempt_count: delivery.attempt_count };\n    const json = delivery.channel === 'discord'\n      ? { ...base, discord_embed: discordEmbed(alert) }\n      : { ...base, telegram_chat_id: String(config.telegram_chat_id), telegram_text: telegramText(alert) };\n    items.push({ json, pairedItem: { item: index } });\n  }\n});\nreturn items;"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d05",
+      "name": "Expand deliveries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "route-discord",
+                    "leftValue": "={{ $json.channel }}",
+                    "rightValue": "discord",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "discord"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "route-telegram",
+                    "leftValue": "={{ $json.channel }}",
+                    "rightValue": "telegram",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "telegram"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d06",
+      "name": "Route by channel",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        500,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "",
+        "options": {},
+        "embeds": {
+          "values": [
+            {
+              "inputMethod": "json",
+              "json": "={{ JSON.stringify($json.discord_embed) }}"
+            }
+          ]
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d07",
+      "name": "Send Discord embed",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        740,
+        -20
+      ],
+      "credentials": {
+        "discordWebhookApi": {
+          "name": "SpawnOps Discord webhook"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d08",
+      "name": "Send Telegram message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        740,
+        240
+      ],
+      "credentials": {
+        "telegramApi": {
+          "name": "SpawnOps Telegram bot"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Acknowledges a successful discord delivery (FR-019).\nconst source = $('Expand deliveries').item.json;\nreturn { json: { alert_id: source.alert_id, channel: 'discord', ack: { status: 'delivered' } } };"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d09",
+      "name": "Discord delivered",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Reports a failed discord delivery with a short, sanitized summary only.\n// alert_deliveries.last_error is public (GET /api/v1/alerts): never forward raw errors, webhook\n// URLs, bot tokens, headers or stack traces. Only a fixed label plus an HTTP status code is sent.\nconst source = $('Expand deliveries').item.json;\nconst error = $json.error;\nconst fields = error !== null && typeof error === 'object' ? error : {};\nconst text = [fields.message, fields.description, typeof error === 'string' ? error : '']\n  .filter((part) => typeof part === 'string')\n  .join(' ');\nlet status = Number.parseInt(String(fields.httpCode ?? fields.statusCode ?? fields.status ?? ''), 10);\nif (!Number.isInteger(status)) {\n  const match = text.match(/(?:^|[\\s(:])([45]\\d\\d)(?=$|[\\s).,:])/);\n  status = match ? Number(match[1]) : Number.NaN;\n}\nlet summary = 'Discord webhook delivery failed';\nif (Number.isInteger(status) && status >= 400 && status <= 599) {\n  summary = 'Discord webhook HTTP ' + status;\n} else if (/timeout|timed out|ETIMEDOUT|ECONNABORTED/i.test(text)) {\n  summary = 'Discord webhook timeout';\n}\nreturn { json: { alert_id: source.alert_id, channel: 'discord', ack: { status: 'failed', error_message: summary } } };"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d10",
+      "name": "Discord failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Acknowledges a successful telegram delivery (FR-019).\nconst source = $('Expand deliveries').item.json;\nreturn { json: { alert_id: source.alert_id, channel: 'telegram', ack: { status: 'delivered' } } };"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d11",
+      "name": "Telegram delivered",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Reports a failed telegram delivery with a short, sanitized summary only.\n// alert_deliveries.last_error is public (GET /api/v1/alerts): never forward raw errors, webhook\n// URLs, bot tokens, headers or stack traces. Only a fixed label plus an HTTP status code is sent.\nconst source = $('Expand deliveries').item.json;\nconst error = $json.error;\nconst fields = error !== null && typeof error === 'object' ? error : {};\nconst text = [fields.message, fields.description, typeof error === 'string' ? error : '']\n  .filter((part) => typeof part === 'string')\n  .join(' ');\nlet status = Number.parseInt(String(fields.httpCode ?? fields.statusCode ?? fields.status ?? ''), 10);\nif (!Number.isInteger(status)) {\n  const match = text.match(/(?:^|[\\s(:])([45]\\d\\d)(?=$|[\\s).,:])/);\n  status = match ? Number(match[1]) : Number.NaN;\n}\nlet summary = 'Telegram Bot API delivery failed';\nif (Number.isInteger(status) && status >= 400 && status <= 599) {\n  summary = 'Telegram Bot API HTTP ' + status;\n} else if (/timeout|timed out|ETIMEDOUT|ECONNABORTED/i.test(text)) {\n  summary = 'Telegram Bot API timeout';\n}\nreturn { json: { alert_id: source.alert_id, channel: 'telegram', ack: { status: 'failed', error_message: summary } } };"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d12",
+      "name": "Telegram failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Workflow configuration').first().json.api_base_url }}/api/v1/alerts/{{ $json.alert_id }}/deliveries/{{ $json.channel }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ack) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d13",
+      "name": "Report delivery status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "SpawnOps operator API token"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "Workflow configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow configuration": {
+      "main": [
+        [
+          {
+            "node": "Fetch pending alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch pending alerts": {
+      "main": [
+        [
+          {
+            "node": "Expand deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand deliveries": {
+      "main": [
+        [
+          {
+            "node": "Route by channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by channel": {
+      "main": [
+        [
+          {
+            "node": "Send Discord embed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Telegram message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Discord embed": {
+      "main": [
+        [
+          {
+            "node": "Discord delivered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discord failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram message": {
+      "main": [
+        [
+          {
+            "node": "Telegram delivered",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord delivered": {
+      "main": [
+        [
+          {
+            "node": "Report delivery status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord failed": {
+      "main": [
+        [
+          {
+            "node": "Report delivery status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram delivered": {
+      "main": [
+        [
+          {
+            "node": "Report delivery status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram failed": {
+      "main": [
+        [
+          {
+            "node": "Report delivery status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Etc/UTC",
+    "executionTimeout": 55,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

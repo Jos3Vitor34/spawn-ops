@@ -4,12 +4,19 @@
 #   Federation (google-github-actions/auth). No Service Account JSON keys and no
 #   static credentials exist in this repository or in GitHub secrets.
 # - Runs only after the CI workflow succeeds on `main` (or on manual dispatch).
-# - Builds slim images, pushes them to Artifact Registry, runs Alembic
-#   migrations over Neon's DIRECT (non-pooled) connection (R-005), then rolls
-#   out new revisions to Cloud Run with min-instances=0 (scale-to-zero FinOps).
+# - Builds slim images, scans them with `trivy image` (HIGH/CRITICAL CVEs block
+#   the pipeline BEFORE anything is pushed or deployed), pushes them to Artifact
+#   Registry, runs Alembic migrations over Neon's DIRECT (non-pooled) connection
+#   (R-005), then rolls out new revisions to Cloud Run with min-instances=0
+#   (scale-to-zero FinOps).
 #
-# Cloud Run services, IAM, secrets and the WIF pool/provider are provisioned by
-# Terraform (infra/terraform/); this workflow only ships new images/revisions.
+# Terraform-first bootstrap (tasks.md "Production Bootstrap Order"): Cloud Run
+# services, IAM, secrets, Artifact Registry and the WIF pool/provider are
+# provisioned by infra/terraform/environments/prod/ BEFORE this workflow runs.
+# Terraform starts the services on a placeholder image and ignores image
+# changes, so this workflow only ships new images/revisions. The max-instances
+# values below must match the Terraform cloud-run module (collector-go = 1 so
+# collection cycles never overlap; analytics-py = 5) to avoid drift.
 #
 # Required GitHub repository variables (non-sensitive identifiers, not secrets):
 #   GCP_PROJECT_ID                  e.g. spawnops-prod
@@ -45,7 +52,7 @@ env:
   PYTHON_VERSION: "3.12"
   COLLECTOR_SERVICE: collector-go
   ANALYTICS_SERVICE: analytics-py
-  COLLECTOR_MAX_INSTANCES: "2"
+  COLLECTOR_MAX_INSTANCES: "1"
   ANALYTICS_MAX_INSTANCES: "5"
 
 jobs:
@@ -108,7 +115,7 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
 
-      - name: Build & push images
+      - name: Build images
         id: images
         run: |
           registry="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPOSITORY}"
@@ -122,11 +129,37 @@ jobs:
             --label "org.opencontainers.image.revision=${DEPLOY_SHA}" \
             -t "$analytics_image" services/analytics-py
 
-          docker push "$collector_image"
-          docker push "$analytics_image"
-
           echo "collector=${collector_image}" >> "$GITHUB_OUTPUT"
           echo "analytics=${analytics_image}" >> "$GITHUB_OUTPUT"
+
+      # Constitution Principle V: blocking CVEs fail the pipeline before any push or deploy.
+      - name: Trivy image scan (collector-go)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.images.outputs.collector }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      - name: Trivy image scan (analytics-py)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.images.outputs.analytics }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      - name: Push images to Artifact Registry
+        env:
+          COLLECTOR_IMAGE: ${{ steps.images.outputs.collector }}
+          ANALYTICS_IMAGE: ${{ steps.images.outputs.analytics }}
+        run: |
+          docker push "$COLLECTOR_IMAGE"
+          docker push "$ANALYTICS_IMAGE"
 
       - name: Read migration secret from Secret Manager
         id: secrets

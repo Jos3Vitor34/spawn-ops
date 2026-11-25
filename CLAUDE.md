@@ -64,14 +64,16 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ## Project Status
 
-- **Stage:** Implementation is in progress. Phases 1–4 are done, marked `[X]` in `tasks.md`, and committed:
+- **Stage:** Implementation is in progress. Phases 1–5 are done, marked `[X]` in `tasks.md`, and committed:
   - Phase 1 (`T001`–`T007`): `f9dbfea`
   - Phase 2 (`T008`–`T020`): `68f62e1`
   - Phase 3 (`T021`–`T033`, `T063`): `31ef959`
   - CR-002 hardening (`T064`): `33f67cd`
   - Phase 4 (`T034`–`T050`, collector-go): `b469ab8`
+  - CR-003 hardening (`T065`): `0a9462f`
+  - Phase 5 (`T051`–`T057`, `T062`): the `feat(infra)` commit after `0a9462f` (`git log --grep T051`)
 
-  Next is Phase 5: `T051` n8n workflow, `T052`–`T057` Terraform, `T062` `trivy image` in `deploy.yml` (all **AUTHORIZED** by Architect review of `33f67cd` and `b469ab8`), plus non-blocking Phase 4 hardening patch `T065` (CR-003, required before Phase 6 sign-off). This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
+  Next is Phase 6 (`T058`–`T061`: bilingual READMEs and end-to-end quickstart verification), pending Architect review of Phase 5 and of the escalations it raised (bootstrap order with `-target`, n8n polling cadence vs. Neon/FinOps and Discord/Telegram rate limits). This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
 - **Architect decisions resolved (after Phase 4 review):**
   - **GOG (`R-002` / `T038` / `T041`)**: Updated in `research.md`, `plan.md`, and `tasks.md` to standardize `api.gog.com/products/{id}/prices?countryCode=BR|US&currency=BRL|USD`, `"2499 BRL"` minor-unit integer parsing, and `404` / `400 PRICES_NOT_FOUND` -> `delisted`.
   - **Phase 5 Terraform (`T055` / `T056`)**: Formalized `collector-go` Cloud Run `max_instance_count = 1`, Cloud Run `timeout` and Scheduler `attempt_deadline >= COLLECTION_TIMEOUT + 30s` (default `630s`), and Scheduler `retry_count = 0`.
@@ -88,7 +90,9 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
     - Events are published with `cloud.google.com/go/pubsub/v2`.
     - Test coverage is about 91% under `-race`.
   - **CI/CD:** `.github/workflows/ci.yml` (all gates + scanners) and `deploy.yml` (keyless WIF deploy).
-  - **Not implemented yet:** `infra/terraform/{modules,environments/prod}/` and `workflows/n8n/` are placeholders only (`.gitkeep`).
+  - **`workflows/n8n/deal-alert-dispatcher.json`:** inactive by default. Polls `/api/v1/alerts/pending` every minute, sends Discord embeds and Telegram Markdown messages, and posts per-channel acks with sanitized `error_message`. Endpoint URL and chat ID live in a "Workflow configuration" node; secrets live in n8n credentials.
+  - **`infra/terraform/`:** modules `iam-wif`, `storage-secrets`, `pubsub`, `cloud-run`, `scheduler` plus root `environments/prod` (GCS backend via `-backend-config`, google provider `~> 8.12`). The bootstrap order is documented in `environments/prod/main.tf`. `T065` added `STEAM_RATE_LIMIT_INTERVAL` / `GOG_RATE_LIMIT_INTERVAL` (the RPS vars are gone), a `COLLECTION_TIMEOUT` cap of 29m30s, and `config.Load(os.LookupEnv)`.
+  - **`deploy.yml`:** build → `trivy image` gate (both images) → push → migrate → deploy. `COLLECTOR_MAX_INSTANCES=1` to match Terraform.
 - **Active feature:** `specs/001-game-price-radar/` (pointer in `.specify/feature.json`, gitignored).
   - `spec.md` — user stories US1–US3, functional requirements (`FR-xxx`), success criteria (`SC-xxx`)
   - `plan.md` — tech context, constitution check, target source tree, FinOps breakdown
