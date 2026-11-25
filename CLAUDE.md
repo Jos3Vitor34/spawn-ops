@@ -71,13 +71,16 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - CR-002 hardening (`T064`): `33f67cd`
   - Phase 4 (`T034`–`T050`, collector-go): `b469ab8`
   - CR-003 hardening (`T065`): `0a9462f`
-  - Phase 5 (`T051`–`T057`, `T062`): the `feat(infra)` commit after `0a9462f` (`git log --grep T051`)
+  - Phase 5 (`T051`–`T057`, `T062`): `707e94b`
+  - CR-004 hardening (`T066`): `7e22a64`
+  - Phase 6 docs (`T058`–`T059`): the `docs:` commit after `7e22a64` (`git log --grep T058`)
 
-  Next is Phase 6 (`T058`–`T061`: bilingual READMEs and end-to-end quickstart verification), pending Architect review of Phase 5 and of the escalations it raised (bootstrap order with `-target`, n8n polling cadence vs. Neon/FinOps and Discord/Telegram rate limits). This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
+  Next are `T060` (local E2E scenarios + n8n smoke) and `T061` (all repository gates), plus the assisted production rollout (push/PR, two-stage Terraform bootstrap, `deploy.yml`, live smoke). Run them together with the user: no `terraform apply`, GCP change or `git push` without explicit confirmation of each step. This line can lag behind, so always re-check the `tasks.md` `[X]` marks and `git status` for the real state.
 - **Architect decisions resolved (after Phase 4 review):**
   - **GOG (`R-002` / `T038` / `T041`)**: Updated in `research.md`, `plan.md`, and `tasks.md` to standardize `api.gog.com/products/{id}/prices?countryCode=BR|US&currency=BRL|USD`, `"2499 BRL"` minor-unit integer parsing, and `404` / `400 PRICES_NOT_FOUND` -> `delisted`.
   - **Phase 5 Terraform (`T055` / `T056`)**: Formalized `collector-go` Cloud Run `max_instance_count = 1`, Cloud Run `timeout` and Scheduler `attempt_deadline >= COLLECTION_TIMEOUT + 30s` (default `630s`), and Scheduler `retry_count = 0`.
   - **Rate Limits & Hardening (`T065` / CR-003)**: Conservative float-free `time.Duration` intervals via `rate.Every` (`STEAM_RATE_LIMIT_INTERVAL=2s` = `0.5 req/s`, burst `2`; `GOG_RATE_LIMIT_INTERVAL=500ms` = `2 req/s`, burst `4`), `K_SERVICE` fail-closed guard against emulator hosts / `CATALOG_MANIFEST_PATH`, worker-level `recover()`, and `SIGTERM`-aware cycle cancellation. Non-blocking for Phase 5; must complete before Phase 6 (`T060`/`T061`).
+  - **Phase 5 review & CR-004 (`T066`)**: Phase 5 approved conditional on `T066`. The bootstrap is two-stage (`-target=google_project_service.apis -target=module.storage_secrets -target=module.iam_wif`, then the 3 secret versions, then a full apply). The Pub/Sub service agent gets `roles/iam.serviceAccountTokenCreator` on `sa-pubsub-push`; collector-go runs with concurrency `1`; n8n polls every 30 min with `limit=20` and 1 s pacing; SC-005 is now 30 minutes.
 - **What exists now:**
   - **Root:** `LICENSE` (Apache 2.0), `docker-compose.yml` (PostgreSQL 16 + Pub/Sub emulator), `.gitignore`.
   - **`services/analytics-py/`:**
@@ -90,9 +93,9 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
     - Events are published with `cloud.google.com/go/pubsub/v2`.
     - Test coverage is about 91% under `-race`.
   - **CI/CD:** `.github/workflows/ci.yml` (all gates + scanners) and `deploy.yml` (keyless WIF deploy).
-  - **`workflows/n8n/deal-alert-dispatcher.json`:** inactive by default. Polls `/api/v1/alerts/pending` every minute, sends Discord embeds and Telegram Markdown messages, and posts per-channel acks with sanitized `error_message`. Endpoint URL and chat ID live in a "Workflow configuration" node; secrets live in n8n credentials.
-  - **`infra/terraform/`:** modules `iam-wif`, `storage-secrets`, `pubsub`, `cloud-run`, `scheduler` plus root `environments/prod` (GCS backend via `-backend-config`, google provider `~> 8.12`). The bootstrap order is documented in `environments/prod/main.tf`. `T065` added `STEAM_RATE_LIMIT_INTERVAL` / `GOG_RATE_LIMIT_INTERVAL` (the RPS vars are gone), a `COLLECTION_TIMEOUT` cap of 29m30s, and `config.Load(os.LookupEnv)`.
-  - **`deploy.yml`:** build → `trivy image` gate (both images) → push → migrate → deploy. `COLLECTOR_MAX_INSTANCES=1` to match Terraform.
+  - **`workflows/n8n/deal-alert-dispatcher.json`:** inactive by default. Polls `/api/v1/alerts/pending?limit=20` every 30 minutes, sends one delivery at a time with a 1 s Wait (Loop Over Items; `executionTimeout` 300 s), and posts per-channel acks with sanitized `error_message`. "Discord delivered" also catches the `{error, description}` items that n8n's Discord v2 node emits on its success output. Endpoint URL and chat ID live in a "Workflow configuration" node; secrets live in n8n credentials.
+  - **`infra/terraform/`:** modules `iam-wif`, `storage-secrets`, `pubsub`, `cloud-run`, `scheduler` plus root `environments/prod` (GCS backend via `-backend-config`, google provider `~> 8.12`). The bootstrap order is documented in `environments/prod/main.tf`. `T065` added `STEAM_RATE_LIMIT_INTERVAL` / `GOG_RATE_LIMIT_INTERVAL` (the RPS vars are gone), a `COLLECTION_TIMEOUT` cap of 29m30s, and `config.Load(os.LookupEnv)`. `T066` added the Pub/Sub service agent `serviceAccountTokenCreator` binding (`push_sa_name`) and collector `max_instance_request_concurrency = 1`.
+  - **`deploy.yml`:** build → `trivy image` gate (both images) → push → migrate → deploy. `COLLECTOR_MAX_INSTANCES=1` and `--concurrency 1` to match Terraform.
 - **Active feature:** `specs/001-game-price-radar/` (pointer in `.specify/feature.json`, gitignored).
   - `spec.md` — user stories US1–US3, functional requirements (`FR-xxx`), success criteria (`SC-xxx`)
   - `plan.md` — tech context, constitution check, target source tree, FinOps breakdown
@@ -103,7 +106,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - `contracts/` — `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0), `catalog-manifest.schema.json` (`active-listings.json` v1.0), `analytics-api.openapi.yaml`, `collector-internal.openapi.yaml` (OpenAPI 3.1)
 - **Repository notes:**
   - There is no root `go.mod`. The only Go module is `services/collector-go/go.mod` (created by `T005`); do not reintroduce a root module.
-  - `README.md` and `README.pt-BR.md` do not exist yet (`T058`, `T059`, Phase 6).
+  - `README.md` (EN) and `README.pt-BR.md` (PT-BR) exist with full parity (`T058`, `T059`) and hold the local setup, n8n smoke test and production bootstrap runbook; update both together.
 
 ## Target Architecture (Phase 1)
 
