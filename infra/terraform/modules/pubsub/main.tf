@@ -13,7 +13,8 @@ terraform {
 }
 
 locals {
-  # Google-managed Pub/Sub service agent, which forwards undeliverable messages to the DLQ.
+  # Google-managed Pub/Sub service agent: mints the push OIDC tokens and forwards undeliverable
+  # messages to the DLQ.
   pubsub_service_agent = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
@@ -25,6 +26,15 @@ resource "google_pubsub_topic" "raw_game_prices" {
 resource "google_pubsub_topic" "raw_game_prices_dlq" {
   project = var.project_id
   name    = "raw-game-prices-dlq"
+}
+
+# CR-004 (T066): the Pub/Sub service agent must be able to mint OIDC tokens as the push service
+# account, otherwise every push delivery to /internal/pubsub/price-collected fails before reaching
+# analytics-py (required on projects created before 2021-04-08; explicit everywhere for safety).
+resource "google_service_account_iam_member" "service_agent_push_token_creator" {
+  service_account_id = var.push_sa_name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = local.pubsub_service_agent
 }
 
 resource "google_pubsub_subscription" "analytics_push" {
@@ -57,6 +67,9 @@ resource "google_pubsub_subscription" "analytics_push" {
   expiration_policy {
     ttl = "" # never expire
   }
+
+  # Push deliveries need the token creator binding to authenticate from the first message.
+  depends_on = [google_service_account_iam_member.service_agent_push_token_creator]
 }
 
 # Without a subscription, messages dead-lettered to the DLQ topic would be dropped.

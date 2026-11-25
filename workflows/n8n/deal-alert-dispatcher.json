@@ -3,8 +3,8 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## SpawnOps deal alert dispatcher\n\nPolls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=100`) every minute and sends each\ndispatchable delivery to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019).\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `telegram_chat_id`.\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502`, because\n`last_error` is public on `GET /api/v1/alerts`.",
-        "height": 380,
+        "content": "## SpawnOps deal alert dispatcher\n\nPolls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=20`) every 30 minutes and sends each\ndispatchable delivery, one at a time with a 1-second pause (Discord/Telegram rate limits), to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019).\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `telegram_chat_id`.\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502`, because\n`last_error` is public on `GET /api/v1/alerts`.",
+        "height": 400,
         "width": 520
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d01",
@@ -22,13 +22,13 @@
           "interval": [
             {
               "field": "minutes",
-              "minutesInterval": 1
+              "minutesInterval": 30
             }
           ]
         }
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d02",
-      "name": "Every minute",
+      "name": "Every 30 minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
@@ -74,7 +74,7 @@
           "parameters": [
             {
               "name": "limit",
-              "value": "100"
+              "value": "20"
             },
             {
               "name": "max_attempts",
@@ -108,6 +108,20 @@
       "typeVersion": 2,
       "position": [
         280,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d14",
+      "name": "Loop over deliveries",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        500,
         100
       ]
     },
@@ -165,14 +179,16 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "fallbackOutput": "extra"
+        }
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d06",
       "name": "Route by channel",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        500,
+        720,
         100
       ]
     },
@@ -195,7 +211,7 @@
       "type": "n8n-nodes-base.discord",
       "typeVersion": 2,
       "position": [
-        740,
+        960,
         -20
       ],
       "credentials": {
@@ -222,7 +238,7 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        740,
+        960,
         240
       ],
       "credentials": {
@@ -235,14 +251,14 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// Acknowledges a successful discord delivery (FR-019).\nconst source = $('Expand deliveries').item.json;\nreturn { json: { alert_id: source.alert_id, channel: 'discord', ack: { status: 'delivered' } } };"
+        "jsCode": "// Acknowledges a discord delivery (FR-019). n8n's Discord v2 node reports webhook failures as\n// {error, description} items on its SUCCESS output (n8n core only reroutes items whose keys are\n// limited to error/message/details to the error output), so they are reported here as failures.\n// alert_deliveries.last_error is public (GET /api/v1/alerts): never forward raw errors, webhook\n// URLs, bot tokens, headers or stack traces. Only a fixed label plus an HTTP status code is sent.\nconst source = $('Expand deliveries').item.json;\nif (!Object.prototype.hasOwnProperty.call($json, 'error')) {\n  return { json: { alert_id: source.alert_id, channel: 'discord', ack: { status: 'delivered' } } };\n}\nconst error = $json.error;\nconst fields = error !== null && typeof error === 'object' ? error : {};\nconst text = [fields.message, fields.description, typeof error === 'string' ? error : '']\n  .filter((part) => typeof part === 'string')\n  .join(' ');\nlet status = Number.parseInt(String(fields.httpCode ?? fields.statusCode ?? fields.status ?? ''), 10);\nif (!Number.isInteger(status)) {\n  const match = text.match(/(?:^|[\\s(:])([45]\\d\\d)(?=$|[\\s).,:])/);\n  status = match ? Number(match[1]) : Number.NaN;\n}\nlet summary = 'Discord webhook delivery failed';\nif (Number.isInteger(status) && status >= 400 && status <= 599) {\n  summary = 'Discord webhook HTTP ' + status;\n} else if (/timeout|timed out|ETIMEDOUT|ECONNABORTED/i.test(text)) {\n  summary = 'Discord webhook timeout';\n}\nreturn { json: { alert_id: source.alert_id, channel: 'discord', ack: { status: 'failed', error_message: summary } } };"
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d09",
       "name": "Discord delivered",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        980,
+        1200,
         -100
       ]
     },
@@ -256,7 +272,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        980,
+        1200,
         40
       ]
     },
@@ -270,7 +286,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        980,
+        1200,
         180
       ]
     },
@@ -284,7 +300,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        980,
+        1200,
         320
       ]
     },
@@ -306,7 +322,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1220,
+        1440,
         100
       ],
       "credentials": {
@@ -318,20 +334,25 @@
       "maxTries": 3,
       "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d15",
+      "name": "Pace deliveries",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        100
+      ],
+      "webhookId": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d16"
     }
   ],
   "connections": {
-    "Every minute": {
-      "main": [
-        [
-          {
-            "node": "Workflow configuration",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Workflow configuration": {
       "main": [
         [
@@ -358,6 +379,18 @@
       "main": [
         [
           {
+            "node": "Loop over deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop over deliveries": {
+      "main": [
+        [],
+        [
+          {
             "node": "Route by channel",
             "type": "main",
             "index": 0
@@ -377,6 +410,13 @@
         [
           {
             "node": "Send Telegram message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pace deliveries",
             "type": "main",
             "index": 0
           }
@@ -462,13 +502,46 @@
           }
         ]
       ]
+    },
+    "Every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Workflow configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report delivery status": {
+      "main": [
+        [
+          {
+            "node": "Pace deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pace deliveries": {
+      "main": [
+        [
+          {
+            "node": "Loop over deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
   "settings": {
     "executionOrder": "v1",
     "timezone": "Etc/UTC",
-    "executionTimeout": 55,
+    "executionTimeout": 300,
     "saveDataSuccessExecution": "none",
     "saveDataErrorExecution": "all",
     "saveManualExecutions": true

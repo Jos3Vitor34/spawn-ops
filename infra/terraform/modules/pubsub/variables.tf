@@ -18,6 +18,16 @@ variable "push_sa_email" {
   type        = string
 }
 
+variable "push_sa_name" {
+  description = "Fully-qualified resource name (projects/{project}/serviceAccounts/{email}) of the push service account."
+  type        = string
+
+  validation {
+    condition     = can(regex("^projects/[^/]+/serviceAccounts/[^/]+@[^/]+$", var.push_sa_name))
+    error_message = "push_sa_name must be projects/{project}/serviceAccounts/{email}."
+  }
+}
+
 variable "push_endpoint" {
   description = "analytics-py push endpoint (https://.../internal/pubsub/price-collected)."
   type        = string

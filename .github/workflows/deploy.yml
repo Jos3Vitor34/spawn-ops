@@ -15,8 +15,9 @@
 # provisioned by infra/terraform/environments/prod/ BEFORE this workflow runs.
 # Terraform starts the services on a placeholder image and ignores image
 # changes, so this workflow only ships new images/revisions. The max-instances
-# values below must match the Terraform cloud-run module (collector-go = 1 so
-# collection cycles never overlap; analytics-py = 5) to avoid drift.
+# and concurrency values below must match the Terraform cloud-run module
+# (collector-go = 1 instance with concurrency 1 so collection cycles never
+# overlap; analytics-py = 5 instances) to avoid drift.
 #
 # Required GitHub repository variables (non-sensitive identifiers, not secrets):
 #   GCP_PROJECT_ID                  e.g. spawnops-prod
@@ -203,6 +204,7 @@ jobs:
             --region "$GCP_REGION" \
             --min-instances 0 \
             --max-instances "$COLLECTOR_MAX_INSTANCES" \
+            --concurrency 1 \
             --quiet
 
       - name: Verify scale-to-zero guardrail

@@ -13,6 +13,11 @@ output "pubsub_push_sa_email" {
   value       = google_service_account.this["pubsub_push"].email
 }
 
+output "pubsub_push_sa_name" {
+  description = "Fully-qualified resource name of the Pub/Sub push service account (IAM bindings on it)."
+  value       = google_service_account.this["pubsub_push"].name
+}
+
 output "scheduler_sa_email" {
   description = "Cloud Scheduler invoker service account."
   value       = google_service_account.this["scheduler"].email

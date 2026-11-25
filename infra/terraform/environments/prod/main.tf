@@ -119,6 +119,7 @@ module "pubsub" {
   project_number     = data.google_project.this.number
   collector_sa_email = module.iam_wif.collector_sa_email
   push_sa_email      = module.iam_wif.pubsub_push_sa_email
+  push_sa_name       = module.iam_wif.pubsub_push_sa_name
   push_endpoint      = "${module.cloud_run.analytics_uri}/internal/pubsub/price-collected"
   push_audience      = local.analytics_oidc_audience
 

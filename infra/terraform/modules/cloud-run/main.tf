@@ -65,6 +65,9 @@ resource "google_cloud_run_v2_service" "collector" {
   template {
     service_account = var.collector_sa_email
     timeout         = local.collector_request_timeout
+    # CR-004 (T066): one request per instance, so a manual POST /internal/collect can never run a
+    # cycle concurrently with the scheduled one (max_instance_count = 1 alone allows 80 requests).
+    max_instance_request_concurrency = 1
 
     scaling {
       min_instance_count = 0
