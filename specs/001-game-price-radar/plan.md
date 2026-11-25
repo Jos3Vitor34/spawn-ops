@@ -173,14 +173,14 @@ infra/
 
 | Component | Configuration | Expected Phase 1 Usage | Est. Monthly Cost (USD) |
 |-----------|---------------|------------------------|-------------------------|
-| Cloud Run (`collector-go`) | `min-instances=0`, `max=1`, `timeout >= COLLECTION_TIMEOUT + 30s` (default `630s`), `256Mi`, `1 vCPU` | 120 runs/mo × ~30s (~3,600 vCPU-s) | **$0.00** (Free tier: 180k vCPU-s) |
-| Cloud Run (`analytics-py`) | `min-instances=0`, `max=5`, `512Mi`, `1 vCPU` | ~5,000 req/mo (~1,500 vCPU-s) | **$0.00** (Free tier: 2M req) |
+| Cloud Run (`collector-go`) | `min-instances=0`, `max=1`, `concurrency=1`, `timeout >= COLLECTION_TIMEOUT + 30s` (default `630s`), `256Mi`, `1 vCPU` | 120 runs/mo × ~30s (~3,600 vCPU-s) | **$0.00** (Free tier: 180k vCPU-s) |
+| Cloud Run (`analytics-py`) | `min-instances=0`, `max=5`, `512Mi`, `1 vCPU` | ~2,500–5,000 req/mo (~1,500 vCPU-s; includes 30-min n8n polling) | **$0.00** (Free tier: 2M req) |
 | Cloud Scheduler | 1 cron job (`0 */6 * * *`) | 1 job | **$0.00** (Free tier: 3 jobs) |
-| Cloud Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` | < 100 MB/mo | **$0.00** (Free tier: 10 GB) |
+| Cloud Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` (+ DLQ pull subscription) | < 100 MB/mo | **$0.00** (Free tier: 10 GB) |
 | Cloud Storage (GCS) | Standard (`us-central1`), `active-listings.json` | < 1 MB, ~150 ops/mo | **$0.00** (Always Free tier) |
 | Secret Manager | 3 active secret versions (`NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, `OPERATOR_API_TOKEN`) | < 1,000 accesses/mo | **$0.00** (Free tier: 6 versions) |
 | Artifact Registry | 2 slim images (retention policy: keep 3) | < 0.4 GB | **$0.00** (Free tier: 0.5 GB) |
-| Neon Serverless PostgreSQL | Free Tier (PostgreSQL 16, `-pooler`) | ~35 MB storage, < 20 CU-hrs/mo | **$0.00** (Free tier: 0.5 GB / 190 CU-h) |
+| Neon Serverless PostgreSQL | Free Tier (PostgreSQL 16, `-pooler`) | ~35 MB storage, ~30–35 CU-hrs/mo (30-min n8n poll allows auto-suspend) | **$0.00** (Free tier: 0.5 GB / 190 CU-h) |
 | Contingency (egress / minor overage) | Cloud Logging / networking buffer | Minimal | **$0.00 – $1.50** |
 | **Total Estimated Spend** | **100% Serverless Scale-to-Zero** | **Phase 1 Production** | **$0.00 – $1.50 / month** (< $10.00 limit) |
 
@@ -192,7 +192,12 @@ infra/
    - **Python (`services/analytics-py/`)**: `ruff check .`, `ruff format --check .`, `mypy --strict .`, `pytest --cov --cov-fail-under=85`, `pip-audit`.
    - **Terraform (`infra/terraform/`)**: `terraform fmt -check -recursive`, `terraform validate`.
    - **Repository & Containers**: `gitleaks` (secret scanning) and `Trivy` (filesystem, Dockerfile, and Terraform IaC misconfiguration/CVE scanning in `.github/workflows/ci.yml`, plus `trivy image` vulnerability scanning on built `collector-go` and `analytics-py` Docker images in `.github/workflows/deploy.yml` before pushing to Artifact Registry or deploying to Cloud Run).
-   - **Production Bootstrap Order**: Provision GCP infrastructure first via Terraform (`infra/terraform/environments/prod/`, initializing `google_cloud_run_v2_service` with a public placeholder image and `lifecycle { ignore_changes = [template[0].containers[0].image] }`), populate the 3 Secret Manager secret versions (`NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, `OPERATOR_API_TOKEN`), and then trigger `.github/workflows/deploy.yml` via WIF (`Jos3Vitor34/spawn-ops` on `refs/heads/main`) to build, Trivy-scan, push, migrate Neon via Alembic, and roll out Cloud Run revisions via `gcloud run deploy`.
+   - **Production Bootstrap Order (Two-Stage Terraform + Secret Population)**:
+     1. Create the private GCS Terraform state bucket (`uniform-bucket-level-access`, `public-access-prevention`, `versioning`) and run `terraform init -backend-config="bucket=<state-bucket>"`.
+     2. Run staged `terraform apply -target=google_project_service.apis -target=module.storage_secrets -target=module.iam_wif` to enable APIs and create the Secret Manager shells, GCS catalog bucket, Service Accounts, and WIF pool/provider.
+     3. Populate initial Secret Manager versions via `gcloud secrets versions add` for `NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, and `OPERATOR_API_TOKEN` (Cloud Run refuses to create a revision referencing secret versions that do not yet exist).
+     4. Run full `terraform apply` to provision Artifact Registry, Cloud Run services (`collector-go` and `analytics-py` initialized with a public placeholder image and `lifecycle { ignore_changes = [template[0].containers[0].image, client, client_version] }`), Pub/Sub (`raw-game-prices` + `raw-game-prices-dlq` + DLQ pull subscription + `roles/iam.serviceAccountTokenCreator` for the Pub/Sub service agent on `sa-pubsub-push`), and Cloud Scheduler.
+     5. Configure GitHub repository variables from Terraform outputs and trigger `.github/workflows/deploy.yml` via WIF (`Jos3Vitor34/spawn-ops` on `refs/heads/main`) to build, `trivy image`-scan, push, migrate Neon via Alembic, and roll out live Cloud Run revisions via `gcloud run deploy`.
 3. **Observability**: Both services emit structured JSON logs (`log/slog` and `structlog`) with mandatory `trace_id` and `event_id` correlation fields on every ingestion and collection log line.
 
 ## Complexity Tracking

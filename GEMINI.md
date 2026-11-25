@@ -9,7 +9,7 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 ## Project Status & Active Feature
 
-- **Stage:** Implementation in progress on branch `001-game-price-radar`. Phases 1–4 (`T001`–`T050`, `T063`, `T064`) are complete and **APPROVED** by Architect review (`33f67cd`, `b469ab8`). **Phase 5 (`T051`–`T057`, `T062` — n8n workflow, Terraform IaC, and `trivy image` gate in `deploy.yml`) is AUTHORIZED**; non-blocking hardening patch `T065` (CR-003 for `collector-go`) must complete before Phase 6 (`T060`/`T061`).
+- **Stage:** Implementation in progress on branch `001-game-price-radar`. Phases 1–4 (`T001`–`T050`, `T063`, `T064`) and `T065` (`0a9462f`, CR-003) are complete and **APPROVED** by Architect review. Phase 5 (`707e94b`, `T051`–`T057`, `T062`) is **CONDITIONALLY APPROVED** pending short hardening patch `T066` (CR-004: Pub/Sub `roles/iam.serviceAccountTokenCreator` on `sa-pubsub-push`, `collector-go` `max_instance_request_concurrency=1` + `deploy.yml --concurrency 1`, and n8n 30-min/`limit=20`/paced dispatch). **Phase 6 (`T058`–`T061`) is AUTHORIZED immediately after `T066`.**
 - **Active Feature:** `specs/001-game-price-radar/` (tracked in `.specify/feature.json`).
   - `spec.md` — Functional specification & acceptance criteria
   - `plan.md` — Phase 1 serverless implementation plan
