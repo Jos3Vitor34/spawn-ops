@@ -9,21 +9,24 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 ## Project Status & Active Feature
 
-- **Stage:** Implementation in progress on branch `001-game-price-radar`. Phases 1–4 (`T001`–`T050`, `T063`, `T064`) and `T065` (`0a9462f`, CR-003) are complete and **APPROVED** by Architect review. Phase 5 (`707e94b`, `T051`–`T057`, `T062`) is **CONDITIONALLY APPROVED** pending short hardening patch `T066` (CR-004: Pub/Sub `roles/iam.serviceAccountTokenCreator` on `sa-pubsub-push`, `collector-go` `max_instance_request_concurrency=1` + `deploy.yml --concurrency 1`, and n8n 30-min/`limit=20`/paced dispatch). **Phase 6 (`T058`–`T061`) is AUTHORIZED immediately after `T066`.**
+- **Stage:** Phase 1 implementation (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks) is **100% complete and APPROVED** by final Architect sign-off (`T066`/CR-004 `7e22a64`, Phase 6 docs `68ef6d9`, local E2E & repo-wide gates `1a3aa08`). **Authorized for Production Rollout (Steps 1–4)**: (1) push branch and open PR; (2) two-stage Terraform bootstrap + 3 Secret Manager versions; (3) configure GitHub repository variables and merge to `main` (triggers `deploy.yml`); (4) live production E2E verification + n8n pre-activation smoke test on real channels.
 - **Active Feature:** `specs/001-game-price-radar/` (tracked in `.specify/feature.json`).
   - `spec.md` — Functional specification & acceptance criteria
   - `plan.md` — Phase 1 serverless implementation plan
   - `research.md` — Architectural & FinOps trade-off decisions
   - `data-model.md` — Neon PostgreSQL 16 schema, constraints, and alert state transitions
-  - `tasks.md` — Dependency-ordered TDD task list
+  - `tasks.md` — Dependency-ordered TDD task list (66/66 `[X]`)
   - `quickstart.md` — Local validation & quality-gate runbook
   - `contracts/` — Canonical schemas & OpenAPI specs:
     - `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0)
     - `catalog-manifest.schema.json` (`active-listings.json` v1.0)
     - `analytics-api.openapi.yaml` (OpenAPI 3.1 for `analytics-py`)
     - `collector-internal.openapi.yaml` (OpenAPI 3.1 for `collector-go`)
-- **Repository Note:** The former root stub `go.mod` has been removed. The only Go module will be `services/collector-go/go.mod`, created by task `T005`; no root Go module should be reintroduced.
-- **Root Documentation:** `README.md` (EN), `README.pt-BR.md` (PT-BR), and Apache 2.0 `LICENSE` are required by Principle V/VI and still pending creation during Phase 1 delivery.
+- **Repository Note:** The former root stub `go.mod` has been removed. The only Go module is `services/collector-go/go.mod`; no root Go module should be reintroduced.
+- **Root Documentation:** `README.md` (EN), `README.pt-BR.md` (PT-BR) with full content parity, and Apache 2.0 `LICENSE` are delivered and verified per Principles V and VI.
+- **Phase 2 Backlog (Deferred / Escalated Items):**
+  - **Alert Delivery Retry Backoff & Head-of-Line Prevention** (escalated during Phase 6 E2E): `GET /api/v1/alerts/pending` currently orders oldest-first without per-delivery retry backoff; with n8n polling `limit=20` every 30 minutes, 20 persistently failing alerts can delay newer alerts by up to ~2.5 hours until `max_attempts=5` is exhausted. Add `next_retry_at` exponential backoff in `alert_deliveries` / `/api/v1/alerts/pending` and preserve/expose the Telegram HTTP error code in `workflows/n8n/deal-alert-dispatcher.json` whenever n8n surfaces it.
+  - **Strict Storefront Host Allowlist for `store_url`** (deferred from CR-003): enforce per-storefront domain allowlist validation on `store_url` in `analytics-py` (currently operator-authenticated and never fetched by `collector-go`).
 
 ## Canonical Architecture & Key Phase 1 Decisions
 
@@ -31,7 +34,7 @@ Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/m
 
 ```text
 Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTION_TIMEOUT+30s)
-  └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=1)
+  └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=1, concurrency=1)
                                     │ reads active-listings.json from GCS (R-001)
                                     │ rate-limited HTTP (Steam 0.5 req/s & GOG 2 req/s, BRL/USD)
                                     ▼ publishes PriceCollectedEvent
@@ -41,7 +44,7 @@ Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTIO
                          analytics-py (Python 3.12+, FastAPI, Cloud Run min=0)
                                     ├─► Neon Serverless PostgreSQL 16 (async SQLAlchemy 2.0 + Alembic)
                                     ├─► GCS active-listings.json (exported on catalog writes)
-                                    └─► n8n workflows (workflows/n8n/) ──► Discord & Telegram
+                                    └─◄ n8n workflows (workflows/n8n/, 30-min poll, limit=20) ──► Discord & Telegram
 ```
 
 Key architectural invariants to enforce in every design and review:
