@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spawnops.dev/schemas/catalog-manifest/v1/active-listings.schema.json",
+  "title": "ActiveListingsManifest",
+  "description": "Read-only catalog snapshot exported atomically by services/analytics-py to Google Cloud Storage (active-listings.json) on catalog mutations and consumed by services/collector-go at collection start. Eliminates synchronous HTTP coupling between collector-go and analytics-py per Constitution Principle I.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "listings"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC RFC 3339 timestamp when analytics-py generated this manifest."
+    },
+    "listings": {
+      "type": "array",
+      "description": "Active storefront listings eligible for scheduled price collection.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["listing_id", "storefront", "external_id", "currency", "store_url"],
+        "properties": {
+          "listing_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storefront": {
+            "type": "string",
+            "enum": ["steam", "gog", "nuuvem", "epic"]
+          },
+          "external_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "store_url": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      }
+    }
+  }
+}

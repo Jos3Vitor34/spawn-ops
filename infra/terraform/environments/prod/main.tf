@@ -1,0 +1,140 @@
+# SpawnOps production root module: wires the five serverless modules (Constitution Principle III,
+# budget < US$ 10/month, projected US$ 0.00-1.50).
+#
+# Bootstrap order (Terraform first, then deploy.yml; see tasks.md "Production Bootstrap Order"):
+#   1. terraform init -backend-config="bucket=<state-bucket>"
+#   2. terraform apply -target=google_project_service.apis -target=module.storage_secrets \
+#        -target=module.iam_wif
+#      Cloud Run cannot create a revision whose secret env vars have no version yet, and the
+#      analytics-py secret accessor bindings need time to propagate before its first revision.
+#   3. gcloud secrets versions add NEON_DATABASE_URL / NEON_DIRECT_DATABASE_URL / OPERATOR_API_TOKEN
+#   4. terraform apply (re-run it if a freshly enabled API or service agent is not ready yet)
+#   5. Set GitHub variables GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER,
+#      GCP_DEPLOY_SERVICE_ACCOUNT and ARTIFACT_REGISTRY_REPOSITORY from the outputs, then run
+#      deploy.yml on main.
+
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 8.12"
+    }
+  }
+}
+
+provider "google" {
+  project = var.project_id
+  region  = var.region
+
+  default_labels = {
+    app         = "spawnops"
+    environment = "prod"
+    managed-by  = "terraform"
+  }
+}
+
+data "google_project" "this" {
+  project_id = var.project_id
+}
+
+resource "google_project_service" "apis" {
+  for_each = toset([
+    "artifactregistry.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
+    "cloudscheduler.googleapis.com",
+    "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
+    "pubsub.googleapis.com",
+    "run.googleapis.com",
+    "secretmanager.googleapis.com",
+    "storage.googleapis.com",
+    "sts.googleapis.com",
+  ])
+
+  project            = var.project_id
+  service            = each.value
+  disable_on_destroy = false
+}
+
+locals {
+  catalog_bucket_name = coalesce(var.catalog_bucket_name, "${var.project_id}-catalog-manifest")
+  # Deterministic Cloud Run URL of analytics-py, used as the Pub/Sub push OIDC audience. It is known
+  # before the service exists, so analytics-py can receive it as PUBSUB_OIDC_AUDIENCE.
+  analytics_oidc_audience = "https://analytics-py-${data.google_project.this.number}.${var.region}.run.app"
+}
+
+module "iam_wif" {
+  source = "../../modules/iam-wif"
+
+  project_id                         = var.project_id
+  github_repository                  = var.github_repository
+  github_ref                         = var.github_ref
+  neon_database_url_secret_id        = module.storage_secrets.neon_database_url_secret_id
+  neon_direct_database_url_secret_id = module.storage_secrets.neon_direct_database_url_secret_id
+  operator_api_token_secret_id       = module.storage_secrets.operator_api_token_secret_id
+
+  depends_on = [google_project_service.apis]
+}
+
+module "storage_secrets" {
+  source = "../../modules/storage-secrets"
+
+  project_id         = var.project_id
+  region             = var.region
+  bucket_name        = local.catalog_bucket_name
+  collector_sa_email = module.iam_wif.collector_sa_email
+  analytics_sa_email = module.iam_wif.analytics_sa_email
+
+  depends_on = [google_project_service.apis]
+}
+
+module "cloud_run" {
+  source = "../../modules/cloud-run"
+
+  project_id                   = var.project_id
+  region                       = var.region
+  deletion_protection          = var.deletion_protection
+  collector_sa_email           = module.iam_wif.collector_sa_email
+  analytics_sa_email           = module.iam_wif.analytics_sa_email
+  github_deploy_sa_email       = module.iam_wif.github_deploy_sa_email
+  pubsub_topic_id              = module.pubsub.topic_id
+  catalog_bucket_name          = module.storage_secrets.bucket_name
+  collection_timeout_seconds   = var.collection_timeout_seconds
+  steam_rate_limit_interval    = var.steam_rate_limit_interval
+  gog_rate_limit_interval      = var.gog_rate_limit_interval
+  neon_database_url_secret_id  = module.storage_secrets.neon_database_url_secret_id
+  operator_api_token_secret_id = module.storage_secrets.operator_api_token_secret_id
+  pubsub_oidc_audience         = local.analytics_oidc_audience
+  pubsub_push_sa_email         = module.iam_wif.pubsub_push_sa_email
+
+  # analytics-py must be able to read its secrets when its first revision starts.
+  depends_on = [google_project_service.apis, module.iam_wif]
+}
+
+module "pubsub" {
+  source = "../../modules/pubsub"
+
+  project_id         = var.project_id
+  project_number     = data.google_project.this.number
+  collector_sa_email = module.iam_wif.collector_sa_email
+  push_sa_email      = module.iam_wif.pubsub_push_sa_email
+  push_sa_name       = module.iam_wif.pubsub_push_sa_name
+  push_endpoint      = "${module.cloud_run.analytics_uri}/internal/pubsub/price-collected"
+  push_audience      = local.analytics_oidc_audience
+
+  depends_on = [google_project_service.apis]
+}
+
+module "scheduler" {
+  source = "../../modules/scheduler"
+
+  project_id                 = var.project_id
+  region                     = var.region
+  collector_service_name     = module.cloud_run.collector_service_name
+  collector_uri              = module.cloud_run.collector_uri
+  scheduler_sa_email         = module.iam_wif.scheduler_sa_email
+  collection_timeout_seconds = var.collection_timeout_seconds
+
+  depends_on = [google_project_service.apis]
+}

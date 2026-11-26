@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spawnops.dev/schemas/raw-game-prices/v1/price-collected-event.schema.json",
+  "title": "PriceCollectedEvent",
+  "description": "Immutable price snapshot event published by services/collector-go to Google Cloud Pub/Sub topic 'raw-game-prices' (paired with 'raw-game-prices-dlq') and consumed by services/analytics-py via OIDC-authenticated Push subscription. All monetary values are integer minor currency units (cents); floating-point values are strictly prohibited.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "trace_id",
+    "listing_id",
+    "storefront",
+    "external_id",
+    "currency",
+    "base_price_cents",
+    "final_price_cents",
+    "discount_percent",
+    "availability",
+    "store_url",
+    "collected_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Event contract semantic version."
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Globally unique UUID v4 generated at collection time for end-to-end idempotency (enforced via UNIQUE constraint in PostgreSQL)."
+    },
+    "trace_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "End-to-end correlation identifier propagated across Cloud Scheduler, collector-go, Pub/Sub attributes, and analytics-py structured JSON logs."
+    },
+    "listing_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID of the target storefront_listings record."
+    },
+    "storefront": {
+      "type": "string",
+      "enum": ["steam", "gog", "nuuvem", "epic"],
+      "description": "Canonical lowercase storefront slug (Phase 1 automated collection emits 'steam' and 'gog'). MUST exactly match the target storefront_listings.storefront record."
+    },
+    "external_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Storefront-specific product identifier. MUST exactly match the target storefront_listings.external_id record."
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "Mandatory ISO 4217 3-letter currency code (e.g., 'BRL', 'USD'). MUST exactly match the target storefront_listings.currency record."
+    },
+    "base_price_cents": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Regular non-discounted price in integer minor currency units (cents). Zero for free-to-play or unavailable/delisted items."
+    },
+    "final_price_cents": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Current payable price in integer minor currency units (cents). MUST be <= base_price_cents."
+    },
+    "discount_percent": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Integer discount percentage (0 to 100). MUST be consistent with base_price_cents and final_price_cents using integer-only arithmetic: 0 when base_price_cents == 0 or final_price_cents == base_price_cents; 100 when base_price_cents > 0 and final_price_cents == 0; otherwise within [((base - final) * 100) // base, ((base - final) * 100 + base - 1) // base]."
+    },
+    "availability": {
+      "type": "string",
+      "enum": ["available", "unavailable", "delisted"],
+      "description": "Observed storefront availability status."
+    },
+    "store_url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 2048,
+      "description": "Direct product page URL on the storefront."
+    },
+    "collected_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC RFC 3339 timestamp when the price snapshot was collected. MUST NOT exceed server UTC now + 5 minutes (future-skewed events are permanently rejected with HTTP 422 -> DLQ)."
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.0",
+      "event_id": "3f8a4b2c-9d1e-4f7a-8b2e-1c5d6e7f8a9b",
+      "trace_id": "run-20261123T120000Z-7a9c1e2b",
+      "listing_id": "a1b2c3d4-e5f6-47a8-9b0c-1d2e3f4a5b6c",
+      "storefront": "steam",
+      "external_id": "1245620",
+      "currency": "BRL",
+      "base_price_cents": 24990,
+      "final_price_cents": 12495,
+      "discount_percent": 50,
+      "availability": "available",
+      "store_url": "https://store.steampowered.com/app/1245620/",
+      "collected_at": "2026-11-23T12:00:14Z"
+    }
+  ]
+}

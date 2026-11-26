@@ -1,0 +1,72 @@
+openapi: 3.1.0
+info:
+  title: SpawnOps Collector Internal Trigger API
+  version: 1.0.0
+  description: >
+    Internal HTTP trigger surface for `services/collector-go/` running on Cloud Run (`min-instances=0`).
+    Invoked every 6 hours by GCP Cloud Scheduler using IAM-authenticated OIDC (`roles/run.invoker`).
+    Reads active listings from the GCS catalog manifest (`active-listings.json`) and publishes
+    immutable `PriceCollectedEvent` payloads to Cloud Pub/Sub (`raw-game-prices`).
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Collector healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: ["status"]
+                properties:
+                  status:
+                    type: string
+                    const: "ok"
+  /internal/collect:
+    post:
+      summary: Execute a scheduled price collection cycle across all active listings
+      description: >
+        Protected at Cloud Run IAM ingress (`roles/run.invoker` granted exclusively to the
+        Cloud Scheduler invoker Service Account). Returns collection summary counts; isolated
+        storefront failures are logged and counted without aborting healthy listings.
+      parameters:
+        - name: X-Cloud-Trace-Context
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Optional GCP trace context header used to derive `trace_id` (generated if absent).
+      responses:
+        "200":
+          description: Collection cycle completed (including partial storefront failures)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - trace_id
+                  - total_listings
+                  - published_events
+                  - failed_listings
+                  - duration_ms
+                properties:
+                  trace_id:
+                    type: string
+                  total_listings:
+                    type: integer
+                    minimum: 0
+                  published_events:
+                    type: integer
+                    minimum: 0
+                  failed_listings:
+                    type: integer
+                    minimum: 0
+                  duration_ms:
+                    type: integer
+                    minimum: 0
+        "500":
+          description: Fatal cycle error (e.g., catalog manifest unreadable or Pub/Sub publisher unavailable)

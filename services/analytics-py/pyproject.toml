@@ -1,0 +1,143 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spawnops-analytics"
+version = "0.1.0"
+description = "SpawnOps analytics service: idempotent price ingestion, deal intelligence, and REST API."
+readme = { text = "SpawnOps analytics service (FastAPI + async SQLAlchemy 2.0 + Alembic on PostgreSQL 16).", content-type = "text/plain" }
+license = "Apache-2.0"
+requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Framework :: FastAPI",
+    "Typing :: Typed",
+]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9,<3",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36,<2.1",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "structlog>=24.4",
+    "google-auth[requests]>=2.36",
+    "google-cloud-storage>=2.18",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.28",
+    "pytest>=8.3",
+    "pytest-asyncio>=1.0",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pip-audit>=2.7",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spawnops_analytics"]
+
+# --------------------------------------------------------------------------
+# Ruff (lint + format)
+# --------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes
+    "I",     # isort
+    "N",     # pep8-naming
+    "UP",    # pyupgrade
+    "B",     # flake8-bugbear
+    "S",     # flake8-bandit (security)
+    "ASYNC", # flake8-async
+    "C4",    # flake8-comprehensions
+    "DTZ",   # flake8-datetimez (timezone-aware datetimes only)
+    "T20",   # flake8-print (use structlog)
+    "PT",    # flake8-pytest-style
+    "SIM",   # flake8-simplify
+    "RET",   # flake8-return
+    "ERA",   # eradicate (commented-out code)
+    "PL",    # pylint
+    "RUF",   # ruff-specific
+]
+ignore = [
+    "PLR0913", # FastAPI dependency-injected signatures legitimately take many arguments
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+    "S101",    # assert is the pytest idiom
+    "S105",    # hard-coded test tokens are fixtures, not secrets
+    "S106",
+    "PLR2004", # magic values are expected in test assertions
+]
+"alembic/versions/*.py" = ["N999"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Header"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# --------------------------------------------------------------------------
+# mypy (strict)
+# --------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+explicit_package_bases = true
+warn_unreachable = true
+pretty = true
+plugins = ["pydantic.mypy"]
+exclude = ['^\.venv/', '^build/', '^dist/']
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# --------------------------------------------------------------------------
+# pytest + coverage (gate: pytest --cov --cov-fail-under=85)
+# --------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+markers = [
+    "integration: tests that require a real PostgreSQL 16 database",
+]
+
+[tool.coverage.run]
+source = ["spawnops_analytics"]
+branch = true
+# SQLAlchemy's asyncio layer runs ORM code inside greenlets; without this, lines after an
+# awaited database call are reported as missed.
+concurrency = ["greenlet", "thread"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = false
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@(abc\\.)?abstractmethod",
+]

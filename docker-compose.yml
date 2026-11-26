@@ -1,0 +1,60 @@
+# SpawnOps local development & integration-test stack (Phase 1).
+#
+# Provides the two stateful dependencies required by the services and their
+# integration tests:
+#   - PostgreSQL 16 (owned by services/analytics-py via Alembic migrations)
+#   - Google Cloud Pub/Sub emulator (raw-game-prices topic for services/collector-go)
+#
+# Ports are bound to 127.0.0.1 only. Credentials below are throwaway local-dev
+# defaults and can be overridden via the shell or an untracked .env.local file
+# (Compose auto-loads only `.env`, so pass it explicitly with --env-file);
+# production credentials live exclusively in GCP Secret Manager.
+#
+# Usage:
+#   docker compose up -d                          # defaults
+#   docker compose --env-file .env.local up -d    # local overrides
+#   export PUBSUB_EMULATOR_HOST=localhost:8085
+
+name: spawnops
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-spawnops}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  pubsub-emulator:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    restart: unless-stopped
+    command:
+      - gcloud
+      - beta
+      - emulators
+      - pubsub
+      - start
+      - --host-port=0.0.0.0:8085
+      - --project=${GCP_PROJECT_ID:-spawnops-local}
+    ports:
+      - "127.0.0.1:8085:8085"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8085 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+volumes:
+  postgres-data:
