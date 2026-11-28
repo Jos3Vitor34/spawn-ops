@@ -140,11 +140,20 @@ async def test_validation_errors_do_not_echo_input() -> None:
     assert error["loc"] == ["body", "count"]
 
 
+@pytest.mark.parametrize("path", ["/health", "/healthz"])
+async def test_health_paths_are_public_and_ok(path: str) -> None:
+    response = await _request("GET", path)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 async def test_openapi_lists_contract_paths() -> None:
     response = await _request("GET", "/openapi.json")
 
     paths = set(response.json()["paths"])
     assert {
+        "/health",
         "/healthz",
         "/api/v1/games",
         "/api/v1/games/{game_id}/listings",

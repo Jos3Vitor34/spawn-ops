@@ -30,10 +30,10 @@ resource "google_cloud_scheduler_job" "collect" {
   # R-003: the attempt must outlive the whole cycle (COLLECTION_TIMEOUT + 30s, max 1800s).
   attempt_deadline = "${var.collection_timeout_seconds + 30}s"
 
-  # A retry would re-collect every listing with fresh event_ids; the next run is 6 hours away.
-  retry_config {
-    retry_count = 0
-  }
+  # R-003 requires zero retries: a retry would re-collect every listing with fresh event_ids, and
+  # the next run is 6 hours away. Cloud Scheduler's default retryCount is already 0, so no
+  # retry_config block is declared: the API omits the zero value on read, and an explicit
+  # `retry_config { retry_count = 0 }` showed up as a perpetual plan diff.
 
   http_target {
     http_method = "POST"

@@ -549,6 +549,52 @@ async def test_pending_to_failed_to_delivered_retry(
     assert body["delivered_at"] is not None
 
 
+async def test_failed_ack_persists_a_sanitized_last_error(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    url = f"/api/v1/alerts/{alert.alert_id}/deliveries/discord"
+    webhook = "https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKl_MnOpQr-StUv"
+    bot_token = "123456789:AAH-abcdefghijklmnopqrstuvwxyz_0123"
+    raw = (
+        f"POST {webhook} failed\r\nAuthorization: Bearer op-secret-token\n"
+        f"via https://api.telegram.org/bot{bot_token}/sendMessage\x1b[0m " + "z" * 400
+    )
+
+    failed = await api_client.post(
+        url, json={"status": "failed", "error_message": raw}, headers=operator_headers
+    )
+
+    assert failed.status_code == 200
+    last_error = failed.json()["last_error"]
+    assert last_error.startswith(
+        "POST [REDACTED_DISCORD_WEBHOOK] failed Authorization: Bearer [REDACTED] "
+        "via https://api.telegram.org/bot[REDACTED_BOT_TOKEN]/sendMessage [0m z"
+    )
+    assert len(last_error) == 200
+    for secret in (webhook, "op-secret-token", bot_token, "\n", "\r", "\x1b"):
+        assert secret not in last_error
+
+    public = await api_client.get("/api/v1/alerts")
+    (entry,) = public.json()
+    persisted = {d["channel"]: d["last_error"] for d in entry["deliveries"]}
+    assert persisted["discord"] == last_error
+
+
+async def test_failed_ack_with_blank_error_message_stores_null(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    url = f"/api/v1/alerts/{alert.alert_id}/deliveries/telegram"
+
+    failed = await api_client.post(
+        url, json={"status": "failed", "error_message": " \r\n\t "}, headers=operator_headers
+    )
+
+    assert failed.status_code == 200
+    assert (failed.json()["status"], failed.json()["last_error"]) == ("failed", None)
+
+
 async def test_delivery_ack_rejects_invalid_body(
     api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
 ) -> None:

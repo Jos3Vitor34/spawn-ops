@@ -67,6 +67,16 @@ async def test_healthz_is_public_and_ok(api_client: httpx.AsyncClient) -> None:
     assert response.json() == {"status": "ok"}
 
 
+async def test_health_alias_matches_healthz(api_client: httpx.AsyncClient) -> None:
+    # The Google Front End answers public "/healthz" requests with its own 404 before they reach
+    # Cloud Run, so "/health" is the externally reachable alias of the same liveness probe.
+    alias = await api_client.get("/health")
+    original = await api_client.get("/healthz")
+
+    assert alias.status_code == original.status_code == 200
+    assert alias.json() == original.json() == {"status": "ok"}
+
+
 # --------------------------------------------------------------------------- POST /api/v1/games
 
 

@@ -248,7 +248,8 @@ entrega) estão em
 
 | Método | Caminho | Auth | Finalidade |
 | --- | --- | --- | --- |
-| `GET` | `/healthz` | pública | Liveness e readiness |
+| `GET` | `/health` | pública | Liveness e readiness (use este caminho na URL pública do Cloud Run) |
+| `GET` | `/healthz` | pública | Mesma verificação, mantida por compatibilidade; o Google Front End responde 404 a ela nas URLs públicas do Cloud Run |
 | `GET` | `/api/v1/games` | pública | Lista jogos e listagens monitorados |
 | `POST` | `/api/v1/games` | operador | Cadastra um jogo com listagens opcionais |
 | `POST` | `/api/v1/games/{game_id}/listings` | operador | Adiciona uma listagem de loja |
@@ -372,10 +373,10 @@ do shell nem em arquivo:
 
 ```bash
 read -rsp 'URL pooled do Neon: ' NEON_POOLED_URL; echo
-printf '%s' "$NEON_POOLED_URL" | gcloud secrets versions add NEON_DATABASE_URL --data-file=-
+printf '%s' "$NEON_POOLED_URL" | tr -d '\r\n' | gcloud secrets versions add NEON_DATABASE_URL --data-file=-
 read -rsp 'URL direta do Neon: ' NEON_DIRECT_URL; echo
-printf '%s' "$NEON_DIRECT_URL" | gcloud secrets versions add NEON_DIRECT_DATABASE_URL --data-file=-
-openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add OPERATOR_API_TOKEN --data-file=-
+printf '%s' "$NEON_DIRECT_URL" | tr -d '\r\n' | gcloud secrets versions add NEON_DIRECT_DATABASE_URL --data-file=-
+openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add OPERATOR_API_TOKEN --data-file=-
 unset NEON_POOLED_URL NEON_DIRECT_URL
 ```
 
@@ -383,6 +384,13 @@ unset NEON_POOLED_URL NEON_DIRECT_URL
 - `NEON_DIRECT_DATABASE_URL`: a connection string **direta** do Neon, usada só pelas migrações do
   Alembic no `deploy.yml`.
 - URLs padrão `postgresql://…?sslmode=require` funcionam; o serviço as normaliza para o asyncpg.
+- Todo valor passa por `tr -d '\r\n'` antes de chegar ao Secret Manager. No Windows (Git Bash,
+  WSL lendo arquivos do Windows, valores colados de apps do Windows) um CR ou LF perdido seria
+  gravado como parte do secret, o que corrompe as URLs do banco e faz toda requisição de
+  operador falhar na comparação em tempo constante do `OPERATOR_API_TOKEN`. Para conferir um
+  valor gravado sem exibi-lo, rode
+  `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN | tr -cd '\r\n' | wc -c`;
+  o resultado deve ser `0`.
 - Guarde o token de operador no seu gerenciador de senhas. O n8n e os operadores precisam dele, e
   você pode lê-lo de volta com `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN`.
 
@@ -429,9 +437,9 @@ falha. O token é passado por um descritor de arquivo, então nunca aparece na l
 
 ```bash
 ANALYTICS_URL=$(terraform output -raw analytics_uri)
-curl -fsS "$ANALYTICS_URL/healthz"
+curl -fsS "$ANALYTICS_URL/health"
 
-OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN)
+OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN | tr -d '\r\n')
 curl -fsS -X POST "$ANALYTICS_URL/api/v1/games" \
   -H @<(printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN") \
   -H 'Content-Type: application/json' \
