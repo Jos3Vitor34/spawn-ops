@@ -245,7 +245,8 @@ idempotent ingestion and alert suppression, currency-grouped queries and deliver
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/healthz` | public | Liveness and readiness |
+| `GET` | `/health` | public | Liveness and readiness (use this path on the public Cloud Run URL) |
+| `GET` | `/healthz` | public | Same probe, kept for compatibility; the Google Front End answers it with a 404 on public Cloud Run URLs |
 | `GET` | `/api/v1/games` | public | List tracked games and listings |
 | `POST` | `/api/v1/games` | operator | Register a game with optional listings |
 | `POST` | `/api/v1/games/{game_id}/listings` | operator | Add a storefront listing |
@@ -370,10 +371,10 @@ or in a file:
 
 ```bash
 read -rsp 'Neon pooled URL: ' NEON_POOLED_URL; echo
-printf '%s' "$NEON_POOLED_URL" | gcloud secrets versions add NEON_DATABASE_URL --data-file=-
+printf '%s' "$NEON_POOLED_URL" | tr -d '\r\n' | gcloud secrets versions add NEON_DATABASE_URL --data-file=-
 read -rsp 'Neon direct URL: ' NEON_DIRECT_URL; echo
-printf '%s' "$NEON_DIRECT_URL" | gcloud secrets versions add NEON_DIRECT_DATABASE_URL --data-file=-
-openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add OPERATOR_API_TOKEN --data-file=-
+printf '%s' "$NEON_DIRECT_URL" | tr -d '\r\n' | gcloud secrets versions add NEON_DIRECT_DATABASE_URL --data-file=-
+openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add OPERATOR_API_TOKEN --data-file=-
 unset NEON_POOLED_URL NEON_DIRECT_URL
 ```
 
@@ -382,6 +383,13 @@ unset NEON_POOLED_URL NEON_DIRECT_URL
   migrations in `deploy.yml`.
 - Standard `postgresql://…?sslmode=require` URLs are fine; the service normalizes them for
   asyncpg.
+- Every value goes through `tr -d '\r\n'` before it reaches Secret Manager. On Windows (Git
+  Bash, WSL reading Windows files, values pasted from Windows apps) a stray CR or LF would be
+  stored as part of the secret, which corrupts the database URLs and makes every operator
+  request fail the constant-time `OPERATOR_API_TOKEN` comparison. To check a stored value
+  without printing it, run
+  `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN | tr -cd '\r\n' | wc -c`;
+  it must print `0`.
 - Keep the operator token in your password manager. n8n and operators need it, and you can read
   it back with `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN`.
 
@@ -429,9 +437,9 @@ process list:
 
 ```bash
 ANALYTICS_URL=$(terraform output -raw analytics_uri)
-curl -fsS "$ANALYTICS_URL/healthz"
+curl -fsS "$ANALYTICS_URL/health"
 
-OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN)
+OPERATOR_TOKEN=$(gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN | tr -d '\r\n')
 curl -fsS -X POST "$ANALYTICS_URL/api/v1/games" \
   -H @<(printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN") \
   -H 'Content-Type: application/json' \
