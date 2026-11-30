@@ -1,0 +1,776 @@
+openapi: 3.1.0
+info:
+  title: SpawnOps Analytics, Price Comparison & Deal Intelligence API
+  version: 2.0.0
+  description: >
+    REST API and internal Pub/Sub Push consumer for SpawnOps (`services/analytics-py/`).
+    Read-only endpoints (including `/healthz` and rate-limited `/api/v1/prices/compare`) are publicly
+    accessible; catalog mutations, `/api/v1/catalog/watch`, and delivery acknowledgments require
+    Operator Bearer authentication; Pub/Sub Push ingestion requires Google-signed OIDC JWT.
+    All monetary values are integer minor currency units (cents) strictly isolated by ISO 4217 currency.
+servers:
+  - url: http://localhost:8000
+    description: Local development server
+security: []
+components:
+  securitySchemes:
+    OperatorBearerAuth:
+      type: http
+      scheme: bearer
+      description: Static operator token retrieved at runtime from GCP Secret Manager (`OPERATOR_API_TOKEN`).
+    GoogleOIDCPushAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Google-signed OIDC JWT verified for signature, issuer, audience, and authorized Pub/Sub push service account email.
+  schemas:
+    CurrencyCode:
+      type: string
+      pattern: "^[A-Z]{3}$"
+      examples: ["BRL", "USD"]
+    SupportedCompareCurrency:
+      type: string
+      enum: ["BRL", "USD"]
+    StorefrontSlug:
+      type: string
+      enum: ["steam", "gog", "nuuvem", "epic"]
+    ListingStatus:
+      type: string
+      enum: ["active", "paused"]
+    AvailabilityStatus:
+      type: string
+      enum: ["available", "unavailable", "delisted"]
+    DealRule:
+      type: string
+      enum: ["all_time_low", "target_price_reached", "major_discount_drop"]
+    DeliveryChannel:
+      type: string
+      enum: ["discord", "telegram"]
+    DeliveryStatus:
+      type: string
+      enum: ["pending", "delivered", "failed", "dead_letter"]
+    StorefrontSearchStatusCode:
+      type: string
+      enum: ["ok", "timeout", "rate_limited", "error", "skipped"]
+    HealthResponse:
+      type: object
+      required: ["status"]
+      properties:
+        status:
+          type: string
+          const: "ok"
+    CreateGameRequest:
+      type: object
+      additionalProperties: false
+      required: ["title"]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        listings:
+          type: array
+          items:
+            $ref: "#/components/schemas/CreateListingRequest"
+    CreateListingRequest:
+      type: object
+      additionalProperties: false
+      required: ["storefront", "external_id", "store_url", "currency"]
+      properties:
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        store_url:
+          type: string
+          format: uri
+          description: >
+            MUST use HTTPS and match the exact allowlisted host for `storefront`:
+            `steam` -> `store.steampowered.com`, `gog` -> `www.gog.com`,
+            `nuuvem` -> `www.nuuvem.com`, `epic` -> `store.epicgames.com`.
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        target_price_cents:
+          type: ["integer", "null"]
+          minimum: 0
+    WatchListingRequest:
+      type: object
+      additionalProperties: false
+      required: ["storefront", "external_id", "currency", "target_price_cents"]
+      properties:
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        currency:
+          $ref: "#/components/schemas/SupportedCompareCurrency"
+        target_price_cents:
+          type: integer
+          minimum: 0
+        title:
+          type: ["string", "null"]
+          minLength: 1
+          maxLength: 255
+          description: Optional title override; if omitted, resolved from recent comparison cache or `<storefront>:<external_id>`.
+        store_url:
+          type: ["string", "null"]
+          format: uri
+          description: Optional HTTPS allowlisted URL override; if omitted, resolved from recent comparison cache or canonical template.
+    WatchListingResponse:
+      type: object
+      required: ["action", "game_id", "game_title", "listing"]
+      properties:
+        action:
+          type: string
+          enum: ["created", "updated"]
+        game_id:
+          type: string
+          format: uuid
+        game_title:
+          type: string
+        listing:
+          $ref: "#/components/schemas/StorefrontListingResponse"
+    UpdateListingRequest:
+      type: object
+      additionalProperties: false
+      not:
+        required: ["target_price_cents", "clear_target_price"]
+        properties:
+          target_price_cents:
+            type: integer
+          clear_target_price:
+            const: true
+      properties:
+        status:
+          $ref: "#/components/schemas/ListingStatus"
+        target_price_cents:
+          type: ["integer", "null"]
+          minimum: 0
+        clear_target_price:
+          type: boolean
+          default: false
+    StorefrontListingResponse:
+      type: object
+      required:
+        - id
+        - game_id
+        - storefront
+        - external_id
+        - store_url
+        - currency
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        game_id:
+          type: string
+          format: uuid
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        external_id:
+          type: string
+        store_url:
+          type: string
+          format: uri
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        status:
+          $ref: "#/components/schemas/ListingStatus"
+        target_price_cents:
+          type: ["integer", "null"]
+          minimum: 0
+        last_availability:
+          type: ["string", "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TrackedGameResponse:
+      type: object
+      required: ["id", "title", "is_active", "listings", "created_at", "updated_at"]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        is_active:
+          type: boolean
+        listings:
+          type: array
+          items:
+            $ref: "#/components/schemas/StorefrontListingResponse"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ComparisonOfferResponse:
+      type: object
+      required:
+        - storefront
+        - external_id
+        - title
+        - currency
+        - base_price_cents
+        - final_price_cents
+        - discount_percent
+        - store_url
+        - is_tracked
+        - beats_historical_low
+      properties:
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        external_id:
+          type: string
+        title:
+          type: string
+        currency:
+          $ref: "#/components/schemas/SupportedCompareCurrency"
+        base_price_cents:
+          type: integer
+          minimum: 0
+        final_price_cents:
+          type: integer
+          minimum: 0
+        discount_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        store_url:
+          type: string
+          format: uri
+        is_tracked:
+          type: boolean
+        beats_historical_low:
+          type: boolean
+        historical_low_cents:
+          type: ["integer", "null"]
+          minimum: 0
+          description: Existing all-time low in integer cents when tracked with prior available snapshots; null otherwise.
+    StorefrontSearchStatusResponse:
+      type: object
+      required: ["storefront", "currency", "status", "offer_count", "latency_ms"]
+      properties:
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        currency:
+          $ref: "#/components/schemas/SupportedCompareCurrency"
+        status:
+          $ref: "#/components/schemas/StorefrontSearchStatusCode"
+        offer_count:
+          type: integer
+          minimum: 0
+          maximum: 5
+        latency_ms:
+          type: integer
+          minimum: 0
+        error:
+          type: ["string", "null"]
+    PriceComparisonResponse:
+      type: object
+      required:
+        - query
+        - normalized_query
+        - currency_filter
+        - cache_hit
+        - partial_failure
+        - offers_by_currency
+        - storefront_statuses
+        - fetched_at
+      properties:
+        query:
+          type: string
+        normalized_query:
+          type: string
+        currency_filter:
+          type: ["string", "null"]
+          enum: ["BRL", "USD", null]
+        cache_hit:
+          type: boolean
+        partial_failure:
+          type: boolean
+        offers_by_currency:
+          type: object
+          description: Offers strictly grouped by ISO 4217 currency (`BRL`, `USD`), ranked lowest `final_price_cents` first.
+          additionalProperties:
+            type: array
+            items:
+              $ref: "#/components/schemas/ComparisonOfferResponse"
+        storefront_statuses:
+          type: array
+          items:
+            $ref: "#/components/schemas/StorefrontSearchStatusResponse"
+        fetched_at:
+          type: string
+          format: date-time
+    CrossStoreContextResponse:
+      type: object
+      required:
+        - is_best_tracked_price
+        - cheapest_competing_storefront
+        - cheapest_competing_price_cents
+        - cheapest_competing_store_url
+        - cheapest_competing_collected_at
+      properties:
+        is_best_tracked_price:
+          type: boolean
+        cheapest_competing_storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        cheapest_competing_price_cents:
+          type: integer
+          minimum: 0
+        cheapest_competing_store_url:
+          type: string
+          format: uri
+        cheapest_competing_collected_at:
+          type: string
+          format: date-time
+    AlertDeliveryResponse:
+      type: object
+      required: ["id", "channel", "status", "attempt_count", "max_attempts", "updated_at"]
+      properties:
+        id:
+          type: string
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/DeliveryChannel"
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        attempt_count:
+          type: integer
+          minimum: 0
+        max_attempts:
+          type: integer
+          minimum: 1
+        next_retry_at:
+          type: ["string", "null"]
+          format: date-time
+        last_error:
+          type: ["string", "null"]
+        delivered_at:
+          type: ["string", "null"]
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PriceAlertResponse:
+      type: object
+      required:
+        - id
+        - snapshot_id
+        - listing_id
+        - game_title
+        - storefront
+        - currency
+        - base_price_cents
+        - final_price_cents
+        - discount_percent
+        - store_url
+        - triggered_rules
+        - is_historical_low
+        - cross_store_context
+        - created_at
+        - deliveries
+      properties:
+        id:
+          type: string
+          format: uuid
+        snapshot_id:
+          type: string
+          format: uuid
+        listing_id:
+          type: string
+          format: uuid
+        game_title:
+          type: string
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        base_price_cents:
+          type: integer
+          minimum: 0
+        final_price_cents:
+          type: integer
+          minimum: 0
+        discount_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        store_url:
+          type: string
+          format: uri
+        triggered_rules:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/DealRule"
+        is_historical_low:
+          type: boolean
+        cross_store_context:
+          oneOf:
+            - $ref: "#/components/schemas/CrossStoreContextResponse"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        deliveries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AlertDeliveryResponse"
+    DeliveryAckRequest:
+      type: object
+      additionalProperties: false
+      required: ["status"]
+      properties:
+        status:
+          type: string
+          enum: ["delivered", "failed"]
+        error_message:
+          type: ["string", "null"]
+          maxLength: 500
+    RateLimitErrorResponse:
+      type: object
+      required: ["detail", "retry_after_seconds", "trace_id"]
+      properties:
+        detail:
+          type: string
+        retry_after_seconds:
+          type: integer
+          minimum: 1
+        trace_id:
+          type: string
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v1/prices/compare:
+    get:
+      summary: On-demand multi-store price comparison with currency isolation
+      description: >
+        Publicly accessible read-only endpoint protected by per-caller rate limiting (default 10
+        requests/minute across all requests, returning HTTP 429 with `Retry-After`) and a 20-minute
+        PostgreSQL comparison cache. On cache miss, invokes `collector-go` `GET /internal/v1/search`
+        using Cloud Run IAM/OIDC. Enriches offers dynamically with live `is_tracked` and
+        `beats_historical_low` flags.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+          description: Game title search query.
+        - name: currency
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/SupportedCompareCurrency"
+          description: Optional ISO 4217 currency filter (`BRL` or `USD`).
+      responses:
+        "200":
+          description: Currency-isolated, price-ranked comparison results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceComparisonResponse"
+        "422":
+          description: Invalid query (empty, whitespace-only, >120 chars, or unsupported currency)
+        "429":
+          description: Per-caller rate limit exceeded
+          headers:
+            Retry-After:
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+              description: Seconds until the caller may retry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateLimitErrorResponse"
+        "502":
+          description: Upstream collector search service unreachable
+  /api/v1/catalog/watch:
+    post:
+      summary: Idempotently register or reactivate a storefront listing from chat/operator watch command
+      description: >
+        Resolves `store_url` and `title` from recent `price_search_cache` when omitted (falling back
+        to canonical allowlisted HTTPS URL templates and `<storefront>:<external_id>`), creates or
+        reactivates the listing with `target_price_cents`, and triggers GCS manifest export.
+      security:
+        - OperatorBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchListingRequest"
+      responses:
+        "200":
+          description: Existing listing reactivated / updated idempotently
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WatchListingResponse"
+        "201":
+          description: New tracked game and/or storefront listing created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WatchListingResponse"
+        "401":
+          description: Missing or invalid Operator Bearer token
+        "422":
+          description: Validation error (invalid storefront, non-allowlisted URL, invalid currency, or negative cents)
+  /api/v1/games:
+    get:
+      summary: List tracked games and their storefront listings (Phase 1 parity)
+      responses:
+        "200":
+          description: List of tracked games
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TrackedGameResponse"
+    post:
+      summary: Register a tracked game with optional initial storefront listings (Phase 1 + FR-019 URL allowlist)
+      security:
+        - OperatorBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGameRequest"
+      responses:
+        "201":
+          description: Tracked game created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackedGameResponse"
+        "401":
+          description: Missing or invalid Operator Bearer token
+        "409":
+          description: Duplicate storefront listing identity
+        "422":
+          description: Validation error (including non-HTTPS or non-allowlisted `store_url`)
+  /api/v1/games/{game_id}/listings:
+    post:
+      summary: Add a storefront listing to an existing tracked game (Phase 1 + FR-019 URL allowlist)
+      security:
+        - OperatorBearerAuth: []
+      parameters:
+        - name: game_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateListingRequest"
+      responses:
+        "201":
+          description: Listing created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StorefrontListingResponse"
+        "401":
+          description: Missing or invalid Operator Bearer token
+        "404":
+          description: Tracked game not found
+        "409":
+          description: Duplicate storefront listing identity
+        "422":
+          description: Validation error (including non-HTTPS or non-allowlisted `store_url`)
+  /api/v1/listings/{listing_id}:
+    patch:
+      summary: Update listing status (active/paused) or target price threshold (Phase 1 parity)
+      security:
+        - OperatorBearerAuth: []
+      parameters:
+        - name: listing_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateListingRequest"
+      responses:
+        "200":
+          description: Listing updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StorefrontListingResponse"
+        "401":
+          description: Missing or invalid Operator Bearer token
+        "404":
+          description: Listing not found
+        "422":
+          description: Validation error
+  /api/v1/games/{game_id}/history:
+    get:
+      summary: Retrieve currency-isolated historical price timeline and all-time low per listing (Phase 1 parity)
+      parameters:
+        - name: game_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: currency
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/CurrencyCode"
+      responses:
+        "200":
+          description: Historical price snapshots grouped by listing for the requested currency
+        "404":
+          description: Game not found
+  /api/v1/deals:
+    get:
+      summary: List active discounted listings strictly filtered by currency (Phase 1 parity)
+      parameters:
+        - name: currency
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/CurrencyCode"
+      responses:
+        "200":
+          description: Active discounted deals in the requested currency
+  /api/v1/alerts:
+    get:
+      summary: List recent price alerts including cross-store context and per-channel delivery state
+      parameters:
+        - name: currency
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CurrencyCode"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Recent price alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PriceAlertResponse"
+  /api/v1/alerts/pending:
+    get:
+      summary: Poll dispatchable alerts excluding deliveries in retry backoff or dead_letter (FR-016)
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: max_attempts
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 5
+      responses:
+        "200":
+          description: Dispatchable alerts with cross-store context and eligible deliveries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PriceAlertResponse"
+  /api/v1/alerts/{alert_id}/deliveries/{channel}:
+    post:
+      summary: Record outbound delivery outcome with exponential backoff and dead_letter transition (FR-015, FR-017)
+      security:
+        - OperatorBearerAuth: []
+      parameters:
+        - name: alert_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: channel
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/DeliveryChannel"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeliveryAckRequest"
+      responses:
+        "200":
+          description: Delivery status recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertDeliveryResponse"
+        "401":
+          description: Missing or invalid Operator Bearer token
+        "404":
+          description: Delivery record not found
+  /internal/pubsub/price-collected:
+    post:
+      summary: Internal Pub/Sub Push consumer for PriceCollectedEvent (Phase 1 parity + FR-011 cross-store alert context)
+      security:
+        - GoogleOIDCPushAuth: []
+      responses:
+        "200":
+          description: Event processed idempotently
+        "401":
+          description: Invalid or unauthorized Google OIDC token
+        "422":
+          description: Permanent schema or domain validation failure (triggers Pub/Sub DLQ after 5 attempts)
