@@ -19,6 +19,12 @@ _ENV_KEYS = (
     "PUBSUB_PUSH_SA_EMAIL",
     "MAJOR_DISCOUNT_THRESHOLD",
     "K_SERVICE",
+    "COLLECTOR_SEARCH_URL",
+    "COLLECTOR_OIDC_ENABLED",
+    "COLLECTOR_SEARCH_TIMEOUT_SECONDS",
+    "COMPARE_CACHE_TTL_SECONDS",
+    "COMPARE_RATE_LIMIT_REQUESTS",
+    "COMPARE_RATE_LIMIT_WINDOW_SECONDS",
 )
 
 
@@ -140,3 +146,122 @@ def test_oidc_verification_may_be_disabled_outside_cloud_run(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
     assert Settings().pubsub_oidc_verify is False
+
+
+# --------------------------------------------------------------------------- Phase 2 (T003)
+
+
+def test_phase2_comparison_defaults(clean_env: pytest.MonkeyPatch) -> None:
+    settings = Settings()
+
+    assert settings.collector_search_url is None
+    assert settings.collector_oidc_enabled is True
+    assert settings.collector_search_timeout_seconds == 5
+    assert settings.compare_cache_ttl_seconds == 1200
+    assert settings.compare_rate_limit_requests == 10
+    assert settings.compare_rate_limit_window_seconds == 60
+
+
+def test_phase2_comparison_settings_bind_from_environment(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("COLLECTOR_SEARCH_URL", "http://127.0.0.1:8080")
+    clean_env.setenv("COLLECTOR_OIDC_ENABLED", "false")
+    clean_env.setenv("COLLECTOR_SEARCH_TIMEOUT_SECONDS", "8")
+    clean_env.setenv("COMPARE_CACHE_TTL_SECONDS", "600")
+    clean_env.setenv("COMPARE_RATE_LIMIT_REQUESTS", "20")
+    clean_env.setenv("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "120")
+
+    settings = Settings()
+
+    assert settings.collector_search_url == "http://127.0.0.1:8080"
+    assert settings.collector_oidc_enabled is False
+    assert settings.collector_search_timeout_seconds == 8
+    assert settings.compare_cache_ttl_seconds == 600
+    assert settings.compare_rate_limit_requests == 20
+    assert settings.compare_rate_limit_window_seconds == 120
+
+
+def test_collector_search_url_with_oidc_must_be_https(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("COLLECTOR_SEARCH_URL", "https://collector-go-abc-uc.a.run.app")
+
+    assert Settings().collector_search_url == "https://collector-go-abc-uc.a.run.app"
+
+    # An OIDC ID token is a bearer credential: never send it over plaintext HTTP.
+    clean_env.setenv("COLLECTOR_SEARCH_URL", "http://collector-go-abc-uc.a.run.app")
+    with pytest.raises(ValidationError, match="COLLECTOR_SEARCH_URL"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "collector-go:8080",
+        "ftp://collector.example",
+        "https://",
+        "https://user:pw@collector.example",
+        "https://collector.example/path?q=1",
+        "https://collector.example/#fragment",
+        "https://collector.example:abc",
+        "https://collector.example:99999",
+    ],
+)
+def test_collector_search_url_rejects_malformed_values(
+    clean_env: pytest.MonkeyPatch, value: str
+) -> None:
+    clean_env.setenv("COLLECTOR_OIDC_ENABLED", "false")
+    clean_env.setenv("COLLECTOR_SEARCH_URL", value)
+
+    with pytest.raises(ValidationError, match="COLLECTOR_SEARCH_URL"):
+        Settings()
+
+
+@pytest.mark.parametrize("k_service", ["analytics-py", ""])
+def test_collector_oidc_cannot_be_disabled_on_cloud_run(
+    clean_env: pytest.MonkeyPatch, k_service: str
+) -> None:
+    clean_env.setenv("K_SERVICE", k_service)
+    clean_env.setenv("PUBSUB_OIDC_VERIFY", "true")
+    clean_env.setenv("PUBSUB_OIDC_AUDIENCE", "https://analytics.example.run.app")
+    clean_env.setenv("PUBSUB_PUSH_SA_EMAIL", "push@proj.iam.gserviceaccount.com")
+    clean_env.setenv("COLLECTOR_OIDC_ENABLED", "false")
+
+    with pytest.raises(ValidationError, match="COLLECTOR_OIDC_ENABLED"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("COLLECTOR_SEARCH_TIMEOUT_SECONDS", "0"),
+        ("COLLECTOR_SEARCH_TIMEOUT_SECONDS", "31"),
+        ("COLLECTOR_SEARCH_TIMEOUT_SECONDS", "4.5"),
+        ("COMPARE_CACHE_TTL_SECONDS", "59"),
+        # Constitution v1.2.0 Principle I(3): short-TTL comparison caching (20 minutes).
+        ("COMPARE_CACHE_TTL_SECONDS", "1201"),
+        ("COMPARE_CACHE_TTL_SECONDS", "1200.5"),
+        ("COMPARE_RATE_LIMIT_REQUESTS", "0"),
+        ("COMPARE_RATE_LIMIT_REQUESTS", "1001"),
+        ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "0"),
+        ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "3601"),
+        ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "ten"),
+    ],
+)
+def test_phase2_integer_settings_are_bounded(
+    clean_env: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    clean_env.setenv(key, value)
+
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_collector_search_url_trailing_slash_is_normalized(clean_env: pytest.MonkeyPatch) -> None:
+    """The URL doubles as the OIDC audience: it must be the bare origin, without a slash."""
+    clean_env.setenv("COLLECTOR_SEARCH_URL", "https://collector-go-abc-uc.a.run.app/")
+
+    assert Settings().collector_search_url == "https://collector-go-abc-uc.a.run.app"
+
+
+def test_compare_cache_ttl_accepts_the_constitution_cap(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("COMPARE_CACHE_TTL_SECONDS", "1200")
+
+    assert Settings().compare_cache_ttl_seconds == 1200

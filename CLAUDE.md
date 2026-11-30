@@ -64,7 +64,13 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ## Project Status
 
-- **Stage:** All `tasks.md` tasks (`T001`–`T066`) are done, marked `[X]`, and committed on `001-game-price-radar` (not pushed):
+- **Current feature (Phase 2):** `specs/002-multistore-price-comparison/` on branch `002-multistore-price-comparison` (constitution v1.2.0; `.specify/feature.json` points here).
+  - Done and committed (not pushed): Phase 1 Setup (`T001`–`T003`) and Phase 2 Foundational (`T004`–`T009`) — find the commit with `git log --grep T009`.
+    - analytics-py: `httpx` is a runtime dependency; comparison settings (`COLLECTOR_SEARCH_URL`, fail-closed `COLLECTOR_OIDC_ENABLED`, `COMPARE_CACHE_TTL_SECONDS` capped at 1200); Alembic `0002` (`price_search_cache`, `price_alerts.cross_store_context`, `alert_deliveries.max_attempts`/`next_retry_at`/`dead_letter`, `ix_alert_deliveries_dispatchable`); new JSONB columns use `none_as_null=True`.
+    - collector-go: `NUUVEM_`/`EPIC_RATE_LIMIT_INTERVAL` (+ `_BURST`), `SEARCH_STOREFRONT_TIMEOUT` (default and max 4s); `internal/domain/search.go` (search contract types + host allowlist); `adapter.SearchAdapter`, `ValidSlug`, `ValidExternalID`, `CanonicalStoreURL`.
+  - Open Architect escalation: the GOG canonical URL template `https://www.gog.com/en/game/{external_id}` uses a numeric product ID, but GOG product pages are underscore slugs. Resolve before `T015` (GOG `Search()`) and `T033` (`/watch` fallback).
+  - Next: Phase 3 / US1 (`T010`–`T023`).
+- **Phase 1 feature (001) stage:** All `tasks.md` tasks (`T001`–`T066`) are done, marked `[X]`, and committed on `001-game-price-radar` (not pushed):
   - Phase 1 (`T001`–`T007`): `f9dbfea`
   - Phase 2 (`T008`–`T020`): `68f62e1`
   - Phase 3 (`T021`–`T033`, `T063`): `31ef959`

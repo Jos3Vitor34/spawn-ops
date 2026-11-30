@@ -55,7 +55,10 @@ ListingStatus = Literal["active", "paused"]
 AvailabilityStatus = Literal["available", "unavailable", "delisted"]
 DealRule = Literal["all_time_low", "target_price_reached", "major_discount_drop"]
 DeliveryChannel = Literal["discord", "telegram"]
-DeliveryStatus = Literal["pending", "delivered", "failed"]
+DeliveryStatus = Literal["pending", "delivered", "failed", "dead_letter"]
+StorefrontSearchStatusCode = Literal["ok", "timeout", "rate_limited", "error", "skipped"]
+# Comparison is strictly isolated per ISO 4217 currency; Phase 2 compares BRL and USD only.
+SupportedCompareCurrency = Literal["BRL", "USD"]
 
 MAX_URL_LENGTH = 2048
 

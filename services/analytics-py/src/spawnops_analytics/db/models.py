@@ -1,4 +1,6 @@
-"""SQLAlchemy 2.0 ORM models for the five Phase 1 tables (``data-model.md``).
+"""SQLAlchemy 2.0 ORM models for the Phase 1 tables plus the Phase 2 additions
+(``price_search_cache``, ``price_alerts.cross_store_context`` and the ``alert_deliveries``
+retry governance columns; see each feature's ``data-model.md``).
 
 Monetary values are ``INTEGER`` minor units (cents); there are zero floating-point columns.
 CHECK constraint names are short and expanded by the metadata naming convention to
@@ -9,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import (
     CHAR,
@@ -36,12 +38,16 @@ __all__ = [
     "AlertDelivery",
     "Base",
     "PriceAlert",
+    "PriceSearchCache",
     "PriceSnapshot",
     "StorefrontListing",
     "TrackedGame",
 ]
 
 ISO_4217_CHECK: Final = "currency ~ '^[A-Z]{3}$'"
+# Phase 2 JSONB columns: an explicit Python ``None`` must persist as SQL NULL (so ``IS NULL``
+# filters and NOT NULL constraints hold), never as the JSON scalar ``'null'``.
+NullableJSONB: Final = JSONB(none_as_null=True)
 AVAILABILITY_VALUES: Final = "('available', 'unavailable', 'delisted')"
 
 
@@ -202,6 +208,8 @@ class PriceAlert(Base):
     final_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     discount_percent: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     store_url: Mapped[str] = mapped_column(Text, nullable=False)
+    # Same-currency 24-hour competing best price, frozen at alert creation (Phase 2 FR-011).
+    cross_store_context: Mapped[dict[str, Any] | None] = mapped_column(NullableJSONB, nullable=True)
     created_at: Mapped[datetime] = _created_at()
 
     deliveries: Mapped[list[AlertDelivery]] = relationship(
@@ -214,17 +222,25 @@ Index("ix_price_alerts_listing_created", PriceAlert.listing_id, PriceAlert.creat
 
 
 class AlertDelivery(Base):
-    """Outbound notification delivery state per alert and channel (FR-019)."""
+    """Outbound notification delivery state per alert and channel.
+
+    Phase 2 (FR-015..FR-017): failed deliveries back off until ``next_retry_at`` and become the
+    terminal ``dead_letter`` status once ``attempt_count`` reaches ``max_attempts``.
+    """
 
     __tablename__ = "alert_deliveries"
     __table_args__ = (
         UniqueConstraint("alert_id", "channel", name="uq_alert_deliveries_alert_channel"),
         CheckConstraint("channel IN ('discord', 'telegram')", name="channel_enum"),
-        CheckConstraint("status IN ('pending', 'delivered', 'failed')", name="status_enum"),
+        CheckConstraint(
+            "status IN ('pending', 'delivered', 'failed', 'dead_letter')", name="status_enum"
+        ),
         CheckConstraint("attempt_count >= 0", name="attempt_count_non_negative"),
+        CheckConstraint("max_attempts >= 1", name="max_attempts_positive"),
         Index(
-            "ix_alert_deliveries_pending",
+            "ix_alert_deliveries_dispatchable",
             "status",
+            "next_retry_at",
             "attempt_count",
             "updated_at",
             postgresql_where=text("status IN ('pending', 'failed')"),
@@ -242,8 +258,35 @@ class AlertDelivery(Base):
     attempt_count: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, default=0, server_default=text("0")
     )
+    max_attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=5, server_default=text("5")
+    )
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = _updated_at()
 
     alert: Mapped[PriceAlert] = relationship(back_populates="deliveries", lazy="raise_on_sql")
+
+
+class PriceSearchCache(Base):
+    """Short-lived normalized multi-store comparison result (Phase 2 FR-007, 20-minute TTL).
+
+    Offers are stored raw (integer cents, grouped by currency) without ``is_tracked`` /
+    ``beats_historical_low`` flags, which are computed on every read.
+    """
+
+    __tablename__ = "price_search_cache"
+    __table_args__ = (
+        CheckConstraint("char_length(normalized_query) BETWEEN 1 AND 120", name="query_non_empty"),
+        CheckConstraint("currency_scope IN ('BRL', 'USD', 'ALL')", name="currency_scope"),
+        CheckConstraint("expires_at > created_at", name="expires_after_created"),
+        Index("ix_price_search_cache_expires_at", "expires_at"),
+    )
+
+    normalized_query: Mapped[str] = mapped_column(String(120), primary_key=True)
+    currency_scope: Mapped[str] = mapped_column(String(3), primary_key=True)
+    offers_by_currency: Mapped[dict[str, Any]] = mapped_column(NullableJSONB, nullable=False)
+    storefront_statuses: Mapped[list[dict[str, Any]]] = mapped_column(NullableJSONB, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

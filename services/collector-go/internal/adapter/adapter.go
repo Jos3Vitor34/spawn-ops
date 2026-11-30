@@ -3,8 +3,10 @@
 // (Constitution Principle II): decimal strings go through ParseDecimalPriceToCents.
 //
 // SSRF hardening: adapters only ever contact their fixed storefront base URL, interpolate
-// strictly validated numeric product IDs, and never follow redirects. Catalog store URLs are
-// copied into events but never fetched. Errors never include request URLs or headers.
+// strictly validated product IDs (numeric IDs for Steam/GOG, lowercase slugs for Nuuvem/Epic),
+// and never follow redirects. Catalog store URLs are copied into events but never fetched, and
+// canonical store URLs are only ever built on the fixed per-storefront host allowlist.
+// Errors never include request URLs or headers.
 package adapter
 
 import (
@@ -35,6 +37,16 @@ type Quote struct {
 type StoreAdapter interface {
 	Storefront() domain.Storefront
 	FetchQuote(ctx context.Context, externalID, currency string) (Quote, error)
+}
+
+// SearchAdapter runs a bounded, read-only on-demand catalog search on one storefront
+// (GET /internal/v1/search). Search returns at most limit offers, all in currency, with
+// integer-cent prices; it never mutates state or publishes events. A storefront that cannot
+// price in a currency reports SupportsCurrency(currency) == false and is skipped, not failed.
+type SearchAdapter interface {
+	Storefront() domain.Storefront
+	SupportsCurrency(currency string) bool
+	Search(ctx context.Context, query, currency string, limit int) ([]domain.SearchOffer, error)
 }
 
 // Permanent (non-retryable) adapter failures.
@@ -77,6 +89,48 @@ const (
 )
 
 var decimalPricePattern = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,2})?$`)
+
+// slugPattern is the Nuuvem / Epic Games Store product slug (research.md R-002).
+var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,127}$`)
+
+// canonicalStorePaths are the data-model.md §4.B fallback URL path prefixes; the host always
+// comes from domain.StorefrontHost.
+var canonicalStorePaths = map[domain.Storefront]string{
+	domain.StorefrontSteam:  "/app/",
+	domain.StorefrontGOG:    "/en/game/",
+	domain.StorefrontNuuvem: "/br-pt/item/",
+	domain.StorefrontEpic:   "/p/",
+}
+
+// ValidSlug reports whether s is a lowercase storefront product slug: ASCII letters, digits
+// and dashes only, starting with a letter or digit, at most 128 characters.
+func ValidSlug(s string) bool { return slugPattern.MatchString(s) }
+
+// ValidExternalID reports whether externalID has the product ID format of storefront:
+// numeric app IDs for Steam, numeric product IDs for GOG, slugs for Nuuvem and Epic.
+func ValidExternalID(storefront domain.Storefront, externalID string) bool {
+	switch storefront {
+	case domain.StorefrontSteam:
+		return steamAppIDPattern.MatchString(externalID)
+	case domain.StorefrontGOG:
+		return gogProductIDPattern.MatchString(externalID)
+	case domain.StorefrontNuuvem, domain.StorefrontEpic:
+		return ValidSlug(externalID)
+	default:
+		return false
+	}
+}
+
+// CanonicalStoreURL builds the canonical HTTPS product page URL on the storefront's
+// allowlisted host. externalID is validated first, so it can never alter the host or path.
+func CanonicalStoreURL(storefront domain.Storefront, externalID string) (string, error) {
+	host, hostOK := domain.StorefrontHost(storefront)
+	prefix, pathOK := canonicalStorePaths[storefront]
+	if !hostOK || !pathOK || !ValidExternalID(storefront, externalID) {
+		return "", fmt.Errorf("%w: cannot build a canonical store URL", ErrInvalidExternalID)
+	}
+	return (&url.URL{Scheme: "https", Host: host, Path: prefix + externalID}).String(), nil
+}
 
 // ParseDecimalPriceToCents converts a plain decimal string such as "49.99" into int64 cents
 // with exact integer arithmetic. Signs, separators, currency symbols, exponents, whitespace,

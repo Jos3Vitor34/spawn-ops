@@ -10,11 +10,12 @@ import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from spawnops_analytics.schemas import common
 from spawnops_analytics.schemas.catalog import (
     CreateGameRequest,
     CreateListingRequest,
@@ -563,3 +564,38 @@ def test_nul_characters_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError, match="NUL"):
         _validate(model, payload, mode)
+
+
+# --------------------------------------------------------------------------- Phase 2 enums (T006)
+
+
+def test_phase2_shared_enums_match_analytics_api_contract() -> None:
+    """``contracts/analytics-api.openapi.yaml`` v2.0.0 enum values, verbatim."""
+    assert get_args(common.DeliveryStatus) == ("pending", "delivered", "failed", "dead_letter")
+    assert get_args(common.StorefrontSearchStatusCode) == (
+        "ok",
+        "timeout",
+        "rate_limited",
+        "error",
+        "skipped",
+    )
+    assert get_args(common.SupportedCompareCurrency) == ("BRL", "USD")
+    assert get_args(common.StorefrontSlug) == ("steam", "gog", "nuuvem", "epic")
+
+
+@pytest.mark.parametrize("value", ["usd", "EUR", "ALL", ""])
+def test_supported_compare_currency_rejects_other_codes(value: str) -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(common.SupportedCompareCurrency).validate_python(value)
+
+
+def test_dead_letter_delivery_status_is_serializable_in_alert_responses() -> None:
+    delivery = AlertDeliveryResponse.model_validate(
+        {"channel": "telegram", "status": "dead_letter", "attempt_count": 5}
+    )
+    assert delivery.status == "dead_letter"
+
+
+def test_delivery_ack_still_accepts_only_delivered_or_failed() -> None:
+    with pytest.raises(ValidationError):
+        DeliveryAckRequest.model_validate({"status": "dead_letter"})

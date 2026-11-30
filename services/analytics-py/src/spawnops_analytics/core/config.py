@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Self
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +30,16 @@ class Settings(BaseSettings):
     pubsub_oidc_audience: str | None = None
     pubsub_push_sa_email: str | None = None
     major_discount_threshold: int = Field(default=50, ge=1, le=100, strict=False)
+    # Phase 2 on-demand comparison (Constitution v1.2.0 Principle I bounded search exception).
+    # ``COLLECTOR_SEARCH_URL`` is the collector-go base URL (also the OIDC audience); when unset,
+    # live comparison searches are unavailable.
+    collector_search_url: str | None = None
+    collector_oidc_enabled: bool = True
+    collector_search_timeout_seconds: int = Field(default=5, ge=1, le=30, strict=False)
+    # Constitution v1.2.0 Principle I(3) bounds comparison caching to a 20-minute TTL.
+    compare_cache_ttl_seconds: int = Field(default=1200, ge=60, le=1200, strict=False)
+    compare_rate_limit_requests: int = Field(default=10, ge=1, le=1000, strict=False)
+    compare_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600, strict=False)
     # Injected by Cloud Run into every container; its presence (even empty) means production.
     k_service: str | None = None
 
@@ -37,6 +48,48 @@ class Settings(BaseSettings):
         """Fail closed: never accept unauthenticated Pub/Sub pushes on Cloud Run."""
         if not self.pubsub_oidc_verify and self.k_service is not None:
             msg = "PUBSUB_OIDC_VERIFY=false is forbidden on Cloud Run (K_SERVICE is set)"
+            raise ValueError(msg)
+        return self
+
+    @field_validator("collector_search_url")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str | None) -> str | None:
+        """The URL doubles as the OIDC audience, which must be the bare origin."""
+        return value.rstrip("/") if value is not None else None
+
+    @model_validator(mode="after")
+    def _forbid_unauthenticated_collector_calls_on_cloud_run(self) -> Self:
+        """Fail closed: collector-go search calls on Cloud Run always carry an OIDC ID token."""
+        if not self.collector_oidc_enabled and self.k_service is not None:
+            msg = "COLLECTOR_OIDC_ENABLED=false is forbidden on Cloud Run (K_SERVICE is set)"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_collector_search_url(self) -> Self:
+        """Accept only a bare http(s) origin; OIDC ID tokens are sent over HTTPS only."""
+        if self.collector_search_url is None:
+            return self
+        parts = urlsplit(self.collector_search_url)
+        try:
+            # ``urlsplit`` parses the port lazily; reading it rejects non-numeric/out-of-range.
+            _ = parts.port
+        except ValueError:
+            msg = "COLLECTOR_SEARCH_URL has an invalid port"
+            raise ValueError(msg) from None
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.path not in {"", "/"}
+            or parts.query
+            or parts.fragment
+        ):
+            msg = "COLLECTOR_SEARCH_URL must be a bare http(s) origin (no credentials/path/query)"
+            raise ValueError(msg)
+        if self.collector_oidc_enabled and parts.scheme != "https":
+            msg = "COLLECTOR_SEARCH_URL must use https when COLLECTOR_OIDC_ENABLED=true"
             raise ValueError(msg)
         return self
 
