@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain (2 critical architectural/security clarifications pending user decision: FR-005 and FR-006)
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,8 +31,6 @@
 
 ## Notes
 
-- **Pending Clarifications (2 of max 3)**:
-  1. `FR-005`: Constitution Principle I (`v1.1.1`) currently prohibits direct synchronous HTTP coupling between `collector-go` and `analytics-py`. User must decide between formally amending Principle I (`v1.2.0`) for bounded read-only on-demand search vs. an orchestration-mediated/async pattern.
-  2. `FR-006`: Access control and abuse-protection model for the on-demand comparison capability (public + rate limit, public + cache only, or operator-authenticated only).
-- **Content Quality Check**: Verified that `spec.md` avoids implementation stack details (Go, Python, FastAPI, PostgreSQL, Alembic, Terraform, n8n, Cloud Run) except where `FR-005` references the constitutional governance constraint awaiting clarification.
-- Once Q1 and Q2 are answered, update `spec.md`, resolve both `[NEEDS CLARIFICATION]` markers, and re-mark Requirement Completeness before `/speckit-plan`.
+- **Validation Passed (2026-11-30)**: Both pending clarifications (`FR-005` and `FR-006`) were resolved by the user (`Q1: A`, `Q2: A`) and encoded into `spec.md`.
+- **Governance Prerequisite**: Before `/speckit-plan` (or as the first step of Phase 2 governance), run `/speckit-constitution` to formally amend Principle I (`v1.1.1 -> v1.2.0`) for the bounded, authenticated, read-only synchronous search call on comparison cache miss.
+- Ready for `/speckit-constitution` (Principle I `v1.2.0` amendment) and `/speckit-plan`.
