@@ -171,6 +171,7 @@ Validated at the Pydantic schema boundary (`CreateListingRequest`, `WatchListing
   - `gog` → `https://www.gog.com/en/game/{external_id}`
   - `nuuvem` → `https://www.nuuvem.com/br-pt/item/{external_id}`
   - `epic` → `https://store.epicgames.com/p/{external_id}`
+- **GOG slug-first `store_url` rule (on-demand search, `collector-go` `GOG.Search()`)**: GOG product pages are addressed by underscore slugs (e.g. `hollow_knight`), not by the numeric product ID used as `external_id`. Search offers therefore build `store_url` as `https://www.gog.com/en/game/{slug}` from the catalog response's `slug` field when it matches `^[a-z0-9][a-z0-9_]{0,127}$` (always on the exact HTTPS `www.gog.com` host allowlist), and fall back to `https://www.gog.com/en/game/{external_id}` only when the slug is absent or invalid. `external_id` stays the numeric GOG product ID (the scheduled-quote identity).
 
 ### C. Comparison Offer Ranking & Limits (`FR-008`, `FR-009`)
 - Offers are grouped strictly by ISO 4217 currency (`BRL`, `USD`). Cross-currency grouping, aggregation, or conversion is prohibited.

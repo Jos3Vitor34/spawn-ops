@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 
 	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/domain"
 )
@@ -115,4 +116,70 @@ func normalizeSteamPrice(price steamOverview, currency string) (Quote, error) {
 		DiscountPercent: discount,
 		Availability:    domain.AvailabilityAvailable,
 	}, nil
+}
+
+type steamSearchResponse struct {
+	Items []json.RawMessage `json:"items"`
+}
+
+type steamSearchItem struct {
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	ID    int64  `json:"id"`
+	Price *struct {
+		Currency string `json:"currency"`
+		Initial  int64  `json:"initial"`
+		Final    int64  `json:"final"`
+	} `json:"price"`
+}
+
+// SupportsCurrency implements SearchAdapter: Steam prices both BRL and USD.
+func (s *Steam) SupportsCurrency(currency string) bool {
+	_, ok := steamCountryByCurrency[currency]
+	return ok
+}
+
+// Search implements SearchAdapter with the public storesearch endpoint (R-002), which reports
+// integer minor units natively. Items that are not apps, are unpriced (free), are priced in
+// another currency, or violate the search contract are dropped individually.
+func (s *Steam) Search(ctx context.Context, query, currency string, limit int) ([]domain.SearchOffer, error) {
+	country, ok := steamCountryByCurrency[currency]
+	if !ok {
+		return nil, fmt.Errorf("steam: %w", ErrUnsupportedCurrency)
+	}
+	params := url.Values{"term": {query}, "cc": {country}, "l": {"english"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/api/storesearch/?"+params.Encode(), http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("steam storesearch: %w: cannot build request", ErrUnexpectedResponse)
+	}
+	body, err := searchBody(ctx, s.client, req)
+	if err != nil {
+		return nil, fmt.Errorf("steam storesearch: %w", err)
+	}
+	var payload steamSearchResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("steam storesearch: %w: malformed JSON", ErrUnexpectedResponse)
+	}
+
+	limit = searchLimit(limit)
+	offers := make([]domain.SearchOffer, 0, limit)
+	for _, raw := range payload.Items {
+		var item steamSearchItem
+		if json.Unmarshal(raw, &item) != nil || item.Type != "app" || item.Price == nil || item.Price.Currency != currency {
+			continue
+		}
+		appID := strconv.FormatInt(item.ID, 10)
+		storeURL, err := CanonicalStoreURL(domain.StorefrontSteam, appID)
+		if err != nil {
+			continue
+		}
+		offer, ok := newSearchOffer(domain.StorefrontSteam, appID, item.Name, currency, item.Price.Initial, item.Price.Final, storeURL)
+		if !ok {
+			continue
+		}
+		if offers = append(offers, offer); len(offers) == limit {
+			break
+		}
+	}
+	return offers, nil
 }

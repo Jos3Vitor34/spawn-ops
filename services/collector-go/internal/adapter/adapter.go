@@ -10,10 +10,12 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -200,34 +202,93 @@ func get(ctx context.Context, client *http.Client, endpoint string) (int, []byte
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: cannot build request", ErrUnexpectedResponse)
 	}
+	status, _, body, err := do(ctx, client, req)
+	return status, body, err
+}
+
+// do sends req with the explicit identification headers and returns the status, media type and
+// (size-capped) body. HTTP 429, 5xx and transport failures become *TransientError.
+func do(ctx context.Context, client *http.Client, req *http.Request) (int, string, []byte, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, transportError(ctx, err)
+		return 0, "", nil, transportError(ctx, err)
 	}
 	defer resp.Body.Close()
 
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return resp.StatusCode, nil, &TransientError{
+		return resp.StatusCode, "", nil, &TransientError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 			Err:        ErrRateLimited,
 		}
 	case resp.StatusCode >= http.StatusInternalServerError:
-		return resp.StatusCode, nil, &TransientError{StatusCode: resp.StatusCode, Err: ErrUpstreamUnavailable}
+		return resp.StatusCode, "", nil, &TransientError{StatusCode: resp.StatusCode, Err: ErrUpstreamUnavailable}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return resp.StatusCode, nil, transportError(ctx, err)
+		return resp.StatusCode, "", nil, transportError(ctx, err)
 	}
 	if len(body) > maxResponseBytes {
-		return resp.StatusCode, nil, fmt.Errorf("%w: body exceeds %d bytes", ErrUnexpectedResponse, maxResponseBytes)
+		return resp.StatusCode, "", nil, fmt.Errorf("%w: body exceeds %d bytes", ErrUnexpectedResponse, maxResponseBytes)
 	}
-	return resp.StatusCode, body, nil
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	return resp.StatusCode, mediaType, body, nil
+}
+
+// searchBody sends an on-demand search request and returns the body of a successful JSON
+// response. An HTTP 403 (anti-bot block) is reported as throttling (ErrRateLimited); any other
+// non-200 status, and any non-JSON body (e.g. an HTML challenge page), is ErrUnexpectedResponse.
+func searchBody(ctx context.Context, client *http.Client, req *http.Request) ([]byte, error) {
+	status, mediaType, body, err := do(ctx, client, req)
+	switch {
+	case err != nil:
+		return nil, err
+	case status == http.StatusForbidden:
+		return nil, &TransientError{StatusCode: status, Err: ErrRateLimited}
+	case status != http.StatusOK:
+		return nil, fmt.Errorf("%w: HTTP %d", ErrUnexpectedResponse, status)
+	case !isJSONBody(mediaType, body):
+		return nil, fmt.Errorf("%w: non-JSON response", ErrUnexpectedResponse)
+	}
+	return body, nil
+}
+
+// isJSONBody accepts a JSON object body whose media type (when present) is JSON.
+func isJSONBody(mediaType string, body []byte) bool {
+	if mediaType != "" && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+		return false
+	}
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+// searchLimit clamps a requested per-storefront offer count to [1, MaxSearchOffersPerStorefront].
+func searchLimit(limit int) int {
+	return max(1, min(limit, domain.MaxSearchOffersPerStorefront))
+}
+
+// newSearchOffer builds a contract-valid offer (integer-only discount, allowlisted HTTPS URL),
+// reporting false when the storefront data violates the search contract.
+func newSearchOffer(storefront domain.Storefront, externalID, title, currency string, base, final int64, storeURL string) (domain.SearchOffer, bool) {
+	offer := domain.SearchOffer{
+		Storefront:      storefront,
+		ExternalID:      externalID,
+		Title:           strings.TrimSpace(title),
+		Currency:        currency,
+		BasePriceCents:  base,
+		FinalPriceCents: final,
+		DiscountPercent: domain.DiscountPercent(base, final),
+		StoreURL:        storeURL,
+	}
+	if !ValidExternalID(storefront, externalID) || offer.Validate() != nil {
+		return domain.SearchOffer{}, false
+	}
+	return offer, true
 }
 
 // transportError maps a client failure to a TransientError, or to the context error when the

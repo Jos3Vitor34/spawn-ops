@@ -12,13 +12,18 @@ import (
 	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/domain"
 )
 
-// GOGBaseURL is the production GOG API host.
-const GOGBaseURL = "https://api.gog.com"
+// Production GOG hosts: the product API (scheduled quotes) and the catalog API (on-demand search).
+const (
+	GOGBaseURL        = "https://api.gog.com"
+	GOGCatalogBaseURL = "https://catalog.gog.com"
+)
 
 var (
 	gogProductIDPattern  = regexp.MustCompile(`^[1-9][0-9]{0,11}$`)
 	gogAmountPattern     = regexp.MustCompile(`^(0|[1-9][0-9]{0,9}) ([A-Z]{3})$`)
 	gogCountryByCurrency = map[string]string{"BRL": "BR", "USD": "US"}
+	// gogSlugPattern is the GOG product page slug (underscores, e.g. hollow_knight).
+	gogSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,127}$`)
 )
 
 const (
@@ -34,13 +39,21 @@ const (
 // and /products/{id}?expand=prices returns HTTP 400, so R-002's endpoints are not usable as
 // written (escalated to the Architect).
 type GOG struct {
-	client  *http.Client
-	baseURL string
+	client         *http.Client
+	baseURL        string
+	catalogBaseURL string
 }
 
-// NewGOG builds a GOG adapter. baseURL is GOGBaseURL in production (tests use httptest).
+// NewGOG builds a GOG adapter. baseURL is GOGBaseURL in production (tests use httptest); search
+// uses GOGCatalogBaseURL unless overridden with WithCatalogBaseURL.
 func NewGOG(client *http.Client, baseURL string) *GOG {
-	return &GOG{client: client, baseURL: baseURL}
+	return &GOG{client: client, baseURL: baseURL, catalogBaseURL: GOGCatalogBaseURL}
+}
+
+// WithCatalogBaseURL overrides the catalog search host (tests use httptest).
+func (g *GOG) WithCatalogBaseURL(catalogBaseURL string) *GOG {
+	g.catalogBaseURL = catalogBaseURL
+	return g
 }
 
 // Storefront implements StoreAdapter.
@@ -147,4 +160,96 @@ func parseGOGAmount(raw, currency string) (int64, error) {
 		return 0, fmt.Errorf("gog prices: %w: amount out of range", ErrUnexpectedResponse)
 	}
 	return cents, nil
+}
+
+type gogCatalogResponse struct {
+	Products []json.RawMessage `json:"products"`
+}
+
+type gogMoney struct {
+	Amount   string `json:"amount"`
+	Currency string `json:"currency"`
+}
+
+type gogCatalogProduct struct {
+	ID    string `json:"id"`
+	Slug  string `json:"slug"`
+	Title string `json:"title"`
+	Price *struct {
+		FinalMoney gogMoney `json:"finalMoney"`
+		BaseMoney  gogMoney `json:"baseMoney"`
+	} `json:"price"`
+}
+
+// SupportsCurrency implements SearchAdapter: GOG prices both BRL and USD.
+func (g *GOG) SupportsCurrency(currency string) bool {
+	_, ok := gogCountryByCurrency[currency]
+	return ok
+}
+
+// Search implements SearchAdapter with the public catalog API (R-002). Decimal amounts
+// ("59.99") are parsed with ParseDecimalPriceToCents. The external ID is the numeric product ID
+// (the scheduled-quote identity); store_url uses the validated product page slug and falls back
+// to the numeric ID URL only when the slug is absent or invalid.
+func (g *GOG) Search(ctx context.Context, query, currency string, limit int) ([]domain.SearchOffer, error) {
+	country, ok := gogCountryByCurrency[currency]
+	if !ok {
+		return nil, fmt.Errorf("gog: %w", ErrUnsupportedCurrency)
+	}
+	limit = searchLimit(limit)
+	params := url.Values{
+		"query": {query}, "currencyCode": {currency}, "countryCode": {country},
+		"locale": {"en-US"}, "limit": {strconv.Itoa(2 * limit)}, // headroom for unpriced products
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.catalogBaseURL+"/v1/catalog?"+params.Encode(), http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("gog catalog: %w: cannot build request", ErrUnexpectedResponse)
+	}
+	body, err := searchBody(ctx, g.client, req)
+	if err != nil {
+		return nil, fmt.Errorf("gog catalog: %w", err)
+	}
+	var payload gogCatalogResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("gog catalog: %w: malformed JSON", ErrUnexpectedResponse)
+	}
+
+	offers := make([]domain.SearchOffer, 0, limit)
+	for _, raw := range payload.Products {
+		var product gogCatalogProduct
+		if json.Unmarshal(raw, &product) != nil || product.Price == nil {
+			continue
+		}
+		price := product.Price
+		if price.BaseMoney.Currency != currency || price.FinalMoney.Currency != currency {
+			continue
+		}
+		base, baseErr := ParseDecimalPriceToCents(price.BaseMoney.Amount)
+		final, finalErr := ParseDecimalPriceToCents(price.FinalMoney.Amount)
+		storeURL, urlErr := gogStoreURL(product.ID, product.Slug)
+		if baseErr != nil || finalErr != nil || urlErr != nil {
+			continue
+		}
+		offer, ok := newSearchOffer(domain.StorefrontGOG, product.ID, product.Title, currency, base, final, storeURL)
+		if !ok {
+			continue
+		}
+		if offers = append(offers, offer); len(offers) == limit {
+			break
+		}
+	}
+	return offers, nil
+}
+
+// gogStoreURL builds https://www.gog.com/en/game/{slug} from a validated slug, falling back to
+// the canonical numeric-ID URL (data-model.md §4.B) when the slug is absent or invalid.
+func gogStoreURL(productID, slug string) (string, error) {
+	if !gogProductIDPattern.MatchString(productID) {
+		return "", fmt.Errorf("%w: invalid GOG product ID", ErrInvalidExternalID)
+	}
+	if gogSlugPattern.MatchString(slug) {
+		host, _ := domain.StorefrontHost(domain.StorefrontGOG)
+		return (&url.URL{Scheme: "https", Host: host, Path: canonicalStorePaths[domain.StorefrontGOG] + slug}).String(), nil
+	}
+	return CanonicalStoreURL(domain.StorefrontGOG, productID)
 }

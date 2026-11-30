@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 from spawnops_analytics.core.config import Settings, get_settings
 from spawnops_analytics.core.logging import configure_logging, get_logger
 from spawnops_analytics.main import create_app
+from spawnops_analytics.services.collector_client import CollectorSearchClient
 
 
 def _settings() -> Settings:
@@ -163,6 +164,7 @@ async def test_openapi_lists_contract_paths() -> None:
         "/api/v1/alerts",
         "/api/v1/alerts/pending",
         "/api/v1/alerts/{alert_id}/deliveries/{channel}",
+        "/api/v1/prices/compare",
         "/internal/pubsub/price-collected",
     } <= paths
 
@@ -205,3 +207,27 @@ async def test_unhandled_error_log_keeps_request_trace_id(stream: io.StringIO) -
 
     (error,) = [e for e in _entries(stream) if e["event"] == "unhandled_exception"]
     assert error["trace_id"] == "105445aa7843bc8bf206b12000100000"
+
+
+async def test_collector_search_client_is_built_from_settings_and_closed_on_shutdown() -> None:
+    settings = _settings().model_copy(
+        update={"collector_search_url": "https://collector-go.example.run.app"}
+    )
+    app = create_app(settings)
+    client = app.state.collector_client
+    assert isinstance(client, CollectorSearchClient)
+
+    async with app.router.lifespan_context(app):
+        assert not client._http.is_closed
+
+    assert client._http.is_closed
+
+
+def test_no_collector_client_without_collector_search_url() -> None:
+    assert create_app(_settings()).state.collector_client is None
+
+
+def test_compare_rate_limiter_uses_configured_limits() -> None:
+    settings = _settings().model_copy(update={"compare_rate_limit_requests": 2})
+    limiter = create_app(settings).state.compare_rate_limiter
+    assert [limiter.hit("caller").allowed for _ in range(3)] == [True, True, False]

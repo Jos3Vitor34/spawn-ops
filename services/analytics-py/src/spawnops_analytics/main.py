@@ -9,6 +9,9 @@ Cross-cutting behavior wired here:
   ``X-Cloud-Trace-Context`` header, or a generated one) and logs request completion.
 * Error handlers never leak internals: request validation errors omit the offending input,
   database errors become a generic ``503`` and anything else a generic ``500``.
+* The public comparison API gets a per-instance per-caller rate limiter (``429`` with
+  ``Retry-After``) and, when ``COLLECTOR_SEARCH_URL`` is set, an OIDC collector-go search client
+  closed on shutdown.
 """
 
 from __future__ import annotations
@@ -28,13 +31,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from spawnops_analytics.api.routes import catalog, deals, health, ingestion
+from spawnops_analytics.api.routes import catalog, compare, deals, health, ingestion
+from spawnops_analytics.api.routes.compare import RateLimitExceededError
 from spawnops_analytics.core.config import Settings, get_settings
 from spawnops_analytics.core.logging import configure_logging, correlation_context, get_logger
 from spawnops_analytics.db.base import create_engine, create_session_factory
+from spawnops_analytics.schemas.compare import RateLimitErrorResponse
 from spawnops_analytics.services.catalog_service import CatalogService
+from spawnops_analytics.services.collector_client import CollectorSearch, CollectorSearchClient
 from spawnops_analytics.services.deal_engine import Clock, utc_now
 from spawnops_analytics.services.manifest_exporter import ManifestWriter, build_manifest_writer
+from spawnops_analytics.services.rate_limiter import SlidingWindowRateLimiter
 
 __all__ = ["create_app"]
 
@@ -113,6 +120,21 @@ async def _transient_error_handler(_request: Request, exc: Exception) -> JSONRes
     )
 
 
+async def _rate_limit_handler(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RateLimitExceededError)  # noqa: S101 - registered for this type
+    trace_id = getattr(request.state, TRACE_ID_STATE_KEY, None) or ""
+    body = RateLimitErrorResponse(
+        detail="Too Many Requests",
+        retry_after_seconds=exc.retry_after_seconds,
+        trace_id=trace_id,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content=body.model_dump(),
+        headers={"Retry-After": str(exc.retry_after_seconds)},
+    )
+
+
 async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     trace_id = getattr(request.state, TRACE_ID_STATE_KEY, None)
     with correlation_context(trace_id=trace_id, event_id=None):
@@ -129,11 +151,12 @@ def create_app(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     manifest_writer: ManifestWriter | None = None,
     clock: Clock = utc_now,
+    collector_client: CollectorSearch | None = None,
 ) -> FastAPI:
     """Build the analytics-py application.
 
-    Tests inject ``session_factory`` (and optionally ``manifest_writer`` and a fixed UTC
-    ``clock`` for ingestion timestamp checks); otherwise an engine
+    Tests inject ``session_factory`` (and optionally ``manifest_writer``, a fixed UTC ``clock``
+    for ingestion timestamp checks and a fake ``collector_client``); otherwise an engine
     is created from ``DATABASE_URL`` (no connection is opened until the first query) and
     disposed on shutdown.
     """
@@ -144,10 +167,20 @@ def create_app(
     if session_factory is None:
         owned_engine = create_engine(settings.database_url.get_secret_value())
         session_factory = create_session_factory(owned_engine)
+    owned_collector: CollectorSearchClient | None = None
+    if collector_client is None and settings.collector_search_url is not None:
+        owned_collector = CollectorSearchClient(
+            settings.collector_search_url,
+            timeout_seconds=settings.collector_search_timeout_seconds,
+            oidc_enabled=settings.collector_oidc_enabled,
+        )
+        collector_client = owned_collector
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        if owned_collector is not None:
+            await owned_collector.aclose()
         if owned_engine is not None:
             await owned_engine.dispose()
 
@@ -162,14 +195,19 @@ def create_app(
     app.state.catalog_service = CatalogService(
         session_factory, manifest_writer or build_manifest_writer(settings)
     )
+    app.state.collector_client = collector_client
+    app.state.compare_rate_limiter = SlidingWindowRateLimiter(
+        settings.compare_rate_limit_requests, settings.compare_rate_limit_window_seconds
+    )
 
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(RateLimitExceededError, _rate_limit_handler)
     for transient in TRANSIENT_ERRORS:
         app.add_exception_handler(transient, _transient_error_handler)
     app.add_exception_handler(Exception, _unhandled_error_handler)
     app.add_middleware(TraceContextMiddleware)
 
-    for router in (health.router, catalog.router, deals.router, ingestion.router):
+    for router in (health.router, catalog.router, compare.router, deals.router, ingestion.router):
         app.include_router(router)
     return app
 

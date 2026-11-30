@@ -68,8 +68,12 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
   - Done and committed (not pushed): Phase 1 Setup (`T001`–`T003`) and Phase 2 Foundational (`T004`–`T009`) — find the commit with `git log --grep T009`.
     - analytics-py: `httpx` is a runtime dependency; comparison settings (`COLLECTOR_SEARCH_URL`, fail-closed `COLLECTOR_OIDC_ENABLED`, `COMPARE_CACHE_TTL_SECONDS` capped at 1200); Alembic `0002` (`price_search_cache`, `price_alerts.cross_store_context`, `alert_deliveries.max_attempts`/`next_retry_at`/`dead_letter`, `ix_alert_deliveries_dispatchable`); new JSONB columns use `none_as_null=True`.
     - collector-go: `NUUVEM_`/`EPIC_RATE_LIMIT_INTERVAL` (+ `_BURST`), `SEARCH_STOREFRONT_TIMEOUT` (default and max 4s); `internal/domain/search.go` (search contract types + host allowlist); `adapter.SearchAdapter`, `ValidSlug`, `ValidExternalID`, `CanonicalStoreURL`.
-  - Open Architect escalation: the GOG canonical URL template `https://www.gog.com/en/game/{external_id}` uses a numeric product ID, but GOG product pages are underscore slugs. Resolve before `T015` (GOG `Search()`) and `T033` (`/watch` fallback).
-  - Next: Phase 3 / US1 (`T010`–`T023`).
+  - Done and committed (not pushed): Phase 3 / US1 (`T010`–`T023`) — find the commit with `git log --grep T023`.
+    - collector-go: `Search()` on Steam (`storesearch`), GOG (`catalog.gog.com`, slug-first `store_url`), Nuuvem (`nuuvem.go`, BRL only) and Epic (`epic.go`, `store.epicgames.com/graphql`); HTTP 403 → `rate_limited`, HTML/non-JSON → `error`. `internal/search` fans out in parallel (4s per storefront, its own per-domain limiters, §4.C ranking, cap 5). `GET /internal/v1/search` via `httpserver.WithSearcher`; `POST /internal/collect` has an `atomic.Bool` single-flight lock (409).
+    - analytics-py: `GET /api/v1/prices/compare` (`api/routes/compare.py`), `services/{rate_limiter,collector_client,compare_service}.py`, `schemas/compare.py`. The rate limit runs before validation; the caller key is the rightmost `X-Forwarded-For` entry. The cache is written only when no storefront failed; `is_tracked` = active listing + active game.
+  - GOG URL escalation resolved by the user: slug-first `store_url` (documented in `data-model.md` §4.B).
+  - Open Architect escalations from US1: (1) R-002's Epic endpoint `graphql.epicgames.com` returns 404 and `withPrice` is rejected (code uses `store.epicgames.com/graphql`); (2) Nuuvem serves an HTML anti-bot challenge to non-browser clients, so its JSON shape is unverified and Nuuvem degrades to `error` in production; (3) R-004 says "first public IP" of `X-Forwarded-For`, which is spoofable (code uses the rightmost).
+  - Next: Phase 4 / US2 (`T024`–`T029`).
 - **Phase 1 feature (001) stage:** All `tasks.md` tasks (`T001`–`T066`) are done, marked `[X]`, and committed on `001-game-price-radar` (not pushed):
   - Phase 1 (`T001`–`T007`): `f9dbfea`
   - Phase 2 (`T008`–`T020`): `68f62e1`

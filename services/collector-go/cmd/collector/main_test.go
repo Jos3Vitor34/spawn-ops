@@ -110,6 +110,16 @@ func TestRunServesHealthzAndShutsDownGracefully(t *testing.T) {
 		t.Errorf("collect = %d %v", resp.StatusCode, summary)
 	}
 
+	// The search endpoint is wired (validation rejects a missing q before any storefront call).
+	resp, err = http.Get(base + "/internal/v1/search") //nolint:noctx // test request
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("GET /internal/v1/search without q = %d, want 400 from the wired search handler", resp.StatusCode)
+	}
+
 	cancel()
 	select {
 	case err := <-done:
