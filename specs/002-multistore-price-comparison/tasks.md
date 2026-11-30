@@ -72,7 +72,7 @@ description: "Dependency-ordered TDD task list for Phase 2: Multi-Store Price Co
 ### Implementation for User Story 1
 
 - [ ] T015 [P] [US1] Implement Steam `Search()` (`store.steampowered.com/api/storesearch/`) in `services/collector-go/internal/adapter/steam.go` and GOG `Search()` (`catalog.gog.com/v1/catalog`) in `services/collector-go/internal/adapter/gog.go`
-- [ ] T016 [P] [US1] Implement Nuuvem `BRL` adapter `Search()` in `services/collector-go/internal/adapter/nuuvem.go` and Epic Games Store GraphQL `Search()` in `services/collector-go/internal/adapter/epic.go`
+- [ ] T016 [P] [US1] Implement Nuuvem `BRL` adapter `Search()` (mapping non-JSON/HTML or HTTP `403` anti-bot responses cleanly to degraded `error`/`rate_limited` status without failing healthy storefronts) in `services/collector-go/internal/adapter/nuuvem.go` and Epic Games Store GraphQL `Search()` in `services/collector-go/internal/adapter/epic.go`
 - [ ] T017 [US1] Implement parallel fan-out `SearchService` (4-second per-storefront `context.WithTimeout`, per-domain rate limiting, graceful `skipped` status for unsupported currencies, max 5 offers/storefront/currency, deterministic integer-cent ranking) in `services/collector-go/internal/search/service.go`
 - [ ] T018 [US1] Expose `GET /internal/v1/search` and add in-process single-flight lock (`409 Conflict` on concurrent collection) on `POST /internal/collect` in `services/collector-go/internal/httpserver/handler.go` and wire `SearchService` in `services/collector-go/cmd/collector/main.go`
 - [ ] T019 [P] [US1] Create comparison Pydantic v2 response schemas (`ComparisonOfferResponse`, `StorefrontSearchStatusResponse`, `PriceComparisonResponse`, `RateLimitErrorResponse`) in `services/analytics-py/src/spawnops_analytics/schemas/compare.py`
@@ -98,7 +98,7 @@ description: "Dependency-ordered TDD task list for Phase 2: Multi-Store Price Co
 
 ### Implementation for User Story 2
 
-- [ ] T026 [P] [US2] Implement scheduled `FetchQuote()` for Nuuvem (`BRL`) in `services/collector-go/internal/adapter/nuuvem.go` and Epic Games Store (`BRL`/`USD`) in `services/collector-go/internal/adapter/epic.go`
+- [ ] T026 [P] [US2] Implement scheduled `FetchQuote()` for Nuuvem (`BRL`, mapping non-JSON/HTML or HTTP `403` anti-bot responses cleanly to transient/degraded errors without aborting other storefronts) in `services/collector-go/internal/adapter/nuuvem.go` and Epic Games Store (`BRL`/`USD`) in `services/collector-go/internal/adapter/epic.go`
 - [ ] T027 [US2] Register Nuuvem and Epic Games Store adapters with independent per-domain rate limiters in `services/collector-go/internal/collector/runner.go` and `services/collector-go/cmd/collector/main.go`
 - [ ] T028 [P] [US2] Add `CrossStoreContextResponse` schema and `cross_store_context` field on `PriceAlertResponse` in `services/analytics-py/src/spawnops_analytics/schemas/deals.py`
 - [ ] T029 [US2] Compute and persist `price_alerts.cross_store_context` (per `data-model.md`) inside the alert creation transaction in `services/analytics-py/src/spawnops_analytics/services/deal_engine.py` and ensure `GET /api/v1/alerts` and `GET /api/v1/alerts/pending` serialize it in `services/analytics-py/src/spawnops_analytics/services/queries.py`
@@ -143,7 +143,7 @@ description: "Dependency-ordered TDD task list for Phase 2: Multi-Store Price Co
 
 ### Implementation for User Story 4
 
-- [ ] T039 [P] [US4] Enforce strict HTTPS per-storefront `store_url` allowlist (`storefront_listings.store_url` per `data-model.md`) in `services/analytics-py/src/spawnops_analytics/schemas/catalog.py`
+- [ ] T039 [P] [US4] Enforce strict HTTPS per-storefront `store_url` allowlist (`storefront_listings.store_url` per `data-model.md`) across `CreateListingRequest`, `WatchListingRequest` (when `store_url` is provided), and any future URL update schema in `services/analytics-py/src/spawnops_analytics/schemas/catalog.py`
 - [ ] T040 [P] [US4] Update `AlertDeliveryResponse` schema (`max_attempts`, `next_retry_at`, `dead_letter` status) in `services/analytics-py/src/spawnops_analytics/schemas/deals.py`
 - [ ] T041 [US4] Implement exponential retry backoff (`5m -> 30m -> 2h -> 6h`) and terminal `dead_letter` state transition (`alert_deliveries.status`, `alert_deliveries.max_attempts`, `alert_deliveries.next_retry_at` per `data-model.md`) in `services/analytics-py/src/spawnops_analytics/services/delivery_service.py`
 - [ ] T042 [US4] Update `get_pending_alerts()` in `services/analytics-py/src/spawnops_analytics/services/queries.py` to filter out deliveries where `next_retry_at > NOW()`, `status = 'dead_letter'`, or `attempt_count >= max_attempts`
