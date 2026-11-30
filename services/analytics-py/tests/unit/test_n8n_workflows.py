@@ -1,0 +1,533 @@
+"""Structure and logic validation for the n8n workflows under ``workflows/n8n/`` (T031, US3).
+
+``telegram-command-bot.json`` (research.md R-008) answers the owner's ``/price``, ``/preco`` and
+``/watch`` Telegram commands. These tests check the declarative JSON (no secrets, strict owner
+gate in front of every side effect, routing, HTTP wiring) and run the workflow's JavaScript (Code
+nodes and the gate expression) under Node.js with stubbed n8n globals.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from collections import deque
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+REPO_ROOT: Final = Path(__file__).resolve().parents[4]
+BOT_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "telegram-command-bot.json"
+
+TRIGGER: Final = "Telegram command trigger"
+CONFIG: Final = "Workflow configuration"
+GATE: Final = "Owner chat only"
+PARSE: Final = "Parse command"
+ROUTE: Final = "Route command"
+COMPARE: Final = "Compare prices"
+WATCH: Final = "Register watch"
+FORMAT_PRICE: Final = "Format price reply"
+FORMAT_WATCH: Final = "Format watch reply"
+REPLY: Final = "Send reply"
+
+OWNER_CHAT_ID: Final = "123456789"
+SIDE_EFFECT_TYPES: Final = frozenset(
+    {"n8n-nodes-base.httpRequest", "n8n-nodes-base.telegram", "n8n-nodes-base.code"}
+)
+
+# Locally the JS logic tests skip without Node.js; in CI (GitHub sets CI=true) they must run.
+requires_node = pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"), reason="Node.js is required"
+)
+
+# Runs one n8n Code-node body (or expression) with the n8n globals it uses stubbed.
+NODE_HARNESS: Final = r"""
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const ref = (name) => {
+  if (!(name in input.nodes)) throw new Error('unexpected node reference: ' + name);
+  const item = { json: input.nodes[name] };
+  return { first: () => item, item, all: () => [item] };
+};
+const current = { json: input.json };
+const $input = { first: () => current, item: current, all: () => [current] };
+const fn = new AsyncFunction('$json', '$', '$input', input.code);
+fn(input.json, ref, $input)
+  .then((result) => process.stdout.write(JSON.stringify(result === undefined ? null : result)))
+  .catch((error) => {
+    process.stderr.write(String((error && error.stack) || error));
+    process.exit(1);
+  });
+"""
+
+
+@pytest.fixture(scope="module")
+def bot() -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(BOT_PATH.read_text("utf-8"))
+    return document
+
+
+def _node(workflow: dict[str, Any], name: str) -> dict[str, Any]:
+    matches: list[dict[str, Any]] = [n for n in workflow["nodes"] if n["name"] == name]
+    assert len(matches) == 1, f"expected exactly one node named {name!r}"
+    return matches[0]
+
+
+def _outputs(workflow: dict[str, Any], name: str) -> list[list[str]]:
+    branches = workflow["connections"].get(name, {}).get("main", [])
+    return [[edge["node"] for edge in branch] for branch in branches]
+
+
+def _run_js(code: str, *, json_input: Any, config: dict[str, Any] | None = None) -> Any:
+    nodes = {CONFIG: config or {"owner_chat_id": OWNER_CHAT_ID, "api_base_url": "https://x"}}
+    payload = json.dumps({"code": code, "json": json_input, "nodes": nodes})
+    node_binary = shutil.which("node")
+    assert node_binary is not None
+    completed = subprocess.run(  # noqa: S603 - fixed local node binary and test-owned script
+        [node_binary, "-e", NODE_HARNESS],
+        input=payload,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def _code(workflow: dict[str, Any], name: str) -> str:
+    node = _node(workflow, name)
+    assert node["type"] == "n8n-nodes-base.code"
+    assert node["parameters"].get("mode") == "runOnceForEachItem"
+    code: str = node["parameters"]["jsCode"]
+    return code
+
+
+def _expression(value: str) -> str:
+    match = re.fullmatch(r"=\{\{(.*)\}\}", value, flags=re.DOTALL)
+    assert match is not None, value
+    return match.group(1).strip()
+
+
+# --------------------------------------------------------------------------- structure & secrets
+
+
+def test_bot_workflow_is_inactive_and_well_formed(bot: dict[str, Any]) -> None:
+    assert bot["active"] is False
+    names = [node["name"] for node in bot["nodes"]]
+    assert len(names) == len(set(names))
+    for source, outputs in bot["connections"].items():
+        assert source in names
+        for branch in outputs["main"]:
+            for edge in branch:
+                assert edge["node"] in names
+
+
+def test_bot_workflow_has_no_hardcoded_secrets(bot: dict[str, Any]) -> None:
+    raw = BOT_PATH.read_text("utf-8")
+    assert not re.search(r"\d{6,12}:[A-Za-z0-9_-]{30,}", raw), "Telegram bot token literal"
+    assert "api.telegram.org/bot" not in raw
+    assert not re.search(r"Bearer\s+(?!<OPERATOR_API_TOKEN>)[A-Za-z0-9._~+/-]{8,}", raw)
+    credentials = {
+        (node["name"], kind, json.dumps(ref, sort_keys=True))
+        for node in bot["nodes"]
+        for kind, ref in node.get("credentials", {}).items()
+    }
+    assert credentials == {
+        (TRIGGER, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
+        (REPLY, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
+        (WATCH, "httpHeaderAuth", '{"name": "SpawnOps operator API token"}'),
+    }
+    config = {
+        item["name"]: item["value"]
+        for item in _node(bot, CONFIG)["parameters"]["assignments"]["assignments"]
+    }
+    assert set(config) == {"api_base_url", "owner_chat_id"}
+    assert all("REPLACE" in value for value in config.values())
+
+
+def test_trigger_listens_to_messages_only(bot: dict[str, Any]) -> None:
+    triggers = [node for node in bot["nodes"] if node["type"] == "n8n-nodes-base.telegramTrigger"]
+    assert [node["name"] for node in triggers] == [TRIGGER]
+    assert triggers[0]["parameters"]["updates"] == ["message"]
+    assert _outputs(bot, TRIGGER) == [[CONFIG]]
+    assert _outputs(bot, CONFIG) == [[GATE]]
+
+
+def test_owner_gate_guards_every_side_effect(bot: dict[str, Any]) -> None:
+    gate_outputs = _outputs(bot, GATE)
+    assert gate_outputs[0] == [PARSE]
+    assert all(branch == [] for branch in gate_outputs[1:]), "unauthorized branch must be empty"
+
+    # Everything reachable from the trigger without passing the gate's "true" output.
+    seen: set[str] = set()
+    queue = deque([TRIGGER])
+    while queue:
+        name = queue.popleft()
+        if name in seen:
+            continue
+        seen.add(name)
+        for index, branch in enumerate(_outputs(bot, name)):
+            if name == GATE and index == 0:
+                continue
+            queue.extend(branch)
+    side_effects = {
+        node["name"] for node in bot["nodes"] if node["type"] in SIDE_EFFECT_TYPES
+    } & seen
+    assert side_effects == set()
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("chat_id", "owner", "expected"),
+    [
+        (int(OWNER_CHAT_ID), OWNER_CHAT_ID, True),
+        (OWNER_CHAT_ID, OWNER_CHAT_ID, True),
+        (-1001234567890, "-1001234567890", True),
+        (987654321, OWNER_CHAT_ID, False),
+        (None, OWNER_CHAT_ID, False),
+        (None, "", False),
+        ("REPLACE_WITH_OWNER_CHAT_ID", "REPLACE_WITH_OWNER_CHAT_ID", False),
+        (int(OWNER_CHAT_ID), f" {OWNER_CHAT_ID}", False),
+    ],
+)
+def test_owner_gate_expression_is_strict(
+    bot: dict[str, Any], chat_id: Any, owner: str, expected: bool
+) -> None:
+    conditions = _node(bot, GATE)["parameters"]["conditions"]
+    assert conditions["combinator"] == "and"
+    (condition,) = conditions["conditions"]
+    assert condition["operator"] == {"type": "boolean", "operation": "true", "singleValue": True}
+    message: dict[str, Any] = {"text": "/price hades"}
+    if chat_id is not None:
+        message["chat"] = {"id": chat_id}
+    result = _run_js(
+        f"return ({_expression(condition['leftValue'])});",
+        json_input={"message": message},
+        config={"owner_chat_id": owner, "api_base_url": "https://x"},
+    )
+    assert result is expected
+
+
+# --------------------------------------------------------------------------- command parsing
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("/price Hollow Knight", "Hollow Knight"),
+        ("/preco   hollow   knight  ", "hollow knight"),
+        ("/PRICE@SpawnOpsBot hades", "hades"),
+        ("/preço hades", "hades"),
+        ("/price " + "x" * 120, "x" * 120),
+    ],
+)
+def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> None:
+    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+
+    assert result == {"json": {"command": "price", "query": query}}
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("text", "body"),
+    [
+        (
+            "/watch nuuvem cyberpunk-2077 BRL 7500",
+            {
+                "storefront": "nuuvem",
+                "external_id": "cyberpunk-2077",
+                "currency": "BRL",
+                "target_price_cents": 7500,
+            },
+        ),
+        (
+            "/watch Steam 1091500 usd 0",
+            {
+                "storefront": "steam",
+                "external_id": "1091500",
+                "currency": "USD",
+                "target_price_cents": 0,
+            },
+        ),
+        (
+            "/watch@SpawnOpsBot epic hades BRL 2147483647",
+            {
+                "storefront": "epic",
+                "external_id": "hades",
+                "currency": "BRL",
+                "target_price_cents": 2147483647,
+            },
+        ),
+    ],
+)
+def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, Any]) -> None:
+    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+
+    assert result == {"json": {"command": "watch", "body": body}}
+    assert isinstance(result["json"]["body"]["target_price_cents"], int)
+
+
+@requires_node
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/price",
+        "/preco    ",
+        "/price " + "x" * 121,
+        "/watch nuuvem cyberpunk-2077 BRL",
+        "/watch nuuvem cyberpunk-2077 BRL 7500 extra",
+        "/watch itch hades BRL 100",
+        "/watch steam abc BRL 100",
+        "/watch steam 0123 BRL 100",
+        "/watch gog cyberpunk BRL 100",
+        "/watch epic Hades BRL 100",
+        "/watch steam 1091500 EUR 100",
+        "/watch steam 1091500 BRL 12.50",
+        "/watch steam 1091500 BRL -1",
+        "/watch steam 1091500 BRL 1e3",
+        "/watch steam 1091500 BRL 2147483648",
+        "/watch nuuvem cyberpunk-2077 USD 100",
+        "/start",
+        "hello",
+        "",
+    ],
+)
+def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) -> None:
+    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+
+    assert result["json"]["command"] == "usage"
+    hint = result["json"]["reply_text"]
+    assert "/price" in hint
+    assert "/watch" in hint
+    assert len(hint) <= 600
+
+
+@requires_node
+def test_non_text_messages_get_usage_hint(bot: dict[str, Any]) -> None:
+    result = _run_js(_code(bot, PARSE), json_input={"message": {"sticker": {"file_id": "x"}}})
+
+    assert result["json"]["command"] == "usage"
+
+
+def test_router_sends_each_command_to_its_handler(bot: dict[str, Any]) -> None:
+    rules = _node(bot, ROUTE)["parameters"]["rules"]["values"]
+    routes = {
+        rule["outputKey"]: rule["conditions"]["conditions"][0]["rightValue"] for rule in rules
+    }
+    assert routes == {"price": "price", "watch": "watch", "usage": "usage"}
+    for rule in rules:
+        assert rule["conditions"]["conditions"][0]["leftValue"] == "={{ $json.command }}"
+    assert _outputs(bot, ROUTE)[:3] == [[COMPARE], [WATCH], [REPLY]]
+    assert _outputs(bot, COMPARE) == [[FORMAT_PRICE]]
+    assert _outputs(bot, WATCH) == [[FORMAT_WATCH]]
+    assert _outputs(bot, FORMAT_PRICE) == [[REPLY]]
+    assert _outputs(bot, FORMAT_WATCH) == [[REPLY]]
+
+
+def test_http_nodes_call_the_analytics_api(bot: dict[str, Any]) -> None:
+    compare = _node(bot, COMPARE)
+    assert compare["parameters"].get("method", "GET") == "GET"
+    assert compare["parameters"]["url"].endswith("/api/v1/prices/compare")
+    assert "credentials" not in compare
+    query = {
+        item["name"]: item["value"]
+        for item in compare["parameters"]["queryParameters"]["parameters"]
+    }
+    assert query == {"q": "={{ $json.query }}"}
+
+    watch = _node(bot, WATCH)
+    assert watch["parameters"]["method"] == "POST"
+    assert watch["parameters"]["url"].endswith("/api/v1/catalog/watch")
+    assert watch["parameters"]["authentication"] == "genericCredentialType"
+    assert watch["parameters"]["genericAuthType"] == "httpHeaderAuth"
+    assert watch["parameters"]["jsonBody"] == "={{ JSON.stringify($json.body) }}"
+
+    for node in (compare, watch):
+        response = node["parameters"]["options"]["response"]["response"]
+        assert response["fullResponse"] is True
+        assert response["neverError"] is True
+        assert node["parameters"]["options"]["timeout"] <= 15000
+
+
+def test_reply_node_answers_the_owner_chat_in_plain_text(bot: dict[str, Any]) -> None:
+    reply = _node(bot, REPLY)
+    assert reply["type"] == "n8n-nodes-base.telegram"
+    assert (
+        reply["parameters"]["chatId"]
+        == "={{ $('Workflow configuration').first().json.owner_chat_id }}"
+    )
+    assert reply["parameters"]["text"] == "={{ $json.reply_text }}"
+    assert "parse_mode" not in reply["parameters"].get("additionalFields", {})
+
+
+@pytest.mark.parametrize("name", [PARSE, FORMAT_PRICE, FORMAT_WATCH])
+def test_code_nodes_use_integer_arithmetic_only(bot: dict[str, Any], name: str) -> None:
+    code = _code(bot, name)
+    for forbidden in ("parseFloat", "toFixed", "/ 100", "/100", "Math.round", "toLocaleString"):
+        assert forbidden not in code
+
+
+# --------------------------------------------------------------------------- reply formatting
+
+
+def _offer(storefront: str, external_id: str, final: int, **overrides: Any) -> dict[str, Any]:
+    return {
+        "storefront": storefront,
+        "external_id": external_id,
+        "title": f"Game {external_id}",
+        "currency": overrides.pop("currency", "BRL"),
+        "base_price_cents": overrides.pop("base", final),
+        "final_price_cents": final,
+        "discount_percent": overrides.pop("discount", 0),
+        "store_url": f"https://store.example/{storefront}/{external_id}",
+        "is_tracked": overrides.pop("is_tracked", False),
+        "beats_historical_low": overrides.pop("beats", False),
+    }
+
+
+def _comparison(**overrides: Any) -> dict[str, Any]:
+    return {
+        "query": "hades",
+        "normalized_query": "hades",
+        "currency_filter": None,
+        "cache_hit": False,
+        "partial_failure": False,
+        "offers_by_currency": {},
+        "storefront_statuses": [],
+        "fetched_at": "2026-11-30T12:00:00Z",
+        **overrides,
+    }
+
+
+def _http(status: int, body: Any, headers: dict[str, str] | None = None) -> dict[str, Any]:
+    return {"statusCode": status, "headers": headers or {}, "body": body}
+
+
+@requires_node
+def test_price_reply_lists_top_five_per_currency_with_exact_cents(bot: dict[str, Any]) -> None:
+    brl = [_offer("steam", str(i), 1000 + i) for i in range(1, 7)]
+    brl[0] = _offer(
+        "nuuvem", "hades", 123456789, base=246913578, discount=50, is_tracked=True, beats=True
+    )
+    usd = [_offer("gog", "1", 1999, currency="USD"), _offer("epic", "hades", 5, currency="USD")]
+    body = _comparison(
+        offers_by_currency={"BRL": brl, "USD": usd},
+        partial_failure=True,
+        storefront_statuses=[
+            {
+                "storefront": "epic",
+                "currency": "BRL",
+                "status": "timeout",
+                "offer_count": 0,
+                "latency_ms": 4000,
+                "error": "timed out",
+            },
+            {
+                "storefront": "nuuvem",
+                "currency": "USD",
+                "status": "skipped",
+                "offer_count": 0,
+                "latency_ms": 0,
+                "error": None,
+            },
+        ],
+    )
+
+    reply = _run_js(_code(bot, FORMAT_PRICE), json_input=_http(200, body))["json"]["reply_text"]
+
+    assert "R$ 1.234.567,89" in reply
+    assert "R$ 2.469.135,78" in reply
+    assert "-50%" in reply
+    assert "R$ 10,02" in reply
+    assert "R$ 10,05" in reply
+    assert "R$ 10,06" not in reply, "only the top 5 BRL offers are listed"
+    assert "US$ 19.99" in reply
+    assert "US$ 0.05" in reply
+    assert reply.index("BRL") < reply.index("USD")
+    assert "https://store.example/nuuvem/hades" in reply
+    assert "tracked" in reply.lower()
+    assert "historical low" in reply.lower()
+    assert "Epic Games Store" in reply
+    assert "timeout" in reply
+    assert "skipped" not in reply
+    assert len(reply) <= 4096
+
+
+@requires_node
+def test_price_reply_without_offers(bot: dict[str, Any]) -> None:
+    body = _comparison(offers_by_currency={"BRL": [], "USD": []})
+
+    reply = _run_js(_code(bot, FORMAT_PRICE), json_input=_http(200, body))["json"]["reply_text"]
+
+    assert "No offers found" in reply
+    assert "hades" in reply
+
+
+@requires_node
+def test_price_reply_on_rate_limit_shows_retry_after(bot: dict[str, Any]) -> None:
+    response = _http(
+        429, {"detail": "rate limited", "retry_after_seconds": 42}, {"retry-after": "42"}
+    )
+
+    reply = _run_js(_code(bot, FORMAT_PRICE), json_input=response)["json"]["reply_text"]
+
+    assert "42" in reply
+
+
+@requires_node
+@pytest.mark.parametrize("status", [500, 502, 503, 422])
+def test_price_reply_on_errors_is_sanitized(bot: dict[str, Any], status: int) -> None:
+    response = _http(status, {"detail": "Traceback secret internal detail"})
+
+    reply = _run_js(_code(bot, FORMAT_PRICE), json_input=response)["json"]["reply_text"]
+
+    assert str(status) in reply
+    assert "Traceback" not in reply
+
+
+@requires_node
+@pytest.mark.parametrize(("status", "word"), [(201, "Registered"), (200, "Updated")])
+def test_watch_reply_confirms_registration(bot: dict[str, Any], status: int, word: str) -> None:
+    body = {
+        "action": "created" if status == 201 else "updated",
+        "game_id": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+        "game_title": "Cyberpunk 2077",
+        "listing": {
+            "id": "2c4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+            "storefront": "nuuvem",
+            "external_id": "cyberpunk-2077",
+            "currency": "BRL",
+            "target_price_cents": 7500,
+            "status": "active",
+            "store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+        },
+    }
+
+    reply = _run_js(_code(bot, FORMAT_WATCH), json_input=_http(status, body))["json"]["reply_text"]
+
+    assert word in reply
+    assert "Cyberpunk 2077" in reply
+    assert "Nuuvem" in reply
+    assert "R$ 75,00" in reply
+    assert "https://www.nuuvem.com/br-pt/item/cyberpunk-2077" in reply
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("status", "fragment"),
+    [(401, "token"), (422, "/watch"), (500, "HTTP 500"), (503, "HTTP 503")],
+)
+def test_watch_reply_on_errors(bot: dict[str, Any], status: int, fragment: str) -> None:
+    response = _http(status, {"detail": "Traceback secret internal detail"})
+
+    reply = _run_js(_code(bot, FORMAT_WATCH), json_input=response)["json"]["reply_text"]
+
+    assert fragment in reply
+    assert "Traceback" not in reply

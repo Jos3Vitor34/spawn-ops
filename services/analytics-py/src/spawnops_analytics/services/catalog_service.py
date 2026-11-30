@@ -9,23 +9,26 @@ catalog write, because each export rewrites the full manifest from the database.
 from __future__ import annotations
 
 import uuid
-from typing import Final
+from typing import Any, Final, Literal
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from spawnops_analytics.core.logging import get_logger
-from spawnops_analytics.db.models import StorefrontListing, TrackedGame
+from spawnops_analytics.db.models import PriceSearchCache, StorefrontListing, TrackedGame
 from spawnops_analytics.schemas.catalog import (
     CreateGameRequest,
     CreateListingRequest,
     StorefrontListingResponse,
     TrackedGameResponse,
     UpdateListingRequest,
+    WatchListingRequest,
+    WatchListingResponse,
 )
 from spawnops_analytics.schemas.common import CurrencyCode, ListingStatus, StorefrontSlug
+from spawnops_analytics.schemas.compare import is_allowlisted_store_url
 from spawnops_analytics.services.manifest_exporter import ManifestWriter, export_active_listings
 
 __all__ = [
@@ -37,6 +40,17 @@ __all__ = [
 ]
 
 LISTING_IDENTITY_CONSTRAINT: Final = "uq_storefront_listings_identity"
+# Canonical allowlisted product page URL per storefront (data-model.md §4.B); the external_id is
+# validated per storefront by WatchListingRequest before it is interpolated.
+CANONICAL_STORE_URLS: Final[dict[str, str]] = {
+    "steam": "https://store.steampowered.com/app/{}",
+    "gog": "https://www.gog.com/en/game/{}",
+    "nuuvem": "https://www.nuuvem.com/br-pt/item/{}",
+    "epic": "https://store.epicgames.com/p/{}",
+}
+MAX_TITLE_LENGTH: Final = 255
+
+WatchAction = Literal["created", "updated"]
 
 logger = get_logger(__name__)
 
@@ -70,6 +84,37 @@ def _new_listing(game_id: uuid.UUID, request: CreateListingRequest) -> Storefron
         currency=request.currency,
         target_price_cents=request.target_price_cents,
     )
+
+
+def _cached_title(offer: dict[str, Any]) -> str | None:
+    title = offer.get("title")
+    if isinstance(title, str) and 0 < len(title) <= MAX_TITLE_LENGTH and "\x00" not in title:
+        return title
+    return None
+
+
+async def _cached_offer(
+    session: AsyncSession, request: WatchListingRequest
+) -> dict[str, Any] | None:
+    """The ``(storefront, external_id, currency)`` offer from the newest non-expired cache row."""
+    identity = {"storefront": request.storefront, "external_id": request.external_id}
+    offers_by_currency = await session.scalar(
+        select(PriceSearchCache.offers_by_currency)
+        .where(
+            PriceSearchCache.expires_at > func.now(),
+            PriceSearchCache.offers_by_currency.contains({request.currency: [identity]}),
+        )
+        .order_by(PriceSearchCache.created_at.desc())
+        .limit(1)
+    )
+    if not isinstance(offers_by_currency, dict):
+        return None
+    for offer in offers_by_currency.get(request.currency) or []:
+        if isinstance(offer, dict) and all(
+            offer.get(key) == value for key, value in identity.items()
+        ):
+            return offer
+    return None
 
 
 def _sorted_listings(game: TrackedGame) -> list[StorefrontListingResponse]:
@@ -194,6 +239,106 @@ class CatalogService:
         )
         await self._refresh_manifest()
         return await self._get_listing(listing_id)
+
+    async def watch_listing(self, request: WatchListingRequest) -> WatchListingResponse:
+        """Idempotently register or reactivate the ``(storefront, external_id, currency)`` listing.
+
+        An existing listing is reactivated (listing ``active``, game active) with the new target
+        price, keeping its title and URL unless ``store_url`` is overridden (``updated``).
+        Otherwise the title and URL come from the overrides, then from the newest non-expired
+        ``price_search_cache`` offer, then from ``<storefront>:<external_id>`` and the canonical
+        URL template; the listing joins the oldest game with the same case-insensitive title or
+        a new game (``created``). The manifest is re-exported after the commit.
+        """
+        try:
+            action, listing_id = await self._watch_once(request)
+        except IntegrityError as exc:
+            if not _is_duplicate_listing(exc):
+                raise
+            # A concurrent /watch created the same listing first: apply this call as an update.
+            action, listing_id = await self._watch_once(request)
+        logger.info(
+            "storefront_listing_watched",
+            action=action,
+            listing_id=str(listing_id),
+            storefront=request.storefront,
+            currency=request.currency,
+        )
+        await self._refresh_manifest()
+        async with self._session_factory() as session:
+            listing, game_title = (
+                await session.execute(
+                    select(StorefrontListing, TrackedGame.title)
+                    .join(TrackedGame, TrackedGame.id == StorefrontListing.game_id)
+                    .where(StorefrontListing.id == listing_id)
+                )
+            ).one()
+            return WatchListingResponse(
+                action=action,
+                game_id=listing.game_id,
+                game_title=game_title,
+                listing=StorefrontListingResponse.model_validate(listing),
+            )
+
+    async def _watch_once(self, request: WatchListingRequest) -> tuple[WatchAction, uuid.UUID]:
+        async with self._session_factory() as session, session.begin():
+            listing = await session.scalar(
+                select(StorefrontListing)
+                .where(
+                    StorefrontListing.storefront == request.storefront,
+                    StorefrontListing.external_id == request.external_id,
+                    StorefrontListing.currency == request.currency,
+                )
+                .with_for_update()
+            )
+            if listing is not None:
+                listing.status = "active"
+                listing.target_price_cents = request.target_price_cents
+                if request.store_url is not None:
+                    listing.store_url = request.store_url
+                game = await session.get(TrackedGame, listing.game_id, with_for_update=True)
+                if game is not None and not game.is_active:
+                    game.is_active = True
+                return "updated", listing.id
+
+            offer = await _cached_offer(session, request)
+            cached_title = _cached_title(offer) if offer else None
+            cached_url = offer.get("store_url") if offer else None
+            title = request.title or cached_title or f"{request.storefront}:{request.external_id}"
+            store_url = request.store_url
+            if (
+                store_url is None
+                and isinstance(cached_url, str)
+                and is_allowlisted_store_url(request.storefront, cached_url)
+            ):
+                store_url = cached_url
+            if store_url is None:
+                store_url = CANONICAL_STORE_URLS[request.storefront].format(request.external_id)
+
+            game = await session.scalar(
+                select(TrackedGame)
+                .where(func.lower(TrackedGame.title) == func.lower(title))
+                .order_by(TrackedGame.created_at, TrackedGame.id)
+                .limit(1)
+                .with_for_update()
+            )
+            if game is None:
+                game = TrackedGame(title=title)
+                session.add(game)
+                await session.flush()
+            elif not game.is_active:
+                game.is_active = True
+            listing = StorefrontListing(
+                game_id=game.id,
+                storefront=request.storefront,
+                external_id=request.external_id,
+                store_url=store_url,
+                currency=request.currency,
+                target_price_cents=request.target_price_cents,
+            )
+            session.add(listing)
+            await session.flush()
+            return "created", listing.id
 
     async def _get_game(self, game_id: uuid.UUID) -> TrackedGameResponse:
         async with self._session_factory() as session:

@@ -115,15 +115,15 @@ description: "Dependency-ordered TDD task list for Phase 2: Multi-Store Price Co
 
 ### Tests for User Story 3 (TDD — Write First & Ensure Failure) ⚠️
 
-- [ ] T030 [P] [US3] Write unit and PostgreSQL 16 integration tests for `POST /api/v1/catalog/watch` (cache-resolved URL & title, canonical allowlisted URL fallback + `<storefront>:<external_id>` title fallback, idempotent reactivation/target update returning 200 vs 201 create, GCS manifest export trigger, 401/422 errors) in `services/analytics-py/tests/integration/test_catalog_watch.py`
-- [ ] T031 [P] [US3] Write JSON structure and logic validation tests for `workflows/n8n/telegram-command-bot.json` (zero hardcoded secrets, strict owner chat ID gate, `/price` & `/preco` & `/watch` routing, integer-cent formatting) in `services/analytics-py/tests/unit/test_n8n_workflows.py`
+- [X] T030 [P] [US3] Write unit and PostgreSQL 16 integration tests for `POST /api/v1/catalog/watch` (cache-resolved URL & title, canonical allowlisted URL fallback + `<storefront>:<external_id>` title fallback, idempotent reactivation/target update returning 200 vs 201 create, GCS manifest export trigger, 401/422 errors) in `services/analytics-py/tests/integration/test_catalog_watch.py`
+- [X] T031 [P] [US3] Write JSON structure and logic validation tests for `workflows/n8n/telegram-command-bot.json` (zero hardcoded secrets, strict owner chat ID gate, `/price` & `/preco` & `/watch` routing, integer-cent formatting) in `services/analytics-py/tests/unit/test_n8n_workflows.py`
 
 ### Implementation for User Story 3
 
-- [ ] T032 [P] [US3] Add `WatchListingRequest` and `WatchListingResponse` schemas in `services/analytics-py/src/spawnops_analytics/schemas/catalog.py`
-- [ ] T033 [US3] Implement idempotent `watch_listing()` (inspecting non-expired `price_search_cache` for `(storefront, external_id, currency)` URL/title before falling back to canonical allowlisted HTTPS URL templates and `<storefront>:<external_id>`, upserting `tracked_games`/`storefront_listings`, and triggering GCS manifest export) in `services/analytics-py/src/spawnops_analytics/services/catalog_service.py`
-- [ ] T034 [US3] Expose `POST /api/v1/catalog/watch` (protected by `OperatorBearerAuth`, returning `201` on create and `200` on idempotent update) in `services/analytics-py/src/spawnops_analytics/api/routes/catalog.py`
-- [ ] T035 [US3] Create owner-gated companion n8n workflow `workflows/n8n/telegram-command-bot.json` handling `/price`, `/preco` (top 5 ranked offers per currency, zero floats, badges & direct links), `/watch` (argument validation + `POST /api/v1/catalog/watch` with Header Auth), and concise usage hints on invalid syntax
+- [X] T032 [P] [US3] Add `WatchListingRequest` and `WatchListingResponse` schemas in `services/analytics-py/src/spawnops_analytics/schemas/catalog.py`
+- [X] T033 [US3] Implement idempotent `watch_listing()` (inspecting non-expired `price_search_cache` for `(storefront, external_id, currency)` URL/title before falling back to canonical allowlisted HTTPS URL templates and `<storefront>:<external_id>`, upserting `tracked_games`/`storefront_listings`, and triggering GCS manifest export) in `services/analytics-py/src/spawnops_analytics/services/catalog_service.py`
+- [X] T034 [US3] Expose `POST /api/v1/catalog/watch` (protected by `OperatorBearerAuth`, returning `201` on create and `200` on idempotent update) in `services/analytics-py/src/spawnops_analytics/api/routes/catalog.py`
+- [X] T035 [US3] Create owner-gated companion n8n workflow `workflows/n8n/telegram-command-bot.json` handling `/price`, `/preco` (top 5 ranked offers per currency, zero floats, badges & direct links), `/watch` (argument validation + `POST /api/v1/catalog/watch` with Header Auth), and concise usage hints on invalid syntax
 
 **Checkpoint**: User Stories 1, 2, and 3 are independently functional and testable.
 
