@@ -35,6 +35,10 @@ type Config struct {
 	// SearchStorefrontTimeout bounds each storefront's on-demand search call independently
 	// (GET /internal/v1/search); Constitution v1.2.0 Principle I caps it at 4 seconds.
 	SearchStorefrontTimeout time.Duration
+	// NuuvemEnabled turns the Nuuvem adapter on. It defaults to false because www.nuuvem.com
+	// answers non-browser clients with an HTML anti-bot challenge: while disabled, Nuuvem is
+	// skipped (never failed) in searches and its scheduled quotes fail fast without any request.
+	NuuvemEnabled bool
 }
 
 const (
@@ -106,6 +110,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		HTTPTimeout:             p.durationInRange("HTTP_CLIENT_TIMEOUT", defaultHTTPTimeout, time.Second, maxHTTPTimeout),
 		CollectionTimeout:       p.durationInRange("COLLECTION_TIMEOUT", defaultCollectionTimeout, minCollectionTimeout, maxCollectionTimeout),
 		SearchStorefrontTimeout: p.durationInRange("SEARCH_STOREFRONT_TIMEOUT", defaultSearchTimeout, minSearchTimeout, maxSearchTimeout),
+		NuuvemEnabled:           p.boolean("NUUVEM_ENABLED", false),
 	}
 
 	switch {
@@ -164,6 +169,19 @@ func (p *parser) positiveInt(key string, fallback, highest int) int {
 	value, err := strconv.Atoi(raw)
 	if err != nil || value < 1 || value > highest {
 		p.fail(fmt.Sprintf("%s must be an integer between 1 and %d", key, highest))
+		return fallback
+	}
+	return value
+}
+
+func (p *parser) boolean(key string, fallback bool) bool {
+	raw := p.getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		p.fail(key + " must be a boolean (true or false)")
 		return fallback
 	}
 	return value

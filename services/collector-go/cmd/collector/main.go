@@ -71,16 +71,16 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), stdout io.W
 	}()
 
 	httpClient := adapter.NewHTTPClient(cfg.HTTPTimeout)
+	collectionLimiters, searchLimiters := newLimiters(cfg)
 	runner, err := collector.NewRunner(collector.Options{
 		Loader: loader,
 		Adapters: []adapter.StoreAdapter{
 			adapter.NewSteam(httpClient, adapter.SteamBaseURL),
 			adapter.NewGOG(httpClient, adapter.GOGBaseURL),
+			adapter.NewNuuvem(httpClient, adapter.NuuvemBaseURL).WithEnabled(cfg.NuuvemEnabled),
+			adapter.NewEpic(httpClient, adapter.EpicBaseURL),
 		},
-		Limiters: map[domain.Storefront]*rate.Limiter{
-			domain.StorefrontSteam: collector.NewLimiter(cfg.SteamRateLimit),
-			domain.StorefrontGOG:   collector.NewLimiter(cfg.GOGRateLimit),
-		},
+		Limiters:       collectionLimiters,
 		Publisher:      pub,
 		Logger:         logger,
 		MaxConcurrency: cfg.MaxConcurrency,
@@ -91,7 +91,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), stdout io.W
 		return err
 	}
 
-	searcher, err := newSearchService(cfg, logger)
+	searcher, err := newSearchService(cfg, searchLimiters, logger)
 	if err != nil {
 		lifecycle.ErrorContext(ctx, "search_init_failed", slog.String("error", err.Error()))
 		return err
@@ -113,7 +113,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), stdout io.W
 	lifecycle.InfoContext(ctx, "server_started",
 		slog.Int("port", cfg.Port),
 		slog.Int("max_concurrency", cfg.MaxConcurrency),
-		slog.String("pubsub_topic_id", cfg.PubSubTopicID))
+		slog.String("pubsub_topic_id", cfg.PubSubTopicID),
+		slog.Bool("nuuvem_enabled", cfg.NuuvemEnabled))
 
 	select {
 	case err := <-serveErr:
@@ -134,25 +135,36 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), stdout io.W
 	return nil
 }
 
+// newLimiters returns the per-domain token buckets for scheduled collection and for on-demand
+// search. Nuuvem and Epic share one bucket between both paths, so their combined request rate per
+// instance never exceeds the configured limit (an interactive search may then wait for, or be
+// rate limited by, a running collection cycle). Steam and GOG keep separate search buckets, so interactive
+// searches are never starved by a running collection cycle; search volume itself is bounded
+// upstream by the analytics-py 20-minute cache and per-caller rate limit.
+func newLimiters(cfg config.Config) (collection, searchLimiters map[domain.Storefront]*rate.Limiter) {
+	collection = collector.NewLimiters(cfg)
+	searchLimiters = map[domain.Storefront]*rate.Limiter{
+		domain.StorefrontSteam:  collector.NewLimiter(cfg.SteamRateLimit),
+		domain.StorefrontGOG:    collector.NewLimiter(cfg.GOGRateLimit),
+		domain.StorefrontNuuvem: collection[domain.StorefrontNuuvem],
+		domain.StorefrontEpic:   collection[domain.StorefrontEpic],
+	}
+	return collection, searchLimiters
+}
+
 // newSearchService wires the on-demand search fan-out across all four storefronts. Search uses
-// its own HTTP client (bounded by SEARCH_STOREFRONT_TIMEOUT) and its own per-domain limiters, so
-// interactive searches are never starved by a running collection cycle; search volume itself is
-// bounded upstream by the analytics-py 20-minute cache and per-caller rate limit.
-func newSearchService(cfg config.Config, logger *slog.Logger) (*search.Service, error) {
+// its own HTTP client, bounded by SEARCH_STOREFRONT_TIMEOUT. Nuuvem is skipped (never failed)
+// while NUUVEM_ENABLED=false.
+func newSearchService(cfg config.Config, limiters map[domain.Storefront]*rate.Limiter, logger *slog.Logger) (*search.Service, error) {
 	client := adapter.NewHTTPClient(cfg.SearchStorefrontTimeout)
 	service, err := search.NewService(search.Options{
 		Adapters: []adapter.SearchAdapter{
 			adapter.NewSteam(client, adapter.SteamBaseURL),
 			adapter.NewGOG(client, adapter.GOGBaseURL),
-			adapter.NewNuuvem(client, adapter.NuuvemBaseURL),
+			adapter.NewNuuvem(client, adapter.NuuvemBaseURL).WithEnabled(cfg.NuuvemEnabled),
 			adapter.NewEpic(client, adapter.EpicBaseURL),
 		},
-		Limiters: map[domain.Storefront]*rate.Limiter{
-			domain.StorefrontSteam:  collector.NewLimiter(cfg.SteamRateLimit),
-			domain.StorefrontGOG:    collector.NewLimiter(cfg.GOGRateLimit),
-			domain.StorefrontNuuvem: collector.NewLimiter(cfg.NuuvemRateLimit),
-			domain.StorefrontEpic:   collector.NewLimiter(cfg.EpicRateLimit),
-		},
+		Limiters:          limiters,
 		StorefrontTimeout: cfg.SearchStorefrontTimeout,
 		Logger:            logger,
 	})

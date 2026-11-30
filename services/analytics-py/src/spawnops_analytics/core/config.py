@@ -35,7 +35,9 @@ class Settings(BaseSettings):
     # live comparison searches are unavailable.
     collector_search_url: str | None = None
     collector_oidc_enabled: bool = True
-    collector_search_timeout_seconds: int = Field(default=5, ge=1, le=30, strict=False)
+    # Must exceed the 4s per-storefront search bound plus a collector-go cold start, or a cold
+    # miss returns 502 instead of a partial result.
+    collector_search_timeout_seconds: int = Field(default=9, ge=1, le=30, strict=False)
     # Constitution v1.2.0 Principle I(3) bounds comparison caching to a 20-minute TTL.
     compare_cache_ttl_seconds: int = Field(default=1200, ge=60, le=1200, strict=False)
     compare_rate_limit_requests: int = Field(default=10, ge=1, le=1000, strict=False)

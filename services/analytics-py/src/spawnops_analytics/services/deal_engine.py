@@ -16,7 +16,10 @@ transactionally for one ``PriceCollectedEvent``:
 5. For ``available`` snapshots, the prior historical low is computed strictly within the same
    listing and currency over ``available`` rows only (``0`` sentinels are ignored).
 6. A single consolidated ``price_alerts`` row plus ``discord``/``telegram`` deliveries is
-   written when the suppression state allows, and the listing state is updated.
+   written when the suppression state allows, and the listing state is updated. The alert
+   freezes an immutable same-currency ``cross_store_context`` (FR-011, research.md R-005): the
+   cheapest other active listing of the same game and currency whose latest snapshot is
+   ``available`` and was collected within 24 hours before the alerting snapshot.
 
 The caller owns the transaction (commit / rollback); this module never commits. Use exactly
 one transaction per event: batching several events in one transaction would hold several
@@ -26,10 +29,10 @@ listing locks at once and could deadlock with concurrent deliveries.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -47,8 +50,10 @@ from spawnops_analytics.schemas.common import DealRule, DeliveryChannel
 from spawnops_analytics.schemas.events import PriceCollectedEvent
 
 __all__ = [
+    "CROSS_STORE_WINDOW",
     "MAX_COLLECTED_AT_SKEW",
     "Clock",
+    "CompetingQuote",
     "CurrencyMismatchError",
     "DealDecision",
     "DealEngineError",
@@ -56,6 +61,7 @@ __all__ = [
     "IngestionResult",
     "ListingIdentityMismatchError",
     "UnknownListingError",
+    "build_cross_store_context",
     "evaluate_snapshot",
     "is_future_collected_at",
     "is_out_of_order",
@@ -68,6 +74,8 @@ ACTIVE_STATUS: Final = "active"
 DELIVERY_CHANNELS: Final[tuple[DeliveryChannel, ...]] = ("discord", "telegram")
 # Tolerance for normal NTP drift between collector and analytics clocks (data-model.md §A.1).
 MAX_COLLECTED_AT_SKEW: Final = timedelta(seconds=300)
+# Competing snapshots older than this before the alerting snapshot are stale (FR-011).
+CROSS_STORE_WINDOW: Final = timedelta(hours=24)
 
 Clock = Callable[[], datetime]
 
@@ -144,6 +152,43 @@ class IngestionResult:
     triggered_rules: tuple[DealRule, ...]
     stale: bool = False
     monitoring_paused: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class CompetingQuote:
+    """Latest ``available`` same-currency price of another active listing of the same game."""
+
+    storefront: str
+    final_price_cents: int
+    store_url: str
+    collected_at: datetime
+
+
+def build_cross_store_context(
+    *, alert_final_price_cents: int, competitors: Sequence[CompetingQuote]
+) -> dict[str, Any] | None:
+    """Freeze the cheapest competitor as the ``price_alerts.cross_store_context`` payload (pure).
+
+    Ties on price prefer the most recent ``collected_at``, then the storefront slug ascending.
+    ``None`` when there is no competitor. Prices stay integer cents in the alert's currency.
+    """
+    if not competitors:
+        return None
+    # Stable sorts: the last key applied is the primary one.
+    ordered = sorted(competitors, key=lambda quote: quote.storefront)
+    ordered.sort(key=lambda quote: quote.collected_at, reverse=True)
+    cheapest = min(ordered, key=lambda quote: quote.final_price_cents)
+    return {
+        "is_best_tracked_price": alert_final_price_cents <= cheapest.final_price_cents,
+        "cheapest_competing_storefront": cheapest.storefront,
+        "cheapest_competing_price_cents": cheapest.final_price_cents,
+        "cheapest_competing_store_url": cheapest.store_url,
+        "cheapest_competing_collected_at": _iso_utc(cheapest.collected_at),
+    }
+
+
+def _iso_utc(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def is_future_collected_at(*, collected_at: datetime, now: datetime) -> bool:
@@ -245,6 +290,7 @@ async def process_price_event(
         listing = (
             await session.execute(
                 select(
+                    StorefrontListing.game_id,
                     StorefrontListing.currency,
                     StorefrontListing.storefront,
                     StorefrontListing.external_id,
@@ -348,8 +394,20 @@ async def process_price_event(
         )
 
         alert_id: uuid.UUID | None = None
+        cross_store_context: dict[str, Any] | None = None
         if decision.should_alert:
             alert_id = uuid.uuid4()
+            cross_store_context = build_cross_store_context(
+                alert_final_price_cents=event.final_price_cents,
+                competitors=await _competing_quotes(
+                    session,
+                    game_id=listing.game_id,
+                    listing_id=event.listing_id,
+                    currency=event.currency,
+                    collected_at=event.collected_at,
+                    now=now,
+                ),
+            )
             await session.execute(
                 insert(PriceAlert).values(
                     id=alert_id,
@@ -364,6 +422,7 @@ async def process_price_event(
                     final_price_cents=event.final_price_cents,
                     discount_percent=event.discount_percent,
                     store_url=event.store_url,
+                    cross_store_context=cross_store_context,
                 )
             )
             await session.execute(
@@ -384,6 +443,7 @@ async def process_price_event(
             monitoring_paused=not monitoring_active,
             triggered_rules=list(decision.triggered_rules),
             alert_id=str(alert_id) if alert_id else None,
+            has_cross_store_context=cross_store_context is not None,
             alert_suppressed=bool(decision.triggered_rules) and not decision.should_alert,
         )
         return IngestionResult(
@@ -393,6 +453,67 @@ async def process_price_event(
             triggered_rules=decision.triggered_rules,
             monitoring_paused=not monitoring_active,
         )
+
+
+async def _competing_quotes(
+    session: AsyncSession,
+    *,
+    game_id: uuid.UUID,
+    listing_id: uuid.UUID,
+    currency: str,
+    collected_at: datetime,
+    now: datetime,
+) -> list[CompetingQuote]:
+    """Latest snapshot of every other active same-game, same-currency listing, kept only when it
+    is ``available`` and was collected in ``[collected_at - 24h, now]`` (research.md R-005).
+
+    Paused listings, other currencies, and listings whose latest snapshot is unavailable,
+    delisted or stale never qualify.
+    """
+    latest = (
+        select(
+            PriceSnapshot.listing_id,
+            PriceSnapshot.final_price_cents,
+            PriceSnapshot.availability,
+            PriceSnapshot.collected_at,
+        )
+        .join(StorefrontListing, StorefrontListing.id == PriceSnapshot.listing_id)
+        .where(
+            StorefrontListing.game_id == game_id,
+            StorefrontListing.id != listing_id,
+            StorefrontListing.status == ACTIVE_STATUS,
+            StorefrontListing.currency == currency,
+            PriceSnapshot.currency == currency,
+        )
+        .distinct(PriceSnapshot.listing_id)
+        .order_by(
+            PriceSnapshot.listing_id, PriceSnapshot.collected_at.desc(), PriceSnapshot.id.desc()
+        )
+        .subquery()
+    )
+    rows = await session.execute(
+        select(
+            StorefrontListing.storefront,
+            StorefrontListing.store_url,
+            latest.c.final_price_cents,
+            latest.c.collected_at,
+        )
+        .join(latest, latest.c.listing_id == StorefrontListing.id)
+        .where(
+            latest.c.availability == AVAILABLE,
+            latest.c.collected_at >= collected_at - CROSS_STORE_WINDOW,
+            latest.c.collected_at <= now,
+        )
+    )
+    return [
+        CompetingQuote(
+            storefront=row.storefront,
+            final_price_cents=row.final_price_cents,
+            store_url=row.store_url,
+            collected_at=row.collected_at,
+        )
+        for row in rows
+    ]
 
 
 def _ensure_identity_matches(

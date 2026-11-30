@@ -93,15 +93,15 @@ description: "Dependency-ordered TDD task list for Phase 2: Multi-Store Price Co
 
 ### Tests for User Story 2 (TDD — Write First & Ensure Failure) ⚠️
 
-- [ ] T024 [P] [US2] Write unit tests for Nuuvem and Epic Games Store scheduled `FetchQuote()` (exact integer cents, currency mismatch rejection, availability mapping, transient 429/5xx handling) and 4-storefront runner execution in `services/collector-go/internal/adapter/nuuvem_test.go`, `services/collector-go/internal/adapter/epic_test.go`, and `services/collector-go/internal/collector/runner_test.go`
-- [ ] T025 [P] [US2] Write unit and PostgreSQL 16 integration tests for same-currency 24-hour `cross_store_context` computation (cheaper competitor, alerting listing is cheapest, stale >24h excluded, paused/unavailable excluded, cross-currency excluded) in `services/analytics-py/tests/unit/test_deal_engine.py` and `services/analytics-py/tests/integration/test_deal_engine_pg.py`
+- [X] T024 [P] [US2] Write unit tests for Nuuvem and Epic Games Store scheduled `FetchQuote()` (exact integer cents, currency mismatch rejection, availability mapping, transient 429/5xx handling) and 4-storefront runner execution in `services/collector-go/internal/adapter/nuuvem_test.go`, `services/collector-go/internal/adapter/epic_test.go`, and `services/collector-go/internal/collector/runner_test.go`
+- [X] T025 [P] [US2] Write unit and PostgreSQL 16 integration tests for same-currency 24-hour `cross_store_context` computation (cheaper competitor, alerting listing is cheapest, stale >24h excluded, paused/unavailable excluded, cross-currency excluded) in `services/analytics-py/tests/unit/test_deal_engine.py` and `services/analytics-py/tests/integration/test_deal_engine_pg.py`
 
 ### Implementation for User Story 2
 
-- [ ] T026 [P] [US2] Implement scheduled `FetchQuote()` for Nuuvem (`BRL`, mapping non-JSON/HTML or HTTP `403` anti-bot responses cleanly to transient/degraded errors without aborting other storefronts) in `services/collector-go/internal/adapter/nuuvem.go` and Epic Games Store (`BRL`/`USD`) in `services/collector-go/internal/adapter/epic.go`
-- [ ] T027 [US2] Register Nuuvem and Epic Games Store adapters with independent per-domain rate limiters in `services/collector-go/internal/collector/runner.go` and `services/collector-go/cmd/collector/main.go`
-- [ ] T028 [P] [US2] Add `CrossStoreContextResponse` schema and `cross_store_context` field on `PriceAlertResponse` in `services/analytics-py/src/spawnops_analytics/schemas/deals.py`
-- [ ] T029 [US2] Compute and persist `price_alerts.cross_store_context` (per `data-model.md`) inside the alert creation transaction in `services/analytics-py/src/spawnops_analytics/services/deal_engine.py` and ensure `GET /api/v1/alerts` and `GET /api/v1/alerts/pending` serialize it in `services/analytics-py/src/spawnops_analytics/services/queries.py`
+- [X] T026 [P] [US2] Implement scheduled `FetchQuote()` for Nuuvem (`BRL`, mapping non-JSON/HTML or HTTP `403` anti-bot responses cleanly to transient/degraded errors without aborting other storefronts) in `services/collector-go/internal/adapter/nuuvem.go` and Epic Games Store (`BRL`/`USD`) in `services/collector-go/internal/adapter/epic.go`
+- [X] T027 [US2] Register Nuuvem and Epic Games Store adapters with independent per-domain rate limiters in `services/collector-go/internal/collector/runner.go` and `services/collector-go/cmd/collector/main.go`
+- [X] T028 [P] [US2] Add `CrossStoreContextResponse` schema and `cross_store_context` field on `PriceAlertResponse` in `services/analytics-py/src/spawnops_analytics/schemas/deals.py`
+- [X] T029 [US2] Compute and persist `price_alerts.cross_store_context` (per `data-model.md`) inside the alert creation transaction in `services/analytics-py/src/spawnops_analytics/services/deal_engine.py` and ensure `GET /api/v1/alerts` and `GET /api/v1/alerts/pending` serialize it in `services/analytics-py/src/spawnops_analytics/services/queries.py`
 
 **Checkpoint**: User Stories 1 and 2 both work independently; scheduled collection covers all 4 storefronts and alerts include same-currency cross-store context.
 

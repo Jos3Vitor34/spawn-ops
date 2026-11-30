@@ -69,6 +69,16 @@ class AlertDeliveryResponse(ResponseModel):
     delivered_at: datetime | None = None
 
 
+class CrossStoreContextResponse(ResponseModel):
+    """Same-currency competing best price frozen at alert creation (``data-model.md`` §2)."""
+
+    is_best_tracked_price: bool
+    cheapest_competing_storefront: StorefrontSlug
+    cheapest_competing_price_cents: Cents
+    cheapest_competing_store_url: str
+    cheapest_competing_collected_at: datetime
+
+
 class PriceAlertResponse(ResponseModel):
     id: uuid.UUID
     snapshot_id: uuid.UUID
@@ -82,6 +92,8 @@ class PriceAlertResponse(ResponseModel):
     is_historical_low: bool
     triggered_rules: Annotated[list[DealRule], Field(min_length=1)]
     store_url: str
+    # Required but nullable: null when no qualifying same-currency competitor existed.
+    cross_store_context: CrossStoreContextResponse | None
     deliveries: list[AlertDeliveryResponse]
     created_at: datetime
 

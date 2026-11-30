@@ -17,6 +17,10 @@ import (
 // store.epicgames.com/graphql without it (escalated to the Architect).
 const EpicBaseURL = "https://store.epicgames.com"
 
+// epicBaseGameOfferType marks the base game offer. Editions, bundles and DLC can share the base
+// game's product page (and slug) at a different price, so scheduled quotes only price this type.
+const epicBaseGameOfferType = "BASE_GAME"
+
 // epicMinorUnitDecimals is the only currency exponent accepted: totalPrice amounts are integer
 // minor units, which equal cents only when the currency has 2 decimals.
 const epicMinorUnitDecimals = 2
@@ -27,6 +31,7 @@ const epicSearchQuery = `query searchStoreQuery($keywords: String, $country: Str
     searchStore(keywords: $keywords, country: $country, locale: $locale, count: $count) {
       elements {
         title
+        offerType
         productSlug
         offerMappings { pageSlug pageType }
         catalogNs { mappings(pageType: "productHome") { pageSlug pageType } }
@@ -79,6 +84,7 @@ type epicPageMapping struct {
 
 type epicElement struct {
 	Title         string            `json:"title"`
+	OfferType     string            `json:"offerType"`
 	ProductSlug   string            `json:"productSlug"`
 	OfferMappings []epicPageMapping `json:"offerMappings"`
 	CatalogNs     struct {
@@ -110,41 +116,19 @@ type epicSearchResponse struct {
 // a valid product page slug, are dropped; editions sharing a product page are deduplicated
 // (the first upstream match wins) so (storefront, external_id, currency) stays unique.
 func (e *Epic) Search(ctx context.Context, query, currency string, limit int) ([]domain.SearchOffer, error) {
-	region, ok := epicRegionByCurrency[currency]
-	if !ok {
+	if !e.SupportsCurrency(currency) {
 		return nil, fmt.Errorf("epic: %w", ErrUnsupportedCurrency)
 	}
 	limit = searchLimit(limit)
-	payload, err := json.Marshal(struct {
-		Query     string               `json:"query"`
-		Variables epicGraphQLVariables `json:"variables"`
-	}{
-		Query: epicSearchQuery,
-		Variables: epicGraphQLVariables{
-			Keywords: query, Country: region.country, Locale: region.locale,
-			Count: 2 * limit, // headroom for deduplicated editions and unpriced elements
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("epic graphql: %w: cannot encode request", ErrUnexpectedResponse)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+"/graphql", bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("epic graphql: %w: cannot build request", ErrUnexpectedResponse)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	body, err := searchBody(ctx, e.client, req)
+	// 2*limit leaves headroom for deduplicated editions and unpriced elements.
+	elements, err := e.searchElements(ctx, query, currency, 2*limit)
 	if err != nil {
 		return nil, fmt.Errorf("epic graphql: %w", err)
-	}
-	var response epicSearchResponse
-	if err := json.Unmarshal(body, &response); err != nil || response.Data == nil {
-		return nil, fmt.Errorf("epic graphql: %w: malformed or error-only GraphQL response", ErrUnexpectedResponse)
 	}
 
 	offers := make([]domain.SearchOffer, 0, limit)
 	seen := make(map[string]bool, limit)
-	for _, raw := range response.Data.Catalog.SearchStore.Elements {
+	for _, raw := range elements {
 		var element epicElement
 		if json.Unmarshal(raw, &element) != nil || element.Price == nil {
 			continue
@@ -168,6 +152,87 @@ func (e *Epic) Search(ctx context.Context, query, currency string, limit int) ([
 		}
 	}
 	return offers, nil
+}
+
+// epicQuoteSearchCount is how many search elements a scheduled quote inspects for the exact
+// product page slug.
+const epicQuoteSearchCount = 10
+
+// FetchQuote implements StoreAdapter for scheduled collection. Catalog.searchStore is queried with
+// the slug as keywords and the first priced BASE_GAME element whose product page slug equals
+// externalID is priced: editions, bundles and DLC sharing the page are never priced as the game.
+// A base-game match without a price is unavailable; no base-game match at all is
+// ErrProductNotFound, so the listing fails visibly instead of looking healthy.
+func (e *Epic) FetchQuote(ctx context.Context, externalID, currency string) (Quote, error) {
+	if !e.SupportsCurrency(currency) {
+		return Quote{}, fmt.Errorf("epic: %w", ErrUnsupportedCurrency)
+	}
+	if !ValidSlug(externalID) {
+		return Quote{}, fmt.Errorf("epic: %w", ErrInvalidExternalID)
+	}
+	elements, err := e.searchElements(ctx, slugKeywords(externalID), currency, epicQuoteSearchCount)
+	if err != nil {
+		return Quote{}, fmt.Errorf("epic quote: %w", err)
+	}
+	unpricedMatch := false
+	for _, raw := range elements {
+		var element epicElement
+		if json.Unmarshal(raw, &element) != nil || element.OfferType != epicBaseGameOfferType || element.pageSlug() != externalID {
+			continue
+		}
+		if element.Price == nil {
+			unpricedMatch = true
+			continue
+		}
+		price := element.Price.TotalPrice
+		switch {
+		case price.CurrencyCode != currency:
+			return Quote{}, fmt.Errorf("epic quote: %w", ErrCurrencyMismatch)
+		case price.CurrencyInfo.Decimals != epicMinorUnitDecimals:
+			return Quote{}, fmt.Errorf("epic quote: %w: currency exponent is not 2", ErrUnexpectedResponse)
+		}
+		quote, err := quoteFromCents(price.OriginalPrice, price.DiscountPrice)
+		if err != nil {
+			return Quote{}, fmt.Errorf("epic quote: %w", err)
+		}
+		return quote, nil
+	}
+	if unpricedMatch {
+		return Quote{Availability: domain.AvailabilityUnavailable}, nil
+	}
+	return Quote{}, fmt.Errorf("epic quote: %w", ErrProductNotFound)
+}
+
+// searchElements runs the fixed Catalog.searchStore query in the currency's region and returns the
+// raw elements. Partial GraphQL errors next to data are tolerated; an error-only response is not.
+func (e *Epic) searchElements(ctx context.Context, keywords, currency string, count int) ([]json.RawMessage, error) {
+	region := epicRegionByCurrency[currency]
+	payload, err := json.Marshal(struct {
+		Query     string               `json:"query"`
+		Variables epicGraphQLVariables `json:"variables"`
+	}{
+		Query: epicSearchQuery,
+		Variables: epicGraphQLVariables{
+			Keywords: keywords, Country: region.country, Locale: region.locale, Count: count,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot encode request", ErrUnexpectedResponse)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+"/graphql", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot build request", ErrUnexpectedResponse)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	body, err := searchBody(ctx, e.client, req)
+	if err != nil {
+		return nil, err
+	}
+	var response epicSearchResponse
+	if err := json.Unmarshal(body, &response); err != nil || response.Data == nil {
+		return nil, fmt.Errorf("%w: malformed or error-only GraphQL response", ErrUnexpectedResponse)
+	}
+	return response.Data.Catalog.SearchStore.Elements, nil
 }
 
 // pageSlug returns the first valid product page slug: the offer's productHome mapping, then the

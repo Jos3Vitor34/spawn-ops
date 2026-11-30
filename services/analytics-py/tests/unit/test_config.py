@@ -156,7 +156,8 @@ def test_phase2_comparison_defaults(clean_env: pytest.MonkeyPatch) -> None:
 
     assert settings.collector_search_url is None
     assert settings.collector_oidc_enabled is True
-    assert settings.collector_search_timeout_seconds == 5
+    # 4s per-storefront search bound + ~5s collector-go cold start (Architect resolution).
+    assert settings.collector_search_timeout_seconds == 9
     assert settings.compare_cache_ttl_seconds == 1200
     assert settings.compare_rate_limit_requests == 10
     assert settings.compare_rate_limit_window_seconds == 60

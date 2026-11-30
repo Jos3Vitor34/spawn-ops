@@ -32,6 +32,7 @@ from spawnops_analytics.services.deal_engine import (
     UnknownListingError,
     process_price_event,
 )
+from spawnops_analytics.services.queries import list_alerts, list_pending_alerts
 
 pytestmark = pytest.mark.integration
 
@@ -574,3 +575,241 @@ async def test_collected_at_within_clock_skew_tolerance_is_recorded(
 
     assert result.snapshot_id is not None
     assert await _count(session_factory, PriceSnapshot) == 1
+
+
+# --------------------------------------------------------------------------- Phase 2 (T025)
+# Same-currency 24-hour cross-store context frozen on the alert (FR-011, research.md R-005).
+
+COMPETITOR_URLS = {
+    "steam": "https://store.steampowered.com/app/{}",
+    "gog": "https://www.gog.com/en/game/{}",
+    "nuuvem": "https://www.nuuvem.com/br-pt/item/{}",
+    "epic": "https://store.epicgames.com/p/{}",
+}
+
+
+async def _add_listing(
+    factory: Factory,
+    game_id: uuid.UUID,
+    storefront: str,
+    external_id: str,
+    currency: str,
+    *,
+    status: str = "active",
+) -> StorefrontListing:
+    async with factory() as session, session.begin():
+        listing = StorefrontListing(
+            game_id=game_id,
+            storefront=storefront,
+            external_id=external_id,
+            store_url=COMPETITOR_URLS[storefront].format(external_id),
+            currency=currency,
+            status=status,
+        )
+        session.add(listing)
+    return listing
+
+
+async def _snapshot(
+    factory: Factory,
+    listing: StorefrontListing,
+    *,
+    at: datetime,
+    final: int,
+    availability: str = "available",
+) -> None:
+    price = final if availability == "available" else 0
+    result = await _process(
+        factory,
+        _event(
+            listing,
+            storefront=listing.storefront,
+            base_price_cents=price,
+            final_price_cents=price,
+            discount_percent=0,
+            availability=availability,
+            collected_at=at.isoformat(),
+        ),
+    )
+    assert result.alert_id is None  # competitor seeding never alerts on its own
+
+
+async def _alerting_setup(factory: Factory) -> StorefrontListing:
+    """Steam BRL listing whose BASE_TIME snapshot at 7990 reaches its 8000 target."""
+    return await _create_listing(factory, currency="BRL", target_price_cents=8000)
+
+
+async def _alert_on_steam(factory: Factory, steam: StorefrontListing) -> PriceAlert:
+    result = await _process(
+        factory,
+        _event(steam, base_price_cents=7990, final_price_cents=7990, discount_percent=0),
+    )
+    assert result.alert_id is not None
+    async with factory() as session:
+        alert = await session.get(PriceAlert, result.alert_id)
+        assert alert is not None
+        return alert
+
+
+async def test_alert_freezes_cheapest_same_currency_competitor(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    nuuvem = await _add_listing(session_factory, steam.game_id, "nuuvem", "elden-ring", "BRL")
+    epic = await _add_listing(session_factory, steam.game_id, "epic", "elden-ring", "BRL")
+    gog_usd = await _add_listing(session_factory, steam.game_id, "gog", "1234567", "USD")
+    await _snapshot(session_factory, nuuvem, at=BASE_TIME - timedelta(hours=2), final=6990)
+    await _snapshot(session_factory, epic, at=BASE_TIME - timedelta(hours=1), final=7490)
+    # Cheaper in absolute digits but in another currency: never compared.
+    await _snapshot(session_factory, gog_usd, at=BASE_TIME - timedelta(hours=1), final=1500)
+
+    alert = await _alert_on_steam(session_factory, steam)
+
+    assert alert.cross_store_context == {
+        "is_best_tracked_price": False,
+        "cheapest_competing_storefront": "nuuvem",
+        "cheapest_competing_price_cents": 6990,
+        "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/elden-ring",
+        "cheapest_competing_collected_at": "2026-11-23T10:00:00Z",
+    }
+
+
+async def test_alert_is_best_tracked_price_when_competitors_cost_more(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    epic = await _add_listing(session_factory, steam.game_id, "epic", "elden-ring", "BRL")
+    await _snapshot(session_factory, epic, at=BASE_TIME - timedelta(minutes=10), final=8990)
+
+    alert = await _alert_on_steam(session_factory, steam)
+
+    assert alert.cross_store_context is not None
+    assert alert.cross_store_context["is_best_tracked_price"] is True
+    assert alert.cross_store_context["cheapest_competing_storefront"] == "epic"
+    assert alert.cross_store_context["cheapest_competing_price_cents"] == 8990
+
+
+async def test_competitor_exactly_24_hours_old_is_included(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    epic = await _add_listing(session_factory, steam.game_id, "epic", "elden-ring", "BRL")
+    await _snapshot(session_factory, epic, at=BASE_TIME - timedelta(hours=24), final=6990)
+
+    alert = await _alert_on_steam(session_factory, steam)
+
+    assert alert.cross_store_context is not None
+    assert alert.cross_store_context["cheapest_competing_collected_at"] == "2026-11-22T12:00:00Z"
+
+
+async def _stale(factory: Factory, steam: StorefrontListing) -> None:
+    epic = await _add_listing(factory, steam.game_id, "epic", "elden-ring", "BRL")
+    await _snapshot(factory, epic, at=BASE_TIME - timedelta(hours=24, seconds=1), final=6990)
+
+
+async def _paused(factory: Factory, steam: StorefrontListing) -> None:
+    epic = await _add_listing(factory, steam.game_id, "epic", "elden-ring", "BRL")
+    await _snapshot(factory, epic, at=BASE_TIME - timedelta(hours=1), final=6990)
+    async with factory() as session, session.begin():
+        listing = await session.get(StorefrontListing, epic.id)
+        assert listing is not None
+        listing.status = "paused"
+
+
+async def _now_unavailable(factory: Factory, steam: StorefrontListing) -> None:
+    epic = await _add_listing(factory, steam.game_id, "epic", "elden-ring", "BRL")
+    await _snapshot(factory, epic, at=BASE_TIME - timedelta(hours=3), final=6990)
+    await _snapshot(
+        factory, epic, at=BASE_TIME - timedelta(hours=1), final=0, availability="delisted"
+    )
+
+
+async def _cross_currency_only(factory: Factory, steam: StorefrontListing) -> None:
+    gog = await _add_listing(factory, steam.game_id, "gog", "1234567", "USD")
+    await _snapshot(factory, gog, at=BASE_TIME - timedelta(hours=1), final=1500)
+
+
+async def _other_game(factory: Factory, steam: StorefrontListing) -> None:
+    async with factory() as session, session.begin():
+        game = TrackedGame(title="Hades", is_active=True)
+        session.add(game)
+    epic = await _add_listing(factory, game.id, "epic", "hades", "BRL")
+    await _snapshot(factory, epic, at=BASE_TIME - timedelta(hours=1), final=990)
+
+
+async def _no_snapshot(factory: Factory, steam: StorefrontListing) -> None:
+    await _add_listing(factory, steam.game_id, "epic", "elden-ring", "BRL")
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [_stale, _paused, _now_unavailable, _cross_currency_only, _other_game, _no_snapshot],
+    ids=["stale-24h", "paused", "latest-unavailable", "cross-currency", "other-game", "no-data"],
+)
+async def test_unqualified_competitors_yield_null_context(
+    clean_db: AsyncEngine, session_factory: Factory, seed: Any
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    await seed(session_factory, steam)
+
+    alert = await _alert_on_steam(session_factory, steam)
+
+    assert alert.cross_store_context is None
+
+
+async def test_cross_store_context_is_immutable_after_creation(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    epic = await _add_listing(session_factory, steam.game_id, "epic", "elden-ring", "BRL")
+    await _snapshot(session_factory, epic, at=BASE_TIME - timedelta(hours=1), final=7490)
+    alert = await _alert_on_steam(session_factory, steam)
+    frozen = alert.cross_store_context
+
+    # A cheaper competitor seen after the alert never rewrites the frozen context.
+    nuuvem = await _add_listing(session_factory, steam.game_id, "nuuvem", "elden-ring", "BRL")
+    await _snapshot(session_factory, nuuvem, at=BASE_TIME + timedelta(minutes=5), final=4990)
+
+    async with session_factory() as session:
+        reloaded = await session.get(PriceAlert, alert.id)
+        assert reloaded is not None
+        assert reloaded.cross_store_context == frozen
+
+
+async def test_alert_queries_serialize_cross_store_context(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    nuuvem = await _add_listing(session_factory, steam.game_id, "nuuvem", "elden-ring", "BRL")
+    await _snapshot(session_factory, nuuvem, at=BASE_TIME - timedelta(hours=2), final=6990)
+    await _alert_on_steam(session_factory, steam)
+
+    async with session_factory() as session:
+        recent = await list_alerts(session, limit=10)
+        pending = await list_pending_alerts(session, limit=10)
+
+    for alerts in (recent, pending):
+        assert len(alerts) == 1
+        context = alerts[0].cross_store_context
+        assert context is not None
+        assert context.cheapest_competing_storefront == "nuuvem"
+        assert context.cheapest_competing_price_cents == 6990
+        assert context.is_best_tracked_price is False
+        assert context.cheapest_competing_collected_at == BASE_TIME - timedelta(hours=2)
+        dumped = alerts[0].model_dump(mode="json")["cross_store_context"]
+        assert dumped["cheapest_competing_store_url"] == (
+            "https://www.nuuvem.com/br-pt/item/elden-ring"
+        )
+
+
+async def test_alert_queries_serialize_null_cross_store_context(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    steam = await _alerting_setup(session_factory)
+    await _alert_on_steam(session_factory, steam)
+
+    async with session_factory() as session:
+        (alert,) = await list_alerts(session, limit=10)
+
+    assert alert.cross_store_context is None
+    assert alert.model_dump(mode="json")["cross_store_context"] is None

@@ -1,0 +1,4 @@
+# Historical false positive: the dummy local-dev operator token in a curl example of the
+# Phase 2 quickstart (commit 132ec0b), replaced by <OPERATOR_API_TOKEN> afterwards. It was
+# never a real credential.
+132ec0bbffe566e9e9a7b285078e13456f263bec:specs/002-multistore-price-comparison/quickstart.md:curl-auth-header:92

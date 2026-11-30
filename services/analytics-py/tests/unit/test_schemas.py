@@ -455,11 +455,17 @@ def test_alert_response_requires_non_empty_known_rules() -> None:
         "is_historical_low": True,
         "triggered_rules": ["all_time_low", "major_discount_drop"],
         "store_url": "https://store.steampowered.com/app/1245620/",
+        "cross_store_context": None,
         "deliveries": [{"channel": "discord", "status": "pending", "attempt_count": 0}],
         "created_at": NOW,
     }
     alert = PriceAlertResponse.model_validate(base)
     assert isinstance(alert.deliveries[0], AlertDeliveryResponse)
+
+    # cross_store_context is required by the contract, even when null (Phase 2 FR-011).
+    without_context = {key: value for key, value in base.items() if key != "cross_store_context"}
+    with pytest.raises(ValidationError):
+        PriceAlertResponse.model_validate(without_context)
 
     for rules in ([], ["cheap"]):
         with pytest.raises(ValidationError):

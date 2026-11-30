@@ -58,6 +58,8 @@ var (
 	ErrInvalidExternalID   = errors.New("invalid storefront external_id")
 	ErrUnexpectedResponse  = errors.New("unexpected storefront response")
 	ErrCurrencyMismatch    = errors.New("storefront returned a different currency")
+	ErrStorefrontDisabled  = errors.New("storefront disabled by configuration")
+	ErrProductNotFound     = errors.New("storefront product not found in search results")
 )
 
 // Causes wrapped by TransientError.
@@ -266,6 +268,23 @@ func isJSONBody(mediaType string, body []byte) bool {
 	trimmed := bytes.TrimSpace(body)
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
+
+// quoteFromCents builds an available Quote from integer minor units, rejecting negative,
+// out-of-range or inverted (final above base) prices. The discount is derived exactly.
+func quoteFromCents(base, final int64) (Quote, error) {
+	if base < 0 || base > domain.MaxPriceCents || final < 0 || final > base {
+		return Quote{}, fmt.Errorf("%w: inconsistent price", ErrUnexpectedResponse)
+	}
+	return Quote{
+		BasePriceCents:  base,
+		FinalPriceCents: final,
+		DiscountPercent: domain.DiscountPercent(base, final),
+		Availability:    domain.AvailabilityAvailable,
+	}, nil
+}
+
+// slugKeywords turns a product slug into search keywords ("hollow-knight" -> "hollow knight").
+func slugKeywords(slug string) string { return strings.ReplaceAll(slug, "-", " ") }
 
 // searchLimit clamps a requested per-storefront offer count to [1, MaxSearchOffersPerStorefront].
 func searchLimit(limit int) int {

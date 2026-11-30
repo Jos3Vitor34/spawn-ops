@@ -90,7 +90,7 @@ uv run uvicorn spawnops_analytics.main:app --host 127.0.0.1 --port 8000
 1. Invoke `POST /api/v1/catalog/watch` with Bearer auth:
    ```bash
    curl -s -X POST http://127.0.0.1:8000/api/v1/catalog/watch \
-     -H "Authorization: Bearer local-dev-operator-token" \
+     -H "Authorization: Bearer <OPERATOR_API_TOKEN>" \
      -H "Content-Type: application/json" \
      -d '{"storefront":"nuuvem","external_id":"cyberpunk-2077","currency":"BRL","target_price_cents":7500}'
    ```

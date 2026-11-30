@@ -32,6 +32,7 @@ from spawnops_analytics.schemas.common import CurrencyCode, DeliveryChannel, Sto
 from spawnops_analytics.schemas.deals import (
     ActiveDealItem,
     AlertDeliveryResponse,
+    CrossStoreContextResponse,
     CurrencyDealsGroup,
     PriceAlertResponse,
     PriceSnapshotResponse,
@@ -258,6 +259,11 @@ def _alert_response(alert: PriceAlert) -> PriceAlertResponse:
         is_historical_low=alert.is_historical_low,
         triggered_rules=alert.triggered_rules,  # type: ignore[arg-type]
         store_url=alert.store_url,
+        cross_store_context=(
+            None
+            if alert.cross_store_context is None
+            else CrossStoreContextResponse.model_validate(alert.cross_store_context)
+        ),
         deliveries=[AlertDeliveryResponse.model_validate(delivery) for delivery in deliveries],
         created_at=alert.created_at,
     )

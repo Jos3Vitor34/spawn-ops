@@ -141,3 +141,140 @@ func TestNuuvemSearchFailureModes(t *testing.T) {
 		})
 	}
 }
+
+// NUUVEM_ENABLED=false: the storefront is skipped cleanly (SupportsCurrency reports false for
+// every currency, so the search fan-out marks it skipped, not error/rate_limited) and no request
+// ever reaches www.nuuvem.com.
+func TestNuuvemDisabledIsSkippedWithoutCallingUpstream(t *testing.T) {
+	base, calls := searchUpstream(t, nil, http.StatusOK, "application/json", nuuvemCatalog(nuuvemProduct("hades", "Hades", "10.00", "10.00")), nil)
+	nuuvem := newNuuvem(base).WithEnabled(false)
+	for _, currency := range []string{"BRL", "USD"} {
+		if nuuvem.SupportsCurrency(currency) {
+			t.Errorf("disabled SupportsCurrency(%q) = true, want false", currency)
+		}
+	}
+	if _, err := nuuvem.Search(context.Background(), "hades", "BRL", 5); !errors.Is(err, adapter.ErrStorefrontDisabled) {
+		t.Errorf("disabled Search() error = %v, want ErrStorefrontDisabled", err)
+	}
+	if calls.Load() != 0 {
+		t.Errorf("upstream calls = %d, want 0 while disabled", calls.Load())
+	}
+}
+
+func TestNuuvemEnabledKeepsLiveSearch(t *testing.T) {
+	base, calls := searchUpstream(t, nil, http.StatusOK, "application/json", nuuvemCatalog(nuuvemProduct("hades", "Hades", "10.00", "10.00")), nil)
+	offers, err := newNuuvem(base).WithEnabled(true).Search(context.Background(), "hades", "BRL", 5)
+	if err != nil || len(offers) != 1 || calls.Load() != 1 {
+		t.Errorf("enabled Search() = %d offers, %v, %d calls; want 1 offer from 1 upstream call", len(offers), err, calls.Load())
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scheduled FetchQuote (T024, research.md R-002): the catalog search is queried with the slug as
+// keywords and only the product whose slug equals the listing external_id is priced.
+
+func TestNuuvemFetchQuoteNormalizesExactSlugMatch(t *testing.T) {
+	body := nuuvemCatalog(
+		nuuvemProduct("hollow-knight-silksong", "Hollow Knight: Silksong", "59.99", "59.99"),
+		nuuvemProduct("hollow-knight", "Hollow Knight", "46.99", "23.49"),
+	)
+	base, calls := searchUpstream(t, nuuvemSearchCheck(t, "hollow knight"), http.StatusOK, "application/json", body, nil)
+
+	quote, err := newNuuvem(base).FetchQuote(context.Background(), "hollow-knight", "BRL")
+	if err != nil {
+		t.Fatalf("FetchQuote() error = %v", err)
+	}
+	want := adapter.Quote{BasePriceCents: 4699, FinalPriceCents: 2349, DiscountPercent: 50, Availability: domain.AvailabilityAvailable}
+	if quote != want {
+		t.Errorf("FetchQuote() = %+v, want %+v", quote, want)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("upstream calls = %d, want 1", calls.Load())
+	}
+}
+
+// A slug missing from the search results is a visible listing failure, never a healthy-looking
+// "unavailable" snapshot (review Important #2).
+func TestNuuvemFetchQuoteWithoutExactMatchIsProductNotFound(t *testing.T) {
+	body := nuuvemCatalog(nuuvemProduct("hollow-knight-silksong", "Hollow Knight: Silksong", "59.99", "59.99"))
+	base, _ := searchUpstream(t, nil, http.StatusOK, "application/json", body, nil)
+
+	_, err := newNuuvem(base).FetchQuote(context.Background(), "hollow-knight", "BRL")
+	var transient *adapter.TransientError
+	if !errors.Is(err, adapter.ErrProductNotFound) || errors.As(err, &transient) {
+		t.Errorf("FetchQuote() error = %v, want permanent ErrProductNotFound", err)
+	}
+}
+
+func TestNuuvemFetchQuoteRejectsWithoutCallingUpstream(t *testing.T) {
+	cases := map[string]struct {
+		nuuvem     func(base string) *adapter.Nuuvem
+		externalID string
+		currency   string
+		wantErr    error
+	}{
+		"USD is unsupported": {newNuuvem, "hades", "USD", adapter.ErrUnsupportedCurrency},
+		"invalid slug":       {newNuuvem, "../admin", "BRL", adapter.ErrInvalidExternalID},
+		"uppercase slug":     {newNuuvem, "Hades", "BRL", adapter.ErrInvalidExternalID},
+		"disabled": {func(base string) *adapter.Nuuvem { return newNuuvem(base).WithEnabled(false) },
+			"hades", "BRL", adapter.ErrStorefrontDisabled},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			base, calls := searchUpstream(t, nil, http.StatusOK, "application/json", nuuvemCatalog(), nil)
+			_, err := tc.nuuvem(base).FetchQuote(context.Background(), tc.externalID, tc.currency)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("FetchQuote() error = %v, want %v", err, tc.wantErr)
+			}
+			var transient *adapter.TransientError
+			if errors.As(err, &transient) {
+				t.Errorf("FetchQuote() error %v is transient, want permanent", err)
+			}
+			if calls.Load() != 0 {
+				t.Errorf("upstream calls = %d, want 0", calls.Load())
+			}
+		})
+	}
+}
+
+func TestNuuvemFetchQuoteRejectsInvalidMatchedProduct(t *testing.T) {
+	cases := map[string]struct {
+		product string
+		wantErr error
+	}{
+		"currency mismatch": {`{"slug":"hades","name":"Hades","currency":"USD","regular_price":"5.00","price":"5.00"}`, adapter.ErrCurrencyMismatch},
+		"comma decimal":     {nuuvemProduct("hades", "Hades", "19,99", "19,99"), adapter.ErrInvalidPrice},
+		"float noise":       {nuuvemProduct("hades", "Hades", "19.999", "19.999"), adapter.ErrInvalidPrice},
+		"final above base":  {nuuvemProduct("hades", "Hades", "5.00", "9.00"), adapter.ErrUnexpectedResponse},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			base, _ := searchUpstream(t, nil, http.StatusOK, "application/json", nuuvemCatalog(tc.product), nil)
+			_, err := newNuuvem(base).FetchQuote(context.Background(), "hades", "BRL")
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("FetchQuote() error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// HTML anti-bot challenges are permanent per attempt (never parsed as data); HTTP 403 blocks,
+// 429 and 5xx are transient so the runner backs off and only this listing fails.
+func TestNuuvemFetchQuoteFailureModes(t *testing.T) {
+	cases := commonSearchFailures()
+	cases["HTTP 429 carries Retry-After"] = searchFailureCase{
+		status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "7"},
+		wantErr: adapter.ErrRateLimited, wantTransient: true,
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			base, calls := searchUpstream(t, nil, tc.status, tc.contentType, tc.body, tc.headers)
+			_, err := newNuuvem(base).FetchQuote(context.Background(), "hades", "BRL")
+			assertSearchFailure(t, tc, base, calls, err)
+			var transient *adapter.TransientError
+			if tc.headers["Retry-After"] == "7" && (!errors.As(err, &transient) || transient.RetryAfter != 7*time.Second) {
+				t.Errorf("FetchQuote() error = %v, want RetryAfter 7s", err)
+			}
+		})
+	}
+}

@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"cloud.google.com/go/pubsub/v2/pstest"
+
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/config"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/domain"
 )
 
 type syncBuffer struct {
@@ -132,6 +135,29 @@ func TestRunServesHealthzAndShutsDownGracefully(t *testing.T) {
 	for _, event := range []string{"server_started", "server_shutting_down", "collection_cycle_completed"} {
 		if !strings.Contains(logs.String(), event) {
 			t.Errorf("logs lack %s: %s", event, logs)
+		}
+	}
+}
+
+// T027: Nuuvem and Epic share one per-domain token bucket between scheduled collection and
+// on-demand search, so their combined request rate never exceeds the configured limit. Steam and
+// GOG keep separate search buckets so interactive searches are not starved by a running cycle.
+func TestNewLimitersSharesNuuvemAndEpicBucketsWithSearch(t *testing.T) {
+	cfg := config.Config{
+		SteamRateLimit:  config.RateLimit{Interval: 2 * time.Second, Burst: 2},
+		GOGRateLimit:    config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4},
+		NuuvemRateLimit: config.RateLimit{Interval: time.Second, Burst: 2},
+		EpicRateLimit:   config.RateLimit{Interval: time.Second, Burst: 2},
+	}
+	collection, search := newLimiters(cfg)
+	for _, storefront := range domain.Storefronts() {
+		if collection[storefront] == nil || search[storefront] == nil {
+			t.Fatalf("missing %s limiter: collection=%v search=%v", storefront, collection[storefront], search[storefront])
+		}
+		shared := collection[storefront] == search[storefront]
+		wantShared := storefront == domain.StorefrontNuuvem || storefront == domain.StorefrontEpic
+		if shared != wantShared {
+			t.Errorf("%s limiter shared = %v, want %v", storefront, shared, wantShared)
 		}
 	}
 }

@@ -468,3 +468,28 @@ func TestSearchLogsNeitherQueryNorRawErrors(t *testing.T) {
 		t.Errorf("logs leak the query or raw upstream errors: %s", logs)
 	}
 }
+
+// NUUVEM_ENABLED=false (Architect resolution): a BRL search across the other storefronts reports
+// Nuuvem as skipped, so the result is not a partial failure and stays cacheable for 20 minutes.
+func TestSearchDisabledNuuvemIsSkippedNotPartialFailure(t *testing.T) {
+	steam := &fakeAdapter{storefront: domain.StorefrontSteam, currencies: []string{"BRL", "USD"},
+		respond: returns(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontSteam, "10", "BRL", 1000, 500)}})}
+	nuuvem := adapter.NewNuuvem(adapter.NewHTTPClient(time.Second), "http://127.0.0.1:1").WithEnabled(false)
+	service, err := search.NewService(search.Options{
+		Adapters:          []adapter.SearchAdapter{steam, nuuvem},
+		StorefrontTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+	result, err := service.Search(context.Background(), "trace", search.Request{Query: "hades", Currency: "BRL", Limit: 5})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if s := statusOf(t, result, domain.StorefrontNuuvem, "BRL"); s.Status != domain.SearchStatusSkipped || s.Error != nil {
+		t.Errorf("disabled nuuvem/BRL status = %+v, want a clean skipped status", s)
+	}
+	if result.PartialFailure {
+		t.Error("partial_failure = true, want false: a disabled storefront is skipped, not failed")
+	}
+}

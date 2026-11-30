@@ -253,3 +253,38 @@ func TestLoadAcceptsSearchStorefrontTimeoutAtConstitutionCap(t *testing.T) {
 		t.Errorf("SearchStorefrontTimeout = %v, want 4s", cfg.SearchStorefrontTimeout)
 	}
 }
+
+// NUUVEM_ENABLED (Architect resolution of the US1 Nuuvem anti-bot escalation): off by default so
+// BRL comparisons are not marked partial_failure by a storefront that always blocks the collector.
+func TestLoadNuuvemDisabledByDefault(t *testing.T) {
+	cfg, err := config.Load(envFrom(baseEnv()))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.NuuvemEnabled {
+		t.Error("NuuvemEnabled = true, want false by default")
+	}
+}
+
+func TestLoadParsesNuuvemEnabled(t *testing.T) {
+	for raw, want := range map[string]bool{"true": true, "TRUE": true, "1": true, "false": false, "0": false} {
+		env := baseEnv()
+		env["NUUVEM_ENABLED"] = raw
+		cfg, err := config.Load(envFrom(env))
+		if err != nil {
+			t.Fatalf("Load(NUUVEM_ENABLED=%q) error = %v", raw, err)
+		}
+		if cfg.NuuvemEnabled != want {
+			t.Errorf("Load(NUUVEM_ENABLED=%q).NuuvemEnabled = %v, want %v", raw, cfg.NuuvemEnabled, want)
+		}
+	}
+}
+
+func TestLoadRejectsMalformedNuuvemEnabled(t *testing.T) {
+	env := baseEnv()
+	env["NUUVEM_ENABLED"] = "yes please"
+	_, err := config.Load(envFrom(env))
+	if err == nil || !strings.Contains(err.Error(), "NUUVEM_ENABLED") {
+		t.Errorf("Load() error = %v, want a NUUVEM_ENABLED validation error", err)
+	}
+}
