@@ -2,7 +2,7 @@
 # analytics-py: slim, non-root Python 3.12 image for Cloud Run (min-instances=0).
 
 # ---------------------------------------------------------------------------- build stage
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
 
@@ -21,7 +21,7 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
 # -------------------------------------------------------------------------- runtime stage
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 # Apply Debian security fixes not yet rolled into the base image, so the deploy.yml
 # `trivy image` gate (HIGH/CRITICAL, fixed CVEs) passes.
