@@ -1,0 +1,31 @@
+# Security Policy
+
+## Supported Versions
+
+SpawnOps is continuously deployed from the `main` branch. Security fixes are applied exclusively to the latest commit on `main`.
+
+| Version / Branch | Supported |
+| --- | --- |
+| `main` (Phase 2) | Yes |
+| Older commits / tags | No |
+
+## Reporting a Vulnerability
+
+**Please do not report security vulnerabilities through public GitHub issues.**
+
+Instead, use GitHub's private vulnerability reporting feature (**Security → Advisories → Report a vulnerability**) on this repository, and include:
+
+- A clear description of the issue and affected component (`collector-go`, `analytics-py`, `infra/terraform`, `workflows/n8n`, or CI/CD).
+- Steps to reproduce or a minimal proof of concept.
+- Potential impact and any suggested remediation.
+
+You can expect an initial acknowledgement within **72 hours** and status updates until a fix or mitigation is released.
+
+## Security Model Summary
+
+SpawnOps enforces the following controls by default (Constitution Principle IV):
+
+- **Zero static GCP credentials:** CI/CD authenticates via GitHub Actions OIDC + Workload Identity Federation (WIF), and runtime secrets are retrieved exclusively from GCP Secret Manager.
+- **Authenticated internal boundaries:** Pub/Sub push deliveries verify Google-signed OIDC tokens (signature, issuer, audience, and authorized service account); service-to-service search calls (`analytics-py` → `collector-go`) enforce Cloud Run IAM (`roles/run.invoker`); operator write endpoints require Bearer token authentication.
+- **Input & SSRF hardening:** Storefront URLs are validated against a strict per-storefront HTTPS host allowlist before persistence, and public comparison endpoints enforce per-caller sliding-window rate limiting plus short-TTL caching.
+- **Automated supply-chain & static gates:** Every PR and push to `main` runs `gitleaks`, `Trivy` (filesystem, IaC, and container images), `govulncheck`, `pip-audit`, `golangci-lint`, `ruff`, and `mypy --strict`.

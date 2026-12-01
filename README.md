@@ -34,21 +34,46 @@ It is a **100% serverless, event-driven polyglot monorepo on Google Cloud**, des
 
 ## Table of contents
 
-1. [Architecture](#architecture)
-2. [Polyglot boundaries](#polyglot-boundaries)
-3. [Data and financial invariants](#data-and-financial-invariants)
-4. [FinOps: serverless under US$ 10/month](#finops-serverless-under-us-10month)
-5. [Repository layout](#repository-layout)
-6. [Local development](#local-development)
-7. [API endpoints](#api-endpoints)
-8. [Multi-store price comparison](#multi-store-price-comparison)
-9. [n8n alert workflow](#n8n-alert-workflow)
-10. [n8n Telegram command bot](#n8n-telegram-command-bot)
-11. [Production deployment (two-stage Terraform bootstrap)](#production-deployment-two-stage-terraform-bootstrap)
-12. [Quality gates](#quality-gates)
-13. [Security model](#security-model)
-14. [Spec-driven development](#spec-driven-development)
-15. [License](#license)
+1. [Tech stack](#tech-stack)
+2. [Architecture](#architecture)
+3. [Polyglot boundaries](#polyglot-boundaries)
+4. [Data and financial invariants](#data-and-financial-invariants)
+5. [FinOps: serverless under US$ 10/month](#finops-serverless-under-us-10month)
+6. [Repository layout](#repository-layout)
+7. [Local development](#local-development)
+8. [API endpoints](#api-endpoints)
+9. [Multi-store price comparison](#multi-store-price-comparison)
+10. [n8n alert workflow](#n8n-alert-workflow)
+11. [n8n Telegram command bot](#n8n-telegram-command-bot)
+12. [Production deployment (two-stage Terraform bootstrap)](#production-deployment-two-stage-terraform-bootstrap)
+13. [Quality gates](#quality-gates)
+14. [Security model](#security-model)
+15. [Spec-driven development](#spec-driven-development)
+16. [License](#license)
+
+---
+
+## Tech stack
+
+| Layer | Technologies |
+| --- | --- |
+| Languages | Go 1.26, Python 3.12, HCL (Terraform), SQL |
+| Collector service (`collector-go`) | Go standard library (`net/http`, `log/slog`), `golang.org/x/time/rate` (per-storefront rate limiting), `golang.org/x/sync/errgroup` (bounded worker pools), `google/uuid` |
+| Analytics API (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.0 (async) + asyncpg, Alembic, structlog, httpx |
+| Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |
+| Messaging | Google Cloud Pub/Sub (OIDC push subscription, dead-letter topic) |
+| Cloud (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
+| Automation and notifications | n8n workflows, Discord, Telegram Bot API |
+| Infrastructure as Code | Terraform ≥ 1.9 (`google` provider `~> 8.12`), reusable modules |
+| Containers | Docker multi-stage builds (distroless non-root image for Go, `python:3.12-slim` for Python), Docker Compose for local development (PostgreSQL + Pub/Sub emulator) |
+| CI/CD | GitHub Actions (keyless deploy through WIF), uv (Python dependency management) |
+| Testing and quality | pytest, pytest-asyncio, pytest-cov (≥ 85% coverage), `go test -race`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
+| Security scanning | govulncheck, pip-audit, gitleaks, Trivy (filesystem, IaC and container images) |
+| Process | Spec-driven development ([Spec Kit](https://github.com/github/spec-kit)), TDD, Conventional Commits |
+
+Dependency manifests: [`services/analytics-py/pyproject.toml`](services/analytics-py/pyproject.toml)
+(locked in `uv.lock`) and [`services/collector-go/go.mod`](services/collector-go/go.mod) (checksums
+in `go.sum`).
 
 ---
 

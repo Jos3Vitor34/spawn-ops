@@ -35,21 +35,46 @@ custar **menos de US$ 10,00/mês** (projeção de US$ 0,00–1,50).
 
 ## Sumário
 
-1. [Arquitetura](#arquitetura)
-2. [Fronteiras poliglotas](#fronteiras-poliglotas)
-3. [Invariantes de dados e financeiros](#invariantes-de-dados-e-financeiros)
-4. [FinOps: serverless abaixo de US$ 10/mês](#finops-serverless-abaixo-de-us-10mês)
-5. [Estrutura do repositório](#estrutura-do-repositório)
-6. [Desenvolvimento local](#desenvolvimento-local)
-7. [Endpoints da API](#endpoints-da-api)
-8. [Comparação de preços entre lojas](#comparação-de-preços-entre-lojas)
-9. [Workflow de alertas no n8n](#workflow-de-alertas-no-n8n)
-10. [Bot de comandos do Telegram no n8n](#bot-de-comandos-do-telegram-no-n8n)
-11. [Deploy em produção (bootstrap do Terraform em duas etapas)](#deploy-em-produção-bootstrap-do-terraform-em-duas-etapas)
-12. [Quality gates](#quality-gates)
-13. [Modelo de segurança](#modelo-de-segurança)
-14. [Desenvolvimento orientado a especificação](#desenvolvimento-orientado-a-especificação)
-15. [Licença](#licença)
+1. [Stack tecnológica](#stack-tecnológica)
+2. [Arquitetura](#arquitetura)
+3. [Fronteiras poliglotas](#fronteiras-poliglotas)
+4. [Invariantes de dados e financeiros](#invariantes-de-dados-e-financeiros)
+5. [FinOps: serverless abaixo de US$ 10/mês](#finops-serverless-abaixo-de-us-10mês)
+6. [Estrutura do repositório](#estrutura-do-repositório)
+7. [Desenvolvimento local](#desenvolvimento-local)
+8. [Endpoints da API](#endpoints-da-api)
+9. [Comparação de preços entre lojas](#comparação-de-preços-entre-lojas)
+10. [Workflow de alertas no n8n](#workflow-de-alertas-no-n8n)
+11. [Bot de comandos do Telegram no n8n](#bot-de-comandos-do-telegram-no-n8n)
+12. [Deploy em produção (bootstrap do Terraform em duas etapas)](#deploy-em-produção-bootstrap-do-terraform-em-duas-etapas)
+13. [Quality gates](#quality-gates)
+14. [Modelo de segurança](#modelo-de-segurança)
+15. [Desenvolvimento orientado a especificação](#desenvolvimento-orientado-a-especificação)
+16. [Licença](#licença)
+
+---
+
+## Stack tecnológica
+
+| Camada | Tecnologias |
+| --- | --- |
+| Linguagens | Go 1.26, Python 3.12, HCL (Terraform), SQL |
+| Serviço coletor (`collector-go`) | Biblioteca padrão do Go (`net/http`, `log/slog`), `golang.org/x/time/rate` (rate limiting por loja), `golang.org/x/sync/errgroup` (worker pools limitados), `google/uuid` |
+| API de análise (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.0 (async) + asyncpg, Alembic, structlog, httpx |
+| Dados | PostgreSQL 16 (Neon serverless em produção), Google Cloud Storage (manifesto do catálogo) |
+| Mensageria | Google Cloud Pub/Sub (assinatura push com OIDC, tópico de dead-letter) |
+| Nuvem (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
+| Automação e notificações | Workflows do n8n, Discord, Telegram Bot API |
+| Infraestrutura como código | Terraform ≥ 1.9 (provider `google` `~> 8.12`), módulos reutilizáveis |
+| Contêineres | Builds Docker multi-stage (imagem distroless não-root para Go, `python:3.12-slim` para Python), Docker Compose para desenvolvimento local (PostgreSQL + emulador do Pub/Sub) |
+| CI/CD | GitHub Actions (deploy sem chaves via WIF), uv (gerenciamento de dependências Python) |
+| Testes e qualidade | pytest, pytest-asyncio, pytest-cov (cobertura ≥ 85%), `go test -race`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
+| Varredura de segurança | govulncheck, pip-audit, gitleaks, Trivy (sistema de arquivos, IaC e imagens de contêiner) |
+| Processo | Desenvolvimento orientado a especificação ([Spec Kit](https://github.com/github/spec-kit)), TDD, Conventional Commits |
+
+Manifestos de dependências: [`services/analytics-py/pyproject.toml`](services/analytics-py/pyproject.toml)
+(versões fixadas no `uv.lock`) e [`services/collector-go/go.mod`](services/collector-go/go.mod)
+(checksums no `go.sum`).
 
 ---
 

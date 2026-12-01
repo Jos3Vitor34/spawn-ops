@@ -185,8 +185,8 @@ def create_app(
             await owned_engine.dispose()
 
     app = FastAPI(
-        title="SpawnOps Analytics & Deal Intelligence API",
-        version="1.0.0",
+        title="SpawnOps Analytics, Price Comparison & Deal Intelligence API",
+        version="2.0.0",
         lifespan=lifespan,
     )
     app.state.settings = settings
