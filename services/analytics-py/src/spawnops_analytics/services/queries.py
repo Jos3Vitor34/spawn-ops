@@ -70,7 +70,7 @@ def history_statement(
     game_id: uuid.UUID,
     storefront: StorefrontSlug | None,
     currency: CurrencyCode | None,
-) -> Select[Any]:
+) -> Select[*tuple[Any, ...]]:
     """Chronological snapshots of one game with the per-(listing_id, currency) minimum.
 
     The storefront/currency filters only remove whole partitions, so each remaining listing's
@@ -105,7 +105,7 @@ def history_statement(
     return statement
 
 
-def historical_low_statement() -> Select[Any]:
+def historical_low_statement() -> Select[uuid.UUID, str, int]:
     """All-time low per listing and currency over ``available`` snapshots (partial index)."""
     return (
         select(
