@@ -78,6 +78,13 @@ def _schema(document: dict[str, Any], name: str) -> dict[str, Any]:
     return found
 
 
+def test_openapi_metadata_matches_the_contract(
+    contract: dict[str, Any], generated: dict[str, Any]
+) -> None:
+    assert generated["info"]["title"] == contract["info"]["title"]
+    assert generated["info"]["version"] == contract["info"]["version"]
+
+
 def test_operations_match_the_contract(contract: dict[str, Any], generated: dict[str, Any]) -> None:
     expected, actual = set(_operations(contract)), set(_operations(generated))
 

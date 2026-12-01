@@ -1,0 +1,80 @@
+# Automated supply-chain updates across all SpawnOps ecosystems.
+# Weekly cadence with minor/patch grouping keeps PR volume low while ensuring
+# SHA-pinned Actions, Go/Python dependencies, Docker base images and Terraform
+# providers stay ahead of CI security gates (govulncheck, pip-audit, Trivy).
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "gomod"
+    directory: "/services/collector-go"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(collector-go)"
+    groups:
+      go-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "uv"
+    directory: "/services/analytics-py"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(analytics-py)"
+    groups:
+      python-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "docker"
+    directory: "/services/collector-go"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(collector-go)"
+
+  - package-ecosystem: "docker"
+    directory: "/services/analytics-py"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(analytics-py)"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/terraform/environments/prod"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(terraform)"
+    groups:
+      terraform-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"

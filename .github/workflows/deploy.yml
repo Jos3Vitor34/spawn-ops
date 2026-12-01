@@ -222,3 +222,20 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Post-deploy smoke check
+        run: |
+          for service in "$ANALYTICS_SERVICE" "$COLLECTOR_SERVICE"; do
+            ready=$(gcloud run services describe "$service" --region "$GCP_REGION" --format=json \
+              | jq -r '.status.conditions[]? | select(.type=="Ready") | .status')
+            echo "${service}: Ready=${ready}"
+            if [ "$ready" != "True" ]; then
+              echo "::error::${service} is not Ready after deploy."
+              exit 1
+            fi
+          done
+
+          analytics_url=$(gcloud run services describe "$ANALYTICS_SERVICE" --region "$GCP_REGION" --format='value(status.url)')
+          response=$(curl --fail --silent --show-error --max-time 15 --retry 3 --retry-delay 2 "${analytics_url}/health")
+          echo "analytics-py /health: ${response}"
+          jq -e '.status == "ok"' <<<"$response" > /dev/null
