@@ -4,7 +4,7 @@ info:
   version: 2.0.0
   description: >
     REST API and internal Pub/Sub Push consumer for SpawnOps (`services/analytics-py/`).
-    Read-only endpoints (including `/healthz` and rate-limited `/api/v1/prices/compare`) are publicly
+    Read-only endpoints (including `/healthz`, `/health`, and rate-limited `/api/v1/prices/compare`) are publicly
     accessible; catalog mutations, `/api/v1/catalog/watch`, and delivery acknowledgments require
     Operator Bearer authentication; Pub/Sub Push ingestion requires Google-signed OIDC JWT.
     All monetary values are integer minor currency units (cents) strictly isolated by ISO 4217 currency.
@@ -314,6 +314,10 @@ components:
         fetched_at:
           type: string
           format: date-time
+        error_message:
+          type: ["string", "null"]
+          maxLength: 500
+          description: Optional sanitized notice when one or more storefronts failed or timed out during live comparison.
     CrossStoreContextResponse:
       type: object
       required:
@@ -462,6 +466,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+  /health:
+    get:
+      summary: Public liveness probe alias (Cloud Run front end reserves /healthz)
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
   /api/v1/prices/compare:
     get:
       summary: On-demand multi-store price comparison with currency isolation
@@ -545,6 +559,22 @@ paths:
   /api/v1/games:
     get:
       summary: List tracked games and their storefront listings (Phase 1 parity)
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ListingStatus"
+        - name: storefront
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/StorefrontSlug"
+        - name: currency
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CurrencyCode"
       responses:
         "200":
           description: List of tracked games
@@ -651,9 +681,14 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: storefront
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/StorefrontSlug"
         - name: currency
           in: query
-          required: true
+          required: false
           schema:
             $ref: "#/components/schemas/CurrencyCode"
       responses:
@@ -663,16 +698,24 @@ paths:
           description: Game not found
   /api/v1/deals:
     get:
-      summary: List active discounted listings strictly filtered by currency (Phase 1 parity)
+      summary: List active discounted listings strictly grouped by currency (Phase 1 parity)
       parameters:
         - name: currency
           in: query
-          required: true
+          required: false
           schema:
             $ref: "#/components/schemas/CurrencyCode"
+        - name: min_discount
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 1
       responses:
         "200":
-          description: Active discounted deals in the requested currency
+          description: Active discounted deals grouped by currency
   /api/v1/alerts:
     get:
       summary: List recent price alerts including cross-store context and per-channel delivery state
@@ -703,6 +746,11 @@ paths:
     get:
       summary: Poll dispatchable alerts excluding deliveries in retry backoff or dead_letter (FR-016)
       parameters:
+        - name: channel
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/DeliveryChannel"
         - name: limit
           in: query
           required: false
