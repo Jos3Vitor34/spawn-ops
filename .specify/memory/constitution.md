@@ -1,11 +1,11 @@
 <!--
 Sync Impact Report
-- Version change: 1.1.0 → 1.1.1
+- Version change: 1.1.1 → 1.2.0
 - Modified principles:
-  - I. Polyglot Architecture & Asynchronous Decoupling (added Alembic for schema migrations; clarified Cloud Scheduler vs. n8n trigger boundary)
-  - II. Data Contract & Financial Integrity (added mandatory ISO 4217 currency field and prohibited cross-currency comparisons)
-  - III. FinOps & Cloud-Native Serverless on GCP (specified external serverless PostgreSQL tier such as Neon instead of always-on Cloud SQL)
-  - V. Quality, Observability & Maintainability (added govulncheck ./... to Go CI security gates)
+  - I. Polyglot Architecture & Asynchronous Decoupling (added narrow, bounded, authenticated read-only synchronous search exception from analytics-py to collector-go strictly for on-demand comparison cache misses; preserved 100% asynchronous Pub/Sub decoupling for scheduled ingestion and prohibited collector-go → analytics-py sync calls; clarified interactive Telegram command orchestration in n8n)
+  - IV. Security & DevSecOps (extended internal endpoint auth rule to cover IAM/OIDC-authenticated service-to-service search calls and required per-caller rate limiting on public endpoints that can trigger live upstream lookups)
+- Modified sections:
+  - Technology Stack & Repository Boundaries (reflected read-only on-demand search on collector-go and owner-restricted interactive Telegram commands in workflows/n8n/)
 - Added sections: None
 - Removed sections: None
 - Follow-up TODOs: None
@@ -19,12 +19,15 @@ Sync Impact Report
 
 SpawnOps MUST enforce strict language, runtime, and communication boundaries across its monorepo so that each workload runs on the runtime best suited to its operational profile without tight coupling:
 
-- **Concurrent HTTP Collection (Go 1.23+)**: All external HTTP scraping and price collection MUST be implemented exclusively in Go 1.23+ under `services/collector-go/`. Collectors MUST use bounded worker pools, per-domain rate limiters, and exponential backoff with jitter for transient failures.
-- **Analytical Domain, Persistence & REST API (Python 3.12+)**: All analytical domain logic, relational persistence, database schema migrations, and public/internal REST APIs MUST be implemented exclusively in Python 3.12+ under `services/analytics-py/` using FastAPI, Pydantic v2, asynchronous SQLAlchemy 2.0, and Alembic.
-- **Asynchronous Event-Driven Messaging**: Communication between `services/collector-go/` and `services/analytics-py/` MUST occur exclusively asynchronously through Google Cloud Pub/Sub using the `raw-game-prices` topic paired with the `raw-game-prices-dlq` dead-letter topic. Direct synchronous HTTP coupling between `collector-go` and `analytics-py` is strictly PROHIBITED.
-- **Decoupled Triggers, Orchestration & Notifications**: Periodic collection triggers MUST be managed by GCP Cloud Scheduler, while multi-step alert orchestration and outbound user notifications (Discord and Telegram) MUST be decoupled into n8n workflows versioned as declarative JSON files under `workflows/n8n/`.
+- **Concurrent HTTP Collection & Search (Go 1.23+)**: All external HTTP scraping, scheduled price collection, and on-demand multi-store catalog search MUST be implemented exclusively in Go 1.23+ under `services/collector-go/`. Collectors MUST use bounded worker pools, per-domain rate limiters, per-host timeouts, and exponential backoff with jitter for transient failures.
+- **Analytical Domain, Persistence & REST API (Python 3.12+)**: All analytical domain logic, relational persistence, database schema migrations, comparison caching, and public/internal REST APIs MUST be implemented exclusively in Python 3.12+ under `services/analytics-py/` using FastAPI, Pydantic v2, asynchronous SQLAlchemy 2.0, and Alembic.
+- **Asynchronous Event-Driven Ingestion & Bounded Synchronous Search Exception**:
+  - All scheduled price collection, price-snapshot ingestion, and alert-triggering communication between `services/collector-go/` and `services/analytics-py/` MUST occur exclusively asynchronously through Google Cloud Pub/Sub using the `raw-game-prices` topic paired with the `raw-game-prices-dlq` dead-letter topic.
+  - `collector-go` MUST NEVER call `analytics-py` synchronously over HTTP.
+  - **Narrow Read-Only Search Exception**: `analytics-py` MAY issue a bounded, read-only synchronous HTTP query to `collector-go` (`GET /internal/v1/search`) exclusively on cache miss for on-demand multi-store price comparison, provided all of the following guardrails are enforced: (1) authenticated service-to-service Cloud Run IAM/OIDC invocation (`roles/run.invoker`), (2) strict per-storefront timeout (<= 4 seconds) with graceful partial-result degradation on timeout or rate throttling, (3) short-TTL comparison caching (20 minutes) paired with per-caller rate limiting on the public comparison surface, and (4) zero state mutation or Pub/Sub ingestion side effects during search. All other direct synchronous HTTP coupling between `collector-go` and `analytics-py` remains strictly PROHIBITED.
+- **Decoupled Triggers, Orchestration & Notifications**: Periodic collection triggers MUST be managed by GCP Cloud Scheduler, while multi-step alert orchestration, outbound user notifications (Discord and Telegram), and owner-restricted interactive Telegram command workflows MUST be decoupled into n8n workflows versioned as declarative JSON files under `workflows/n8n/`.
 
-**Rationale**: Isolating high-concurrency I/O in Go, rich domain modeling and schema evolution in Python, and event buffering in Pub/Sub prevents cascading failures, enables independent scaling, and keeps periodic collection triggers and external notification channels cleanly separated from core data ingestion.
+**Rationale**: Isolating high-concurrency I/O in Go, rich domain modeling and schema evolution in Python, and event buffering in Pub/Sub prevents cascading failures and enables independent scaling. Allowing a single, strictly bounded, IAM-authenticated read-only search path on comparison cache miss delivers low-latency interactive multi-store comparison without compromising the asynchronous durability of scheduled price ingestion or alert pipelines.
 
 ### II. Data Contract & Financial Integrity (NON-NEGOTIABLE)
 
@@ -49,9 +52,9 @@ SpawnOps MUST operate as a cost-disciplined, 100% serverless architecture anchor
 Security controls MUST be built into CI/CD, infrastructure, and runtime service boundaries by default:
 
 - **Zero Static Credentials**: Hardcoded credentials, API tokens, and static Service Account JSON keys are strictly PROHIBITED in source code, configuration files, containers, and CI secrets. CI/CD authentication to GCP MUST use GitHub Actions with Workload Identity Federation (WIF), and runtime secrets MUST be retrieved exclusively from GCP Secret Manager.
-- **Authenticated Internal Endpoints & Strict Validation**: Internal Cloud Run endpoints receiving Pub/Sub Push deliveries MUST validate Google-signed OIDC tokens (verifying signature, issuer, audience, and authorized service account). All incoming payloads and business rules MUST be enforced via strict schema validation before any state mutation.
+- **Authenticated Internal Endpoints & Strict Validation**: Internal Cloud Run endpoints receiving Pub/Sub Push deliveries MUST validate Google-signed OIDC tokens (verifying signature, issuer, audience, and authorized service account). Internal Cloud Run endpoints invoked service-to-service (including `collector-go` collection and on-demand search endpoints) MUST require Cloud Run IAM / Google-signed OIDC authentication (`roles/run.invoker`). Public endpoints capable of triggering live upstream storefront lookups MUST enforce per-caller rate limiting alongside short-TTL caching. All incoming payloads and business rules MUST be enforced via strict schema validation before any state mutation.
 
-**Rationale**: Keyless WIF authentication and OIDC-verified push subscriptions eliminate long-lived credential leakage vectors and prevent unauthorized event injection into internal analytics endpoints.
+**Rationale**: Keyless WIF authentication, OIDC/IAM-verified internal endpoints, and per-caller rate limiting eliminate long-lived credential leakage vectors, prevent unauthorized event injection, and protect upstream storefronts and serverless quotas from abuse.
 
 ### V. Quality, Observability & Maintainability (NON-NEGOTIABLE)
 
@@ -78,10 +81,10 @@ SpawnOps MUST maintain strict linguistic consistency across technical artifacts,
 
 The SpawnOps monorepo MUST adhere to the following canonical layout and stack constraints:
 
-- `services/collector-go/`: Go 1.23+ concurrent HTTP collector (worker pools, per-domain rate limiting, exponential backoff, `log/slog` JSON logs, Pub/Sub publisher).
-- `services/analytics-py/`: Python 3.12+ analytics domain and REST API (FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic migrations, serverless PostgreSQL such as Neon, `structlog` JSON logs, OIDC-protected Pub/Sub Push consumer).
-- `workflows/n8n/`: Declarative n8n workflow JSON definitions for multi-step alert orchestration and Discord/Telegram notifications.
-- `infra/terraform/`: Terraform modules and environment configurations for all GCP serverless resources (Cloud Run `min-instances=0`, Cloud Scheduler for periodic collection triggers, Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`, Secret Manager, WIF, and least-privilege IAM).
+- `services/collector-go/`: Go 1.23+ concurrent HTTP collector and search service (worker pools, per-domain rate limiting, exponential backoff, `log/slog` JSON logs, Pub/Sub publisher, IAM/OIDC-authenticated read-only on-demand multi-store search).
+- `services/analytics-py/`: Python 3.12+ analytics domain and REST API (FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic migrations, serverless PostgreSQL such as Neon, `structlog` JSON logs, OIDC-protected Pub/Sub Push consumer, short-TTL comparison cache).
+- `workflows/n8n/`: Declarative n8n workflow JSON definitions for multi-step alert orchestration, outbound Discord/Telegram notifications, and owner-restricted interactive Telegram commands.
+- `infra/terraform/`: Terraform modules and environment configurations for all GCP serverless resources (Cloud Run `min-instances=0`, Cloud Scheduler for periodic collection triggers, Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`, Artifact Registry retention policies, Secret Manager, WIF, and least-privilege IAM).
 - **Licensing & Docs**: Root `LICENSE` MUST contain Apache 2.0; root public documentation MUST maintain `README.md` (EN) and `README.pt-BR.md` (PT-BR) in parity.
 
 ## Development Workflow & Quality Gates
@@ -109,4 +112,4 @@ This constitution supersedes all informal practices, ad-hoc scripts, and conveni
   - `MINOR`: Addition of a new principle/section or material expansion of governance requirements.
   - `PATCH`: Clarifications, wording improvements, or non-semantic refinements.
 
-**Version**: 1.1.1 | **Ratified**: 2026-11-22 | **Last Amended**: 2026-11-23
+**Version**: 1.2.0 | **Ratified**: 2026-11-22 | **Last Amended**: 2026-11-30

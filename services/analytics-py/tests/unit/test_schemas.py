@@ -10,11 +10,12 @@ import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from spawnops_analytics.schemas import common
 from spawnops_analytics.schemas.catalog import (
     CreateGameRequest,
     CreateListingRequest,
@@ -320,6 +321,96 @@ def test_invalid_create_listing_request(mode: Mode, overrides: dict[str, Any]) -
         _validate(CreateListingRequest, _listing(**overrides), mode)
 
 
+# Strict HTTPS per-storefront store_url allowlist (T036, FR-019, data-model.md §4.B).
+ALLOWLISTED_URLS: dict[str, str] = {
+    "steam": "https://store.steampowered.com/app/1245620/",
+    "gog": "https://www.gog.com/en/game/the_witcher_3",
+    "nuuvem": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+    "epic": "https://store.epicgames.com/p/hades",
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("storefront", "url"), sorted(ALLOWLISTED_URLS.items()))
+def test_create_listing_accepts_allowlisted_https_store_url(
+    mode: Mode, storefront: str, url: str
+) -> None:
+    request = _validate(CreateListingRequest, _listing(storefront=storefront, store_url=url), mode)
+
+    assert isinstance(request, CreateListingRequest)
+    assert request.store_url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("HTTPS://store.steampowered.com/app/1/", id="uppercase-scheme"),
+        pytest.param("https://Store.SteamPowered.com/app/1/", id="mixed-case-host"),
+        pytest.param("https://store.steampowered.com/app/1/?l=brazilian#top", id="query"),
+    ],
+)
+def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: str) -> None:
+    assert CreateListingRequest.model_validate(_listing(store_url=url)).store_url == url
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("storefront", "url"),
+    [
+        pytest.param("steam", "http://store.steampowered.com/app/1/", id="http-downgrade"),
+        pytest.param("nuuvem", "http://www.nuuvem.com/br-pt/item/x", id="http-downgrade-nuuvem"),
+        pytest.param(
+            "steam", "https://store.steampowered.com.evil.com/app/1/", id="spoofed-suffix"
+        ),
+        pytest.param(
+            "nuuvem", "https://store.steampowered.com.evil.com/item/x", id="spoofed-cross"
+        ),
+        pytest.param("steam", "https://evilstore.steampowered.com/app/1/", id="spoofed-prefix"),
+        pytest.param("steam", "https://steampowered.com/app/1/", id="parent-domain"),
+        pytest.param("gog", "https://gog.com/en/game/x", id="bare-domain"),
+        pytest.param("steam", "https://store.steampowered.com./app/1/", id="trailing-dot"),
+        pytest.param("steam", "https://user:pw@store.steampowered.com/app/1/", id="userinfo"),
+        pytest.param("steam", "https://store.steampowered.com@evil.com/app/1/", id="userinfo-host"),
+        pytest.param("steam", "https://store.steampowered.com:8443/app/1/", id="custom-port"),
+        pytest.param("steam", "https://store.steampowered.com:443/app/1/", id="explicit-port"),
+        pytest.param("gog", "https://store.steampowered.com/app/1/", id="cross-storefront-gog"),
+        pytest.param("epic", "https://www.nuuvem.com/br-pt/item/x", id="cross-storefront-epic"),
+        pytest.param("steam", "https://store.epicgames.com/p/hades", id="cross-storefront-steam"),
+        pytest.param("nuuvem", "https://www.gog.com/en/game/x", id="cross-storefront-nuuvem"),
+        pytest.param("steam", "https://store.steampowered.com", id="missing-path"),
+        pytest.param("steam", "https://store.steampowered.com/", id="root-path"),
+        pytest.param("steam", "javascript://store.steampowered.com/app/1", id="javascript"),
+        pytest.param("steam", "ftp://store.steampowered.com/app/1/", id="ftp"),
+        # urlsplit silently drops tab/CR/LF and strips leading C0/space, so these must be
+        # rejected explicitly: collector-go's url.Parse refuses some of them (failing the whole
+        # manifest) and the n8n dispatcher skips alerts whose URL contains whitespace.
+        pytest.param("steam", " https://store.steampowered.com/app/1/", id="leading-space"),
+        pytest.param("steam", "https://store.steampowered.com/app/1/ ", id="trailing-space"),
+        pytest.param("steam", "\x01https://store.steampowered.com/app/1/", id="leading-c0"),
+        pytest.param("steam", "https://store.steam\tpowered.com/app/1/", id="tab-in-host"),
+        pytest.param("steam", "https://store.steampowered.com/app/1/\n", id="trailing-newline"),
+        pytest.param("steam", "https://store.steampowered.com/app/1\r/", id="cr-in-path"),
+        pytest.param("steam", "https://store.steampowered.com/app/1\x7f", id="del"),
+        pytest.param("steam", "https://store.steampowered.com/app/\u202e1", id="rtl-override"),
+        pytest.param("steam", "https://store.steampowered.com/app/\u00e91", id="non-ascii"),
+    ],
+)
+def test_create_listing_rejects_non_allowlisted_store_url(
+    mode: Mode, storefront: str, url: str
+) -> None:
+    with pytest.raises(ValidationError, match=r"allowlisted|URL"):
+        _validate(CreateListingRequest, _listing(storefront=storefront, store_url=url), mode)
+
+
+def test_create_game_rejects_nested_listing_with_non_allowlisted_store_url() -> None:
+    payload = {
+        "title": "Cyberpunk 2077",
+        "listings": [_listing(), _listing(storefront="gog", store_url=ALLOWLISTED_URLS["steam"])],
+    }
+    with pytest.raises(ValidationError, match="allowlisted"):
+        CreateGameRequest.model_validate(payload)
+
+
 def test_create_listing_target_price_is_optional_and_nullable() -> None:
     assert CreateListingRequest.model_validate(_listing()).target_price_cents is None
     assert (
@@ -406,6 +497,18 @@ def test_invalid_delivery_ack(mode: Mode, payload: dict[str, Any]) -> None:
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
 
 
+def _delivery(**overrides: Any) -> dict[str, Any]:
+    return {
+        "id": uuid.uuid4(),
+        "channel": "discord",
+        "status": "pending",
+        "attempt_count": 0,
+        "max_attempts": 5,
+        "updated_at": NOW,
+        **overrides,
+    }
+
+
 class _Row:
     """Attribute bag standing in for an ORM row (``from_attributes``)."""
 
@@ -454,11 +557,17 @@ def test_alert_response_requires_non_empty_known_rules() -> None:
         "is_historical_low": True,
         "triggered_rules": ["all_time_low", "major_discount_drop"],
         "store_url": "https://store.steampowered.com/app/1245620/",
-        "deliveries": [{"channel": "discord", "status": "pending", "attempt_count": 0}],
+        "cross_store_context": None,
+        "deliveries": [_delivery()],
         "created_at": NOW,
     }
     alert = PriceAlertResponse.model_validate(base)
     assert isinstance(alert.deliveries[0], AlertDeliveryResponse)
+
+    # cross_store_context is required by the contract, even when null (Phase 2 FR-011).
+    without_context = {key: value for key, value in base.items() if key != "cross_store_context"}
+    with pytest.raises(ValidationError):
+        PriceAlertResponse.model_validate(without_context)
 
     for rules in ([], ["cheap"]):
         with pytest.raises(ValidationError):
@@ -563,3 +672,65 @@ def test_nul_characters_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError, match="NUL"):
         _validate(model, payload, mode)
+
+
+# --------------------------------------------------------------------------- Phase 2 enums (T006)
+
+
+def test_phase2_shared_enums_match_analytics_api_contract() -> None:
+    """``contracts/analytics-api.openapi.yaml`` v2.0.0 enum values, verbatim."""
+    assert get_args(common.DeliveryStatus) == ("pending", "delivered", "failed", "dead_letter")
+    assert get_args(common.StorefrontSearchStatusCode) == (
+        "ok",
+        "timeout",
+        "rate_limited",
+        "error",
+        "skipped",
+    )
+    assert get_args(common.SupportedCompareCurrency) == ("BRL", "USD")
+    assert get_args(common.StorefrontSlug) == ("steam", "gog", "nuuvem", "epic")
+
+
+@pytest.mark.parametrize("value", ["usd", "EUR", "ALL", ""])
+def test_supported_compare_currency_rejects_other_codes(value: str) -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(common.SupportedCompareCurrency).validate_python(value)
+
+
+def test_dead_letter_delivery_status_is_serializable_in_alert_responses() -> None:
+    delivery = AlertDeliveryResponse.model_validate(
+        _delivery(channel="telegram", status="dead_letter", attempt_count=5)
+    )
+    assert delivery.status == "dead_letter"
+    assert delivery.next_retry_at is None
+
+
+def test_alert_delivery_response_exposes_retry_governance_fields() -> None:
+    """T040: contract ``AlertDeliveryResponse`` requires id, max_attempts and updated_at."""
+    retry_at = datetime(2026, 11, 23, 12, 5, tzinfo=UTC)
+    delivery = AlertDeliveryResponse.model_validate(
+        _delivery(status="failed", attempt_count=1, next_retry_at=retry_at)
+    )
+    assert (delivery.max_attempts, delivery.next_retry_at) == (5, retry_at)
+    assert set(AlertDeliveryResponse.model_fields) == {
+        "id",
+        "channel",
+        "status",
+        "attempt_count",
+        "max_attempts",
+        "next_retry_at",
+        "last_error",
+        "delivered_at",
+        "updated_at",
+    }
+    for required in ("id", "max_attempts", "updated_at"):
+        payload = {key: value for key, value in _delivery().items() if key != required}
+        with pytest.raises(ValidationError):
+            AlertDeliveryResponse.model_validate(payload)
+    with pytest.raises(ValidationError):
+        AlertDeliveryResponse.model_validate(_delivery(max_attempts=0))
+
+
+def test_delivery_ack_still_accepts_only_delivered_or_failed() -> None:
+    with pytest.raises(ValidationError):
+        DeliveryAckRequest.model_validate({"status": "dead_letter"})

@@ -3,15 +3,19 @@
 // (Constitution Principle II): decimal strings go through ParseDecimalPriceToCents.
 //
 // SSRF hardening: adapters only ever contact their fixed storefront base URL, interpolate
-// strictly validated numeric product IDs, and never follow redirects. Catalog store URLs are
-// copied into events but never fetched. Errors never include request URLs or headers.
+// strictly validated product IDs (numeric IDs for Steam/GOG, lowercase slugs for Nuuvem/Epic),
+// and never follow redirects. Catalog store URLs are copied into events but never fetched, and
+// canonical store URLs are only ever built on the fixed per-storefront host allowlist.
+// Errors never include request URLs or headers.
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,6 +41,16 @@ type StoreAdapter interface {
 	FetchQuote(ctx context.Context, externalID, currency string) (Quote, error)
 }
 
+// SearchAdapter runs a bounded, read-only on-demand catalog search on one storefront
+// (GET /internal/v1/search). Search returns at most limit offers, all in currency, with
+// integer-cent prices; it never mutates state or publishes events. A storefront that cannot
+// price in a currency reports SupportsCurrency(currency) == false and is skipped, not failed.
+type SearchAdapter interface {
+	Storefront() domain.Storefront
+	SupportsCurrency(currency string) bool
+	Search(ctx context.Context, query, currency string, limit int) ([]domain.SearchOffer, error)
+}
+
 // Permanent (non-retryable) adapter failures.
 var (
 	ErrInvalidPrice        = errors.New("invalid decimal price")
@@ -44,6 +58,8 @@ var (
 	ErrInvalidExternalID   = errors.New("invalid storefront external_id")
 	ErrUnexpectedResponse  = errors.New("unexpected storefront response")
 	ErrCurrencyMismatch    = errors.New("storefront returned a different currency")
+	ErrStorefrontDisabled  = errors.New("storefront disabled by configuration")
+	ErrProductNotFound     = errors.New("storefront product not found in search results")
 )
 
 // Causes wrapped by TransientError.
@@ -77,6 +93,48 @@ const (
 )
 
 var decimalPricePattern = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,2})?$`)
+
+// slugPattern is the Nuuvem / Epic Games Store product slug (research.md R-002).
+var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,127}$`)
+
+// canonicalStorePaths are the data-model.md §4.B fallback URL path prefixes; the host always
+// comes from domain.StorefrontHost.
+var canonicalStorePaths = map[domain.Storefront]string{
+	domain.StorefrontSteam:  "/app/",
+	domain.StorefrontGOG:    "/en/game/",
+	domain.StorefrontNuuvem: "/br-pt/item/",
+	domain.StorefrontEpic:   "/p/",
+}
+
+// ValidSlug reports whether s is a lowercase storefront product slug: ASCII letters, digits
+// and dashes only, starting with a letter or digit, at most 128 characters.
+func ValidSlug(s string) bool { return slugPattern.MatchString(s) }
+
+// ValidExternalID reports whether externalID has the product ID format of storefront:
+// numeric app IDs for Steam, numeric product IDs for GOG, slugs for Nuuvem and Epic.
+func ValidExternalID(storefront domain.Storefront, externalID string) bool {
+	switch storefront {
+	case domain.StorefrontSteam:
+		return steamAppIDPattern.MatchString(externalID)
+	case domain.StorefrontGOG:
+		return gogProductIDPattern.MatchString(externalID)
+	case domain.StorefrontNuuvem, domain.StorefrontEpic:
+		return ValidSlug(externalID)
+	default:
+		return false
+	}
+}
+
+// CanonicalStoreURL builds the canonical HTTPS product page URL on the storefront's
+// allowlisted host. externalID is validated first, so it can never alter the host or path.
+func CanonicalStoreURL(storefront domain.Storefront, externalID string) (string, error) {
+	host, hostOK := domain.StorefrontHost(storefront)
+	prefix, pathOK := canonicalStorePaths[storefront]
+	if !hostOK || !pathOK || !ValidExternalID(storefront, externalID) {
+		return "", fmt.Errorf("%w: cannot build a canonical store URL", ErrInvalidExternalID)
+	}
+	return (&url.URL{Scheme: "https", Host: host, Path: prefix + externalID}).String(), nil
+}
 
 // ParseDecimalPriceToCents converts a plain decimal string such as "49.99" into int64 cents
 // with exact integer arithmetic. Signs, separators, currency symbols, exponents, whitespace,
@@ -146,34 +204,110 @@ func get(ctx context.Context, client *http.Client, endpoint string) (int, []byte
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: cannot build request", ErrUnexpectedResponse)
 	}
+	status, _, body, err := do(ctx, client, req)
+	return status, body, err
+}
+
+// do sends req with the explicit identification headers and returns the status, media type and
+// (size-capped) body. HTTP 429, 5xx and transport failures become *TransientError.
+func do(ctx context.Context, client *http.Client, req *http.Request) (int, string, []byte, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, transportError(ctx, err)
+		return 0, "", nil, transportError(ctx, err)
 	}
 	defer resp.Body.Close()
 
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return resp.StatusCode, nil, &TransientError{
+		return resp.StatusCode, "", nil, &TransientError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 			Err:        ErrRateLimited,
 		}
 	case resp.StatusCode >= http.StatusInternalServerError:
-		return resp.StatusCode, nil, &TransientError{StatusCode: resp.StatusCode, Err: ErrUpstreamUnavailable}
+		return resp.StatusCode, "", nil, &TransientError{StatusCode: resp.StatusCode, Err: ErrUpstreamUnavailable}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return resp.StatusCode, nil, transportError(ctx, err)
+		return resp.StatusCode, "", nil, transportError(ctx, err)
 	}
 	if len(body) > maxResponseBytes {
-		return resp.StatusCode, nil, fmt.Errorf("%w: body exceeds %d bytes", ErrUnexpectedResponse, maxResponseBytes)
+		return resp.StatusCode, "", nil, fmt.Errorf("%w: body exceeds %d bytes", ErrUnexpectedResponse, maxResponseBytes)
 	}
-	return resp.StatusCode, body, nil
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	return resp.StatusCode, mediaType, body, nil
+}
+
+// searchBody sends an on-demand search request and returns the body of a successful JSON
+// response. An HTTP 403 (anti-bot block) is reported as throttling (ErrRateLimited); any other
+// non-200 status, and any non-JSON body (e.g. an HTML challenge page), is ErrUnexpectedResponse.
+func searchBody(ctx context.Context, client *http.Client, req *http.Request) ([]byte, error) {
+	status, mediaType, body, err := do(ctx, client, req)
+	switch {
+	case err != nil:
+		return nil, err
+	case status == http.StatusForbidden:
+		return nil, &TransientError{StatusCode: status, Err: ErrRateLimited}
+	case status != http.StatusOK:
+		return nil, fmt.Errorf("%w: HTTP %d", ErrUnexpectedResponse, status)
+	case !isJSONBody(mediaType, body):
+		return nil, fmt.Errorf("%w: non-JSON response", ErrUnexpectedResponse)
+	}
+	return body, nil
+}
+
+// isJSONBody accepts a JSON object body whose media type (when present) is JSON.
+func isJSONBody(mediaType string, body []byte) bool {
+	if mediaType != "" && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+		return false
+	}
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+// quoteFromCents builds an available Quote from integer minor units, rejecting negative,
+// out-of-range or inverted (final above base) prices. The discount is derived exactly.
+func quoteFromCents(base, final int64) (Quote, error) {
+	if base < 0 || base > domain.MaxPriceCents || final < 0 || final > base {
+		return Quote{}, fmt.Errorf("%w: inconsistent price", ErrUnexpectedResponse)
+	}
+	return Quote{
+		BasePriceCents:  base,
+		FinalPriceCents: final,
+		DiscountPercent: domain.DiscountPercent(base, final),
+		Availability:    domain.AvailabilityAvailable,
+	}, nil
+}
+
+// slugKeywords turns a product slug into search keywords ("hollow-knight" -> "hollow knight").
+func slugKeywords(slug string) string { return strings.ReplaceAll(slug, "-", " ") }
+
+// searchLimit clamps a requested per-storefront offer count to [1, MaxSearchOffersPerStorefront].
+func searchLimit(limit int) int {
+	return max(1, min(limit, domain.MaxSearchOffersPerStorefront))
+}
+
+// newSearchOffer builds a contract-valid offer (integer-only discount, allowlisted HTTPS URL),
+// reporting false when the storefront data violates the search contract.
+func newSearchOffer(storefront domain.Storefront, externalID, title, currency string, base, final int64, storeURL string) (domain.SearchOffer, bool) {
+	offer := domain.SearchOffer{
+		Storefront:      storefront,
+		ExternalID:      externalID,
+		Title:           strings.TrimSpace(title),
+		Currency:        currency,
+		BasePriceCents:  base,
+		FinalPriceCents: final,
+		DiscountPercent: domain.DiscountPercent(base, final),
+		StoreURL:        storeURL,
+	}
+	if !ValidExternalID(storefront, externalID) || offer.Validate() != nil {
+		return domain.SearchOffer{}, false
+	}
+	return offer, true
 }
 
 // transportError maps a client failure to a TransientError, or to the context error when the

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/collector"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/domain"
 	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/httpserver"
+	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/search"
 )
 
 var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -358,5 +361,235 @@ func TestCollectCycleIsCancelledOnServerShutdown(t *testing.T) {
 	<-served
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want the partial cycle summary (200)", rec.Code)
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// GET /internal/v1/search (T012) and the POST /internal/collect single-flight lock.
+
+type fakeSearcher struct {
+	mu       sync.Mutex
+	requests []search.Request
+	traceIDs []string
+	result   domain.SearchResult
+	err      error
+}
+
+func (f *fakeSearcher) Search(_ context.Context, traceID string, req search.Request) (domain.SearchResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, req)
+	f.traceIDs = append(f.traceIDs, traceID)
+	if f.err != nil {
+		return domain.SearchResult{}, f.err
+	}
+	result := f.result
+	result.TraceID = traceID
+	result.Query = strings.TrimSpace(req.Query)
+	return result, nil
+}
+
+func newSearchServer(s *fakeSearcher) (http.Handler, *bytes.Buffer) {
+	logs := &bytes.Buffer{}
+	return httpserver.NewHandler(context.Background(), &fakeCollector{}, httpserver.NewLogger(logs, slog.LevelInfo), 4*time.Minute,
+		httpserver.WithSearcher(s)), logs
+}
+
+func sampleSearchResult() domain.SearchResult {
+	errText := "storefront timed out"
+	return domain.SearchResult{
+		PartialFailure: true,
+		OffersByCurrency: map[string][]domain.SearchOffer{"BRL": {{
+			Storefront: domain.StorefrontSteam, ExternalID: "1145360", Title: "Hades", Currency: "BRL",
+			BasePriceCents: 7399, FinalPriceCents: 3699, DiscountPercent: 50, StoreURL: "https://store.steampowered.com/app/1145360",
+		}}},
+		StorefrontStatuses: []domain.StorefrontSearchStatus{
+			{Storefront: domain.StorefrontSteam, Currency: "BRL", Status: domain.SearchStatusOK, OfferCount: 1, LatencyMS: 120},
+			{Storefront: domain.StorefrontEpic, Currency: "BRL", Status: domain.SearchStatusTimeout, LatencyMS: 4000, Error: &errText},
+		},
+		DurationMS: 4001,
+	}
+}
+
+func TestSearchEndpointReturnsContractResponse(t *testing.T) {
+	searcher := &fakeSearcher{result: sampleSearchResult()}
+	handler, logs := newSearchServer(searcher)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/search?q=Hades&currency=BRL&limit=3", http.NoBody)
+	req.Header.Set("X-Cloud-Trace-Context", "0123456789ABCDEF0123456789abcdef/1;o=1")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	if len(searcher.requests) != 1 {
+		t.Fatalf("searcher called %d times, want 1", len(searcher.requests))
+	}
+	if got := searcher.requests[0]; got != (search.Request{Query: "Hades", Currency: "BRL", Limit: 3}) {
+		t.Errorf("search request = %+v, want q=Hades currency=BRL limit=3", got)
+	}
+	if searcher.traceIDs[0] != "0123456789abcdef0123456789abcdef" {
+		t.Errorf("trace_id = %q, want the propagated X-Cloud-Trace-Context trace", searcher.traceIDs[0])
+	}
+	body := decodeJSON(t, rec.Body.Bytes())
+	for _, key := range []string{"trace_id", "query", "partial_failure", "offers_by_currency", "storefront_statuses", "duration_ms"} {
+		if _, ok := body[key]; !ok {
+			t.Errorf("response lacks %q: %s", key, rec.Body)
+		}
+	}
+	offers := body["offers_by_currency"].(map[string]any)["BRL"].([]any)
+	if price := fmt.Sprint(offers[0].(map[string]any)["final_price_cents"]); price != "3699" {
+		t.Errorf("final_price_cents = %v, want integer 3699", price)
+	}
+	if strings.Contains(rec.Body.String(), "3699.") {
+		t.Errorf("prices must be serialized as integers: %s", rec.Body)
+	}
+	if strings.Contains(logs.String(), "Hades") {
+		t.Errorf("request logs leak the search query: %s", logs)
+	}
+}
+
+func TestSearchEndpointDefaultsLimitAndCurrency(t *testing.T) {
+	searcher := &fakeSearcher{result: sampleSearchResult()}
+	handler, _ := newSearchServer(searcher)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/search?q=cyberpunk%202077", http.NoBody)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := searcher.requests[0]; got != (search.Request{Query: "cyberpunk 2077", Currency: "", Limit: 5}) {
+		t.Errorf("search request = %+v, want both currencies and the default limit 5", got)
+	}
+}
+
+func TestSearchEndpointRejectsInvalidParameters(t *testing.T) {
+	cases := map[string]string{
+		"missing q":            "/internal/v1/search",
+		"empty q":              "/internal/v1/search?q=",
+		"whitespace q":         "/internal/v1/search?q=%20%20%20",
+		"q over 120 chars":     "/internal/v1/search?q=" + strings.Repeat("a", 121),
+		"repeated q":           "/internal/v1/search?q=a&q=b",
+		"unsupported currency": "/internal/v1/search?q=hades&currency=EUR",
+		"lowercase currency":   "/internal/v1/search?q=hades&currency=brl",
+		"empty currency":       "/internal/v1/search?q=hades&currency=",
+		"limit zero":           "/internal/v1/search?q=hades&limit=0",
+		"limit above cap":      "/internal/v1/search?q=hades&limit=6",
+		"limit not a number":   "/internal/v1/search?q=hades&limit=five",
+	}
+	for name, target := range cases {
+		t.Run(name, func(t *testing.T) {
+			searcher := &fakeSearcher{result: sampleSearchResult()}
+			handler, _ := newSearchServer(searcher)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
+			}
+			body := decodeJSON(t, rec.Body.Bytes())
+			if body["error"] == "" || !hex32.MatchString(body["trace_id"].(string)) {
+				t.Errorf("body = %v, want ErrorResponse {error, trace_id}", body)
+			}
+			if len(searcher.requests) != 0 {
+				t.Errorf("invalid request reached the searcher: %+v", searcher.requests)
+			}
+		})
+	}
+}
+
+func TestSearchEndpointMapsServiceErrors(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want int
+	}{
+		"invalid request": {err: fmt.Errorf("%w: query too long", search.ErrInvalidRequest), want: http.StatusBadRequest},
+		"unexpected":      {err: errors.New("db password=hunter2"), want: http.StatusInternalServerError},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			handler, _ := newSearchServer(&fakeSearcher{err: tc.err})
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/search?q=hades", http.NoBody))
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if strings.Contains(rec.Body.String(), "hunter2") {
+				t.Errorf("error response leaks internal details: %s", rec.Body)
+			}
+		})
+	}
+}
+
+func TestSearchEndpointOnlyAllowsGet(t *testing.T) {
+	handler, _ := newSearchServer(&fakeSearcher{result: sampleSearchResult()})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/v1/search?q=hades", http.NoBody))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST status = %d, want 405", rec.Code)
+	}
+}
+
+// research.md R-001: collector-go now allows concurrency 8, so overlapping POST /internal/collect
+// calls on one instance must be refused (409) instead of running two cycles.
+func TestCollectIsSingleFlightPerInstance(t *testing.T) {
+	blocking := &blockingCollector{started: make(chan struct{}), cause: make(chan error, 1)}
+	shutdown, release := context.WithCancel(context.Background())
+	defer release()
+	handler := httpserver.NewHandler(shutdown, blocking, httpserver.NewLogger(&bytes.Buffer{}, slog.LevelInfo), 4*time.Minute)
+
+	first := httptest.NewRecorder()
+	served := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(first, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/collect", http.NoBody))
+		close(served)
+	}()
+	<-blocking.started
+
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/collect", http.NoBody))
+	if second.Code != http.StatusConflict {
+		t.Fatalf("overlapping collect status = %d, want 409", second.Code)
+	}
+	body := decodeJSON(t, second.Body.Bytes())
+	if body["error"] == "" || !hex32.MatchString(body["trace_id"].(string)) {
+		t.Errorf("409 body = %v, want ErrorResponse {error, trace_id}", body)
+	}
+
+	release() // let the first cycle finish
+	<-served
+	if first.Code != http.StatusOK {
+		t.Errorf("first collect status = %d, want 200", first.Code)
+	}
+
+	// The lock is released after the cycle: a later trigger runs normally.
+	c := &fakeCollector{}
+	again := httpserver.NewHandler(context.Background(), c, httpserver.NewLogger(&bytes.Buffer{}, slog.LevelInfo), 4*time.Minute)
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		again.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/collect", http.NoBody))
+		if rec.Code != http.StatusOK {
+			t.Errorf("sequential collect #%d status = %d, want 200", i+1, rec.Code)
+		}
+	}
+}
+
+func TestCollectLockIsReleasedAfterFailureAndPanic(t *testing.T) {
+	for name, c := range map[string]*fakeCollector{
+		"failure": {err: errors.New("manifest unreadable")},
+		"panic":   {panicValue: "boom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, _ := newServer(c)
+			for i := 0; i < 2; i++ {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/collect", http.NoBody))
+				if rec.Code != http.StatusInternalServerError {
+					t.Errorf("attempt %d status = %d, want 500 (not 409: the lock must be released)", i+1, rec.Code)
+				}
+			}
+		})
 	}
 }

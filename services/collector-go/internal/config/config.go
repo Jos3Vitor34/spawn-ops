@@ -28,8 +28,17 @@ type Config struct {
 	MaxConcurrency        int
 	SteamRateLimit        RateLimit
 	GOGRateLimit          RateLimit
+	NuuvemRateLimit       RateLimit
+	EpicRateLimit         RateLimit
 	HTTPTimeout           time.Duration
 	CollectionTimeout     time.Duration
+	// SearchStorefrontTimeout bounds each storefront's on-demand search call independently
+	// (GET /internal/v1/search); Constitution v1.2.0 Principle I caps it at 4 seconds.
+	SearchStorefrontTimeout time.Duration
+	// NuuvemEnabled turns the Nuuvem adapter on. It defaults to false because www.nuuvem.com
+	// answers non-browser clients with an HTML anti-bot challenge: while disabled, Nuuvem is
+	// skipped (never failed) in searches and its scheduled quotes fail fast without any request.
+	NuuvemEnabled bool
 }
 
 const (
@@ -41,6 +50,11 @@ const (
 	defaultCollectionTimeout = 10 * time.Minute
 	defaultSteamInterval     = 2 * time.Second        // 0.5 req/s: 150 req / 5 min, below Steam's ~200
 	defaultGOGInterval       = 500 * time.Millisecond // 2 req/s
+	defaultNuuvemInterval    = time.Second            // 1 req/s
+	defaultEpicInterval      = time.Second            // 1 req/s
+	defaultSearchTimeout     = 4 * time.Second
+	minSearchTimeout         = 100 * time.Millisecond
+	maxSearchTimeout         = 4 * time.Second // Constitution v1.2.0 Principle I search bound
 	maxConcurrencyLimit      = 64
 	minRateLimitInterval     = 50 * time.Millisecond // 20 req/s ceiling per storefront
 	maxRateLimitInterval     = time.Minute
@@ -85,8 +99,18 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			Interval: p.durationInRange("GOG_RATE_LIMIT_INTERVAL", defaultGOGInterval, minRateLimitInterval, maxRateLimitInterval),
 			Burst:    p.positiveInt("GOG_RATE_LIMIT_BURST", 4, maxBurst),
 		},
-		HTTPTimeout:       p.durationInRange("HTTP_CLIENT_TIMEOUT", defaultHTTPTimeout, time.Second, maxHTTPTimeout),
-		CollectionTimeout: p.durationInRange("COLLECTION_TIMEOUT", defaultCollectionTimeout, minCollectionTimeout, maxCollectionTimeout),
+		NuuvemRateLimit: RateLimit{
+			Interval: p.durationInRange("NUUVEM_RATE_LIMIT_INTERVAL", defaultNuuvemInterval, minRateLimitInterval, maxRateLimitInterval),
+			Burst:    p.positiveInt("NUUVEM_RATE_LIMIT_BURST", 2, maxBurst),
+		},
+		EpicRateLimit: RateLimit{
+			Interval: p.durationInRange("EPIC_RATE_LIMIT_INTERVAL", defaultEpicInterval, minRateLimitInterval, maxRateLimitInterval),
+			Burst:    p.positiveInt("EPIC_RATE_LIMIT_BURST", 2, maxBurst),
+		},
+		HTTPTimeout:             p.durationInRange("HTTP_CLIENT_TIMEOUT", defaultHTTPTimeout, time.Second, maxHTTPTimeout),
+		CollectionTimeout:       p.durationInRange("COLLECTION_TIMEOUT", defaultCollectionTimeout, minCollectionTimeout, maxCollectionTimeout),
+		SearchStorefrontTimeout: p.durationInRange("SEARCH_STOREFRONT_TIMEOUT", defaultSearchTimeout, minSearchTimeout, maxSearchTimeout),
+		NuuvemEnabled:           p.boolean("NUUVEM_ENABLED", false),
 	}
 
 	switch {
@@ -145,6 +169,19 @@ func (p *parser) positiveInt(key string, fallback, highest int) int {
 	value, err := strconv.Atoi(raw)
 	if err != nil || value < 1 || value > highest {
 		p.fail(fmt.Sprintf("%s must be an integer between 1 and %d", key, highest))
+		return fallback
+	}
+	return value
+}
+
+func (p *parser) boolean(key string, fallback bool) bool {
+	raw := p.getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		p.fail(key + " must be a boolean (true or false)")
 		return fallback
 	}
 	return value

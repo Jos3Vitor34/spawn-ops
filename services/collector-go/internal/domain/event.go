@@ -34,7 +34,8 @@ const MaxPriceCents int64 = math.MaxInt32
 // Storefront is a canonical lowercase storefront slug.
 type Storefront string
 
-// Storefronts accepted by the contracts (Phase 1 collects Steam and GOG only).
+// Storefronts accepted by the contracts: Steam and GOG (Phase 1) plus Nuuvem (BRL only) and
+// Epic Games Store (Phase 2 scheduled collection and on-demand search).
 const (
 	StorefrontSteam  Storefront = "steam"
 	StorefrontGOG    Storefront = "gog"

@@ -92,21 +92,28 @@ module "storage_secrets" {
 module "cloud_run" {
   source = "../../modules/cloud-run"
 
-  project_id                   = var.project_id
-  region                       = var.region
-  deletion_protection          = var.deletion_protection
-  collector_sa_email           = module.iam_wif.collector_sa_email
-  analytics_sa_email           = module.iam_wif.analytics_sa_email
-  github_deploy_sa_email       = module.iam_wif.github_deploy_sa_email
-  pubsub_topic_id              = module.pubsub.topic_id
-  catalog_bucket_name          = module.storage_secrets.bucket_name
-  collection_timeout_seconds   = var.collection_timeout_seconds
-  steam_rate_limit_interval    = var.steam_rate_limit_interval
-  gog_rate_limit_interval      = var.gog_rate_limit_interval
-  neon_database_url_secret_id  = module.storage_secrets.neon_database_url_secret_id
-  operator_api_token_secret_id = module.storage_secrets.operator_api_token_secret_id
-  pubsub_oidc_audience         = local.analytics_oidc_audience
-  pubsub_push_sa_email         = module.iam_wif.pubsub_push_sa_email
+  project_id                 = var.project_id
+  region                     = var.region
+  deletion_protection        = var.deletion_protection
+  collector_sa_email         = module.iam_wif.collector_sa_email
+  analytics_sa_email         = module.iam_wif.analytics_sa_email
+  github_deploy_sa_email     = module.iam_wif.github_deploy_sa_email
+  pubsub_topic_id            = module.pubsub.topic_id
+  catalog_bucket_name        = module.storage_secrets.bucket_name
+  collection_timeout_seconds = var.collection_timeout_seconds
+  steam_rate_limit_interval  = var.steam_rate_limit_interval
+  gog_rate_limit_interval    = var.gog_rate_limit_interval
+  # Phase 2 (T044): 4 storefronts, bounded on-demand search, compare rate limiting.
+  nuuvem_enabled                    = var.nuuvem_enabled
+  nuuvem_rate_limit_interval        = var.nuuvem_rate_limit_interval
+  epic_rate_limit_interval          = var.epic_rate_limit_interval
+  search_storefront_timeout         = var.search_storefront_timeout
+  compare_rate_limit_requests       = var.compare_rate_limit_requests
+  compare_rate_limit_window_seconds = var.compare_rate_limit_window_seconds
+  neon_database_url_secret_id       = module.storage_secrets.neon_database_url_secret_id
+  operator_api_token_secret_id      = module.storage_secrets.operator_api_token_secret_id
+  pubsub_oidc_audience              = local.analytics_oidc_audience
+  pubsub_push_sa_email              = module.iam_wif.pubsub_push_sa_email
 
   # analytics-py must be able to read its secrets when its first revision starts.
   depends_on = [google_project_service.apis, module.iam_wif]

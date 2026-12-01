@@ -26,11 +26,11 @@ dependencies = [
     "structlog>=24.4",
     "google-auth[requests]>=2.36",
     "google-cloud-storage>=2.18",
+    "httpx>=0.28",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "httpx>=0.28",
     "pytest>=8.3",
     "pytest-asyncio>=1.0",
     "pytest-cov>=6.0",

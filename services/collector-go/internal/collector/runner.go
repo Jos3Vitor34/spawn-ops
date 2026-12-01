@@ -89,6 +89,17 @@ func NewLimiter(cfg config.RateLimit) *rate.Limiter {
 	return rate.NewLimiter(rate.Every(cfg.Interval), cfg.Burst)
 }
 
+// NewLimiters builds the per-domain token buckets for all four storefronts (Steam, GOG, Nuuvem,
+// Epic Games Store), each from its own configured interval and burst.
+func NewLimiters(cfg config.Config) map[domain.Storefront]*rate.Limiter {
+	return map[domain.Storefront]*rate.Limiter{
+		domain.StorefrontSteam:  NewLimiter(cfg.SteamRateLimit),
+		domain.StorefrontGOG:    NewLimiter(cfg.GOGRateLimit),
+		domain.StorefrontNuuvem: NewLimiter(cfg.NuuvemRateLimit),
+		domain.StorefrontEpic:   NewLimiter(cfg.EpicRateLimit),
+	}
+}
+
 // Options wires a Runner. Now, NewEventID, Sleep, Jitter and Shuffle default to production
 // implementations and exist for deterministic tests.
 type Options struct {
@@ -287,14 +298,15 @@ func (r *Runner) collect(ctx context.Context, logger *slog.Logger, traceID strin
 		slog.String("storefront", string(listing.Storefront)),
 		slog.String("currency", listing.Currency))
 	eventIDAttr := slog.Any("event_id", nil)
-	fail := func(reason string, err error, attrs ...slog.Attr) {
+	failAt := func(level slog.Level, reason string, err error, attrs ...slog.Attr) {
 		stats.failed.Add(1)
 		attrs = append(attrs, eventIDAttr, slog.String("reason", reason))
 		if err != nil {
 			attrs = append(attrs, slog.String("error", err.Error()))
 		}
-		logger.LogAttrs(ctx, slog.LevelError, "listing_collection_failed", attrs...)
+		logger.LogAttrs(ctx, level, "listing_collection_failed", attrs...)
 	}
+	fail := func(reason string, err error) { failAt(slog.LevelError, reason, err) }
 
 	store, ok := r.adapters[listing.Storefront]
 	if !ok {
@@ -303,11 +315,17 @@ func (r *Runner) collect(ctx context.Context, logger *slog.Logger, traceID strin
 	}
 	quote, attempts, err := r.fetchWithRetry(ctx, logger.With(eventIDAttr), store, listing)
 	if err != nil {
-		reason := "fetch_failed"
-		if errors.Is(err, errCycleBudget) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		reason, level := "fetch_failed", slog.LevelError
+		switch {
+		case errors.Is(err, errCycleBudget) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 			reason = "cycle_budget_exhausted"
+		case errors.Is(err, adapter.ErrStorefrontDisabled):
+			// Expected while a storefront is switched off (NUUVEM_ENABLED=false): not an outage.
+			reason, level = "storefront_disabled", slog.LevelWarn
+		case errors.Is(err, adapter.ErrProductNotFound):
+			reason = "product_not_found"
 		}
-		fail(reason, err, slog.Int("attempts", attempts))
+		failAt(level, reason, err, slog.Int("attempts", attempts))
 		return
 	}
 

@@ -8,8 +8,11 @@ from typing import Any
 import pytest
 
 from spawnops_analytics.services.deal_engine import (
+    CROSS_STORE_WINDOW,
     MAX_COLLECTED_AT_SKEW,
+    CompetingQuote,
     DealDecision,
+    build_cross_store_context,
     evaluate_snapshot,
     is_future_collected_at,
     is_out_of_order,
@@ -331,3 +334,79 @@ def test_utc_now_is_timezone_aware_utc() -> None:
     now = utc_now()
 
     assert now.utcoffset() == timedelta(0)
+
+
+# --------------------------------------------------------------------------- Phase 2 (T025)
+# Same-currency 24-hour cross-store context (FR-011, research.md R-005). Candidates are already
+# filtered by the query (same game and currency, active, latest snapshot available within 24h);
+# the pure selector picks the cheapest and freezes the payload.
+
+COLLECTED = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+
+def _competitor(
+    storefront: str, final: int, *, minutes_ago: int = 0, url: str | None = None
+) -> CompetingQuote:
+    return CompetingQuote(
+        storefront=storefront,
+        final_price_cents=final,
+        store_url=url or f"https://example.invalid/{storefront}",
+        collected_at=COLLECTED - timedelta(minutes=minutes_ago),
+    )
+
+
+def test_cross_store_context_is_none_without_competitors() -> None:
+    assert build_cross_store_context(alert_final_price_cents=7990, competitors=[]) is None
+
+
+def test_cross_store_context_reports_cheaper_competitor() -> None:
+    context = build_cross_store_context(
+        alert_final_price_cents=7990,
+        competitors=[
+            _competitor("epic", 7490),
+            _competitor(
+                "nuuvem",
+                6990,
+                minutes_ago=30,
+                url="https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+            ),
+        ],
+    )
+
+    assert context == {
+        "is_best_tracked_price": False,
+        "cheapest_competing_storefront": "nuuvem",
+        "cheapest_competing_price_cents": 6990,
+        "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+        "cheapest_competing_collected_at": "2026-11-30T11:30:00Z",
+    }
+    assert isinstance(context["cheapest_competing_price_cents"], int)
+
+
+@pytest.mark.parametrize("competitor_price", [7990, 8990], ids=["tie", "more-expensive"])
+def test_alerting_listing_at_or_below_cheapest_competitor_is_best(competitor_price: int) -> None:
+    context = build_cross_store_context(
+        alert_final_price_cents=7990, competitors=[_competitor("epic", competitor_price)]
+    )
+
+    assert context is not None
+    assert context["is_best_tracked_price"] is True
+    assert context["cheapest_competing_price_cents"] == competitor_price
+
+
+def test_equal_competitor_prices_prefer_most_recent_then_storefront() -> None:
+    older = _competitor("epic", 6990, minutes_ago=60)
+    newer_gog = _competitor("gog", 6990, minutes_ago=5)
+    newer_epic = _competitor("epic", 6990, minutes_ago=5)
+
+    context = build_cross_store_context(
+        alert_final_price_cents=7990, competitors=[older, newer_gog, newer_epic]
+    )
+
+    assert context is not None
+    assert context["cheapest_competing_storefront"] == "epic"
+    assert context["cheapest_competing_collected_at"] == "2026-11-30T11:55:00Z"
+
+
+def test_cross_store_window_is_24_hours() -> None:
+    assert timedelta(hours=24) == CROSS_STORE_WINDOW

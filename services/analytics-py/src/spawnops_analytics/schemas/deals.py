@@ -62,11 +62,31 @@ class CurrencyDealsGroup(ResponseModel):
 
 
 class AlertDeliveryResponse(ResponseModel):
+    """One channel delivery with its retry governance (``data-model.md`` §3, FR-015..FR-017).
+
+    ``next_retry_at`` is set only while a ``failed`` delivery backs off; ``dead_letter`` is
+    terminal once ``attempt_count`` reaches ``max_attempts``.
+    """
+
+    id: uuid.UUID
     channel: DeliveryChannel
     status: DeliveryStatus
     attempt_count: Annotated[StrictInt, Field(ge=0)]
+    max_attempts: Annotated[StrictInt, Field(ge=1)]
+    next_retry_at: datetime | None = None
     last_error: str | None = None
     delivered_at: datetime | None = None
+    updated_at: datetime
+
+
+class CrossStoreContextResponse(ResponseModel):
+    """Same-currency competing best price frozen at alert creation (``data-model.md`` §2)."""
+
+    is_best_tracked_price: bool
+    cheapest_competing_storefront: StorefrontSlug
+    cheapest_competing_price_cents: Cents
+    cheapest_competing_store_url: str
+    cheapest_competing_collected_at: datetime
 
 
 class PriceAlertResponse(ResponseModel):
@@ -82,6 +102,8 @@ class PriceAlertResponse(ResponseModel):
     is_historical_low: bool
     triggered_rules: Annotated[list[DealRule], Field(min_length=1)]
     store_url: str
+    # Required but nullable: null when no qualifying same-currency competitor existed.
+    cross_store_context: CrossStoreContextResponse | None
     deliveries: list[AlertDeliveryResponse]
     created_at: datetime
 

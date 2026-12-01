@@ -1,0 +1,265 @@
+openapi: 3.1.0
+info:
+  title: SpawnOps Collector Internal API
+  version: 2.0.0
+  description: >
+    Internal HTTP surface for `services/collector-go/` running on Cloud Run (`min-instances=0`,
+    `max-instances=2`, `concurrency=8`). Protected strictly by Cloud Run IAM (`roles/run.invoker`
+    granted exclusively to the Cloud Scheduler invoker SA and the `analytics-py` runtime SA;
+    never `allUsers`).
+    Exposes scheduled catalog collection (`POST /internal/collect`, publishing asynchronously to
+    Cloud Pub/Sub `raw-game-prices`) and bounded read-only on-demand multi-store catalog search
+    (`GET /internal/v1/search`, zero state mutation, zero Pub/Sub side effects, 4-second per-storefront
+    timeout) per Constitution v1.2.0 Principle I.
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+components:
+  schemas:
+    StorefrontSlug:
+      type: string
+      enum: ["steam", "gog", "nuuvem", "epic"]
+    CurrencyCode:
+      type: string
+      enum: ["BRL", "USD"]
+    StorefrontSearchStatusCode:
+      type: string
+      enum: ["ok", "timeout", "rate_limited", "error", "skipped"]
+    SearchOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - storefront
+        - external_id
+        - title
+        - currency
+        - base_price_cents
+        - final_price_cents
+        - discount_percent
+        - store_url
+      properties:
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        base_price_cents:
+          type: integer
+          minimum: 0
+          description: Regular price in exact integer minor units (cents). Zero floats.
+        final_price_cents:
+          type: integer
+          minimum: 0
+          description: Current payable price in exact integer minor units (cents). Zero floats.
+        discount_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        store_url:
+          type: string
+          format: uri
+          description: Canonical HTTPS storefront URL matching the storefront domain allowlist.
+    StorefrontSearchStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - storefront
+        - currency
+        - status
+        - offer_count
+        - latency_ms
+      properties:
+        storefront:
+          $ref: "#/components/schemas/StorefrontSlug"
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        status:
+          $ref: "#/components/schemas/StorefrontSearchStatusCode"
+        offer_count:
+          type: integer
+          minimum: 0
+          maximum: 5
+        latency_ms:
+          type: integer
+          minimum: 0
+        error:
+          type: ["string", "null"]
+          description: Sanitized non-sensitive error reason when status is timeout, rate_limited, or error.
+    InternalSearchResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - trace_id
+        - query
+        - partial_failure
+        - offers_by_currency
+        - storefront_statuses
+        - duration_ms
+      properties:
+        trace_id:
+          type: string
+        query:
+          type: string
+        partial_failure:
+          type: boolean
+          description: True if one or more applicable storefronts timed out, rate-limited, or errored.
+        offers_by_currency:
+          type: object
+          description: Offers grouped strictly by ISO 4217 currency code (`BRL`, `USD`). Up to 5 offers per storefront per currency.
+          additionalProperties:
+            type: array
+            items:
+              $ref: "#/components/schemas/SearchOffer"
+        storefront_statuses:
+          type: array
+          items:
+            $ref: "#/components/schemas/StorefrontSearchStatus"
+        duration_ms:
+          type: integer
+          minimum: 0
+    ErrorResponse:
+      type: object
+      required: ["error", "trace_id"]
+      properties:
+        error:
+          type: string
+        trace_id:
+          type: string
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Collector healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: ["status"]
+                properties:
+                  status:
+                    type: string
+                    const: "ok"
+  /internal/collect:
+    post:
+      summary: Execute a scheduled price collection cycle across all active listings
+      description: >
+        Protected at Cloud Run IAM ingress (`roles/run.invoker`). Uses an in-process single-flight
+        lock so concurrent triggers on the same instance return HTTP 409 without duplicating work.
+        Reads active listings from the GCS catalog manifest (`active-listings.json`) across Steam,
+        GOG, Nuuvem, and Epic Games Store, publishing `PriceCollectedEvent` messages asynchronously
+        to Pub/Sub `raw-game-prices`.
+      parameters:
+        - name: X-Cloud-Trace-Context
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Optional GCP trace context header used to derive `trace_id`.
+      responses:
+        "200":
+          description: Collection cycle completed (including isolated storefront failures)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - trace_id
+                  - total_listings
+                  - published_events
+                  - failed_listings
+                  - duration_ms
+                properties:
+                  trace_id:
+                    type: string
+                  total_listings:
+                    type: integer
+                    minimum: 0
+                  published_events:
+                    type: integer
+                    minimum: 0
+                  failed_listings:
+                    type: integer
+                    minimum: 0
+                  duration_ms:
+                    type: integer
+                    minimum: 0
+        "409":
+          description: Another collection cycle is already running on this instance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Fatal cycle error (e.g., catalog manifest unreadable or Pub/Sub unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /internal/v1/search:
+    get:
+      summary: Bounded read-only on-demand multi-store catalog search
+      description: >
+        Invoked exclusively by `analytics-py` on comparison cache misses using Cloud Run IAM /
+        Google-signed OIDC authentication (`roles/run.invoker`). Fans out in parallel across all
+        enabled storefronts applicable to the requested currency (`BRL`, `USD`, or both when omitted)
+        with a strict 4-second per-storefront timeout. Returns partial results cleanly if one or
+        more storefronts time out or rate-limit. Performs zero state mutation and zero Pub/Sub
+        publishing.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+          description: Game title search query (non-empty after trimming, max 120 chars).
+        - name: currency
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CurrencyCode"
+          description: Optional ISO 4217 currency filter (`BRL` or `USD`). When omitted, searches both `BRL` and `USD` in isolated groups.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5
+            default: 5
+          description: Maximum number of offers returned per storefront per currency (default and cap: 5).
+        - name: X-Cloud-Trace-Context
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Optional GCP trace context header propagated from `analytics-py`.
+      responses:
+        "200":
+          description: Search completed (full or partial results with per-storefront statuses)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalSearchResponse"
+        "400":
+          description: Invalid query parameters (empty/too-long `q`, unsupported `currency`, or out-of-range `limit`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"

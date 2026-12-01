@@ -56,17 +56,19 @@ async def get_deals(
 
 @router.get("/alerts", response_model=list[PriceAlertResponse])
 async def list_alerts(
-    session: Session, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    session: Session,
+    currency: CurrencyFilter = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[PriceAlertResponse]:
-    return await queries.list_alerts(session, limit=limit)
+    return await queries.list_alerts(session, currency=currency, limit=limit)
 
 
 @router.get("/alerts/pending", response_model=list[PriceAlertResponse])
 async def list_pending_alerts(
     session: Session,
     channel: DeliveryChannel | None = None,
-    max_attempts: Annotated[int, Query(ge=1, le=10)] = 5,
-    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    max_attempts: Annotated[int, Query(ge=1, le=20)] = 5,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[PriceAlertResponse]:
     return await queries.list_pending_alerts(
         session, channel=channel, max_attempts=max_attempts, limit=limit

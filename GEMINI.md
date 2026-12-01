@@ -5,58 +5,58 @@
 Incorporate and strictly enforce all architectural constraints, FinOps limits, and security rules defined in:
 @[Constitution](.specify/memory/constitution.md)
 
-Every specification, plan, contract, and review MUST include an explicit compliance check against Constitution Principles I–VI (current version: `v1.1.1`).
+Every specification, plan, contract, and review MUST include an explicit compliance check against Constitution Principles I–VI (current version: `v1.2.0`).
 
 ## Project Status & Active Feature
 
-- **Stage:** Phase 1 implementation (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks) is **100% complete and APPROVED** by final Architect sign-off (`T066`/CR-004 `7e22a64`, Phase 6 docs `68ef6d9`, local E2E & repo-wide gates `1a3aa08`). **Authorized for Production Rollout (Steps 1–4)**: (1) push branch and open PR; (2) two-stage Terraform bootstrap + 3 Secret Manager versions; (3) configure GitHub repository variables and merge to `main` (triggers `deploy.yml`); (4) live production E2E verification + n8n pre-activation smoke test on real channels.
-- **Active Feature:** `specs/001-game-price-radar/` (tracked in `.specify/feature.json`).
-  - `spec.md` — Functional specification & acceptance criteria
-  - `plan.md` — Phase 1 serverless implementation plan
-  - `research.md` — Architectural & FinOps trade-off decisions
-  - `data-model.md` — Neon PostgreSQL 16 schema, constraints, and alert state transitions
-  - `tasks.md` — Dependency-ordered TDD task list (66/66 `[X]`)
-  - `quickstart.md` — Local validation & quality-gate runbook
-  - `contracts/` — Canonical schemas & OpenAPI specs:
-    - `pubsub-raw-game-prices.schema.json` (`PriceCollectedEvent` v1.0)
-    - `catalog-manifest.schema.json` (`active-listings.json` v1.0)
-    - `analytics-api.openapi.yaml` (OpenAPI 3.1 for `analytics-py`)
+- **Stage:**
+  - **Phase 1 (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks):** Merged into `main` (`PR #1`) + post-smoke hardening (`PR #2`).
+  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **100% complete and APPROVED** by final Architect sign-off (`50976ea`, `69bd36d`, `053ca9c`, `720c3e3`, `9e39948`). OpenAPI v2.0.0 contract reconciled with Phase 1 backward-compatible routes/filters. **Ready for Production Rollout**: (1) sync `test_openapi_contract.py` divergence allowlists (Builder) and push branch `002-multistore-price-comparison` / open PR; (2) Terraform apply for updated `collector-go` IAM/ingress/scaling and Phase 2 env vars; (3) merge to `main` (triggers `deploy.yml`); (4) live production verification + n8n workflow import/smoke test (`deal-alert-dispatcher.json` & `telegram-command-bot.json`).
+- **Active Feature:** `specs/002-multistore-price-comparison/` (tracked in `.specify/feature.json`; Phase 1 archived in `specs/001-game-price-radar/`).
+  - `spec.md` — Functional specification & acceptance criteria (US1–US4)
+  - `plan.md` — Phase 2 serverless implementation plan
+  - `research.md` — Architectural, anti-bot, & FinOps trade-off decisions
+  - `data-model.md` — Neon PostgreSQL 16 schema (`0002` migration: `price_search_cache`, `cross_store_context`, `alert_deliveries` retry backoff & `dead_letter`, `store_url` allowlist)
+  - `tasks.md` — Dependency-ordered TDD task list (47/47 `[X]`)
+  - `quickstart.md` — Local validation & quality-gate runbook (Scenarios A–D)
+  - `contracts/` — Canonical OpenAPI 3.1 specs:
+    - `analytics-api.openapi.yaml` (OpenAPI 3.1 v2.0.0 for `analytics-py`)
     - `collector-internal.openapi.yaml` (OpenAPI 3.1 for `collector-go`)
 - **Repository Note:** The former root stub `go.mod` has been removed. The only Go module is `services/collector-go/go.mod`; no root Go module should be reintroduced.
-- **Root Documentation:** `README.md` (EN), `README.pt-BR.md` (PT-BR) with full content parity, and Apache 2.0 `LICENSE` are delivered and verified per Principles V and VI.
-- **Phase 2 Backlog (Deferred / Escalated Items):**
-  - **Alert Delivery Retry Backoff & Head-of-Line Prevention** (escalated during Phase 6 E2E): `GET /api/v1/alerts/pending` currently orders oldest-first without per-delivery retry backoff; with n8n polling `limit=20` every 30 minutes, 20 persistently failing alerts can delay newer alerts by up to ~2.5 hours until `max_attempts=5` is exhausted. Add `next_retry_at` exponential backoff in `alert_deliveries` / `/api/v1/alerts/pending` and preserve/expose the Telegram HTTP error code in `workflows/n8n/deal-alert-dispatcher.json` whenever n8n surfaces it.
-  - **Strict Storefront Host Allowlist for `store_url`** (deferred from CR-003): enforce per-storefront domain allowlist validation on `store_url` in `analytics-py` (currently operator-authenticated and never fetched by `collector-go`).
+- **Root Documentation:** `README.md` (EN), `README.pt-BR.md` (PT-BR) with full Phase 2 content parity, and Apache 2.0 `LICENSE` are delivered and verified per Principles V and VI.
 
-## Canonical Architecture & Key Phase 1 Decisions
+## Canonical Architecture & Key Decisions (Phase 1 + Phase 2)
 
-Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/month`, Phase 1 projected at `$0.00–$1.50/month`):
+Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/month`, projected at `$0.00–$1.50/month`):
 
 ```text
 Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTION_TIMEOUT+30s)
-  └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=1, concurrency=1)
+  └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=2, concurrency=8, ingress=ALL + IAM)
                                     │ reads active-listings.json from GCS (R-001)
-                                    │ rate-limited HTTP (Steam 0.5 req/s & GOG 2 req/s, BRL/USD)
+                                    │ rate-limited HTTP (Steam 0.5/s, GOG 2/s, Epic 1/s, Nuuvem 1/s [NUUVEM_ENABLED=false default])
                                     ▼ publishes PriceCollectedEvent
                          Pub/Sub: raw-game-prices (DLQ: raw-game-prices-dlq, max 5 attempts)
                                     │ OIDC Push (POST /internal/pubsub/price-collected)
                                     ▼
-                         analytics-py (Python 3.12+, FastAPI, Cloud Run min=0)
-                                    ├─► Neon Serverless PostgreSQL 16 (async SQLAlchemy 2.0 + Alembic)
-                                    ├─► GCS active-listings.json (exported on catalog writes)
-                                    └─◄ n8n workflows (workflows/n8n/, 30-min poll, limit=20) ──► Discord & Telegram
+                         analytics-py (Python 3.12+, FastAPI, Cloud Run min=0, max=5)
+                                    ├─► Neon Serverless PostgreSQL 16 (async SQLAlchemy 2.0 + Alembic: 0001, 0002)
+                                    ├─► GCS active-listings.json (exported on catalog & /watch writes)
+                                    ├─► GET /internal/v1/search ──► collector-go (IAM/OIDC bounded <=4s read-only cache-miss search)
+                                    └─◄ n8n workflows (workflows/n8n/):
+                                          ├─ deal-alert-dispatcher.json (30-min poll, limit=20, backoff 5m->30m->2h->6h, dead_letter, Telegram ok===true)
+                                          └─ telegram-command-bot.json (owner-gated /price, /preco, /watch)
 ```
 
 Key architectural invariants to enforce in every design and review:
 
-- **Zero Sync Coupling (R-001):** `collector-go` NEVER calls `analytics-py` over HTTP. `analytics-py` exports `active-listings.json` to a private GCS bucket on catalog writes; `collector-go` reads that manifest from GCS and publishes results exclusively to Pub/Sub `raw-game-prices`.
-- **Financial & Currency Integrity:** Monetary fields (`base_price_cents`, `final_price_cents`, `target_price_cents`, `last_alerted_price_cents`) are strictly integer minor units (`int64` / `INTEGER` / `int`) with exact string-to-cents parsing (zero floats anywhere). ISO 4217 `currency` (`CHAR(3)`, Phase 1: `BRL`, `USD`) is mandatory and strictly isolated in queries, deals, and alerts.
-- **Idempotency & Alert Hygiene:** Every event carries a collection-time UUID v4 `event_id`, enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. Alert evaluation applies strict state-change suppression so repeated snapshots at the same price never emit duplicate notifications.
-- **Auth & Secret Boundaries:**
+- **Asynchronous Ingestion & Bounded Sync Search Exception (Constitution v1.2.0 Principle I):** `collector-go` NEVER calls `analytics-py` over HTTP. Scheduled ingestion flows strictly via GCS `active-listings.json` + Pub/Sub `raw-game-prices`. The only permitted sync path is `analytics-py` → `collector-go` `GET /internal/v1/search` exclusively on 20-minute `price_search_cache` miss, protected by Cloud Run IAM/OIDC (`roles/run.invoker`), `<= 4s` per-storefront timeout with partial-failure degradation, per-caller rate limiting (`10 req/min`), and zero state mutation.
+- **Financial & Currency Integrity:** Monetary fields (`base_price_cents`, `final_price_cents`, `target_price_cents`, `last_alerted_price_cents`, `historical_low_cents`, `cheapest_competing_price_cents`) are strictly integer minor units (`int64` / `INTEGER` / `int`) with exact string-to-cents parsing (zero floats anywhere, including n8n JS nodes). ISO 4217 `currency` (`CHAR(3)`, `BRL`/`USD`) is mandatory and strictly isolated in comparisons, queries, deals, alerts, and `cross_store_context`.
+- **Idempotency, Alert Hygiene & Delivery Hardening:** Every event carries a collection-time UUID v4 `event_id`, enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. Alert evaluation applies strict state-change suppression and freezes 24-hour same-currency `cross_store_context`. Failed deliveries back off exponentially (`5m -> 30m -> 2h -> 6h`), transition to terminal `dead_letter` at `max_attempts`, and never head-of-line block newer alerts (`/alerts/pending` orders by least-attempted dispatchable delivery first).
+- **Auth, Allowlist & Secret Boundaries:**
   - Zero static GCP credentials; CI/CD uses GitHub Actions Workload Identity Federation (WIF), and runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) come exclusively from GCP Secret Manager.
-  - `POST /internal/collect` requires Cloud Run IAM (`roles/run.invoker`).
+  - `collector-go` uses `INGRESS_TRAFFIC_ALL` with strict IAM (`roles/run.invoker` for `scheduler_invoker_sa` and `analytics_sa` only; never `allUsers`).
   - `POST /internal/pubsub/price-collected` verifies Google-signed OIDC JWT (signature, issuer, audience, service account email).
-  - Operator catalog writes and alert delivery acks require Bearer token authentication; public read endpoints remain unauthenticated.
+  - Operator catalog writes (`/games`, `/listings`, `/catalog/watch`) and alert delivery acks require Bearer token authentication; `store_url` enforces strict HTTPS per-storefront host allowlists before persistence; public read endpoints remain unauthenticated (`/api/v1/prices/compare` is per-caller rate-limited).
 - **Observability:** Structured JSON logs (`log/slog` in Go, `structlog` in Python) propagating both `trace_id` and `event_id` across service boundaries.
 
 ## Role Boundaries (Architect-Builder Workflow)
@@ -78,7 +78,7 @@ Key architectural invariants to enforce in every design and review:
 
 ## Proactive MCP & Skill Routing
 
-Invoke available MCP servers and skills **automatically** whenever a matching scenario arises—do not ask the user to paste diffs, docs, or issue context that you can fetch directly. Always read the relevant skill's `SKILL.md` before executing its workflow, and remember that SpawnOps Constitution rules (`v1.1.1`) always take precedence over generic skill defaults.
+Invoke available MCP servers and skills **automatically** whenever a matching scenario arises—do not ask the user to paste diffs, docs, or issue context that you can fetch directly. Always read the relevant skill's `SKILL.md` before executing its workflow, and remember that SpawnOps Constitution rules (`v1.2.0`) always take precedence over generic skill defaults.
 
 ### MCP Servers (Direct Tool Access)
 

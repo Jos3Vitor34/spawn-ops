@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from spawnops_analytics.api.deps import require_operator_token
 from spawnops_analytics.schemas.catalog import (
@@ -14,6 +14,8 @@ from spawnops_analytics.schemas.catalog import (
     StorefrontListingResponse,
     TrackedGameResponse,
     UpdateListingRequest,
+    WatchListingRequest,
+    WatchListingResponse,
 )
 from spawnops_analytics.schemas.common import CurrencyCode, ListingStatus, StorefrontSlug
 from spawnops_analytics.services.catalog_service import (
@@ -83,6 +85,29 @@ async def add_listing(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Game not found") from exc
     except DuplicateListingError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_DUPLICATE) from exc
+
+
+@router.post(
+    "/catalog/watch",
+    status_code=status.HTTP_201_CREATED,
+    response_model=WatchListingResponse,
+    dependencies=[Depends(require_operator_token)],
+    responses={
+        **_UNAUTHORIZED,
+        status.HTTP_200_OK: {
+            "description": "Existing listing reactivated / updated idempotently",
+            "model": WatchListingResponse,
+        },
+    },
+)
+async def watch_listing(
+    payload: WatchListingRequest, catalog: Catalog, response: Response
+) -> WatchListingResponse:
+    """Register (``201``) or idempotently reactivate/update (``200``) a watched listing."""
+    result = await catalog.watch_listing(payload)
+    if result.action == "updated":
+        response.status_code = status.HTTP_200_OK
+    return result
 
 
 @router.patch(

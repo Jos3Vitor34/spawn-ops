@@ -1,10 +1,12 @@
 package adapter_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,5 +219,164 @@ func TestGOGAcceptsPriceAtInt32Ceiling(t *testing.T) {
 	}
 	if got.BasePriceCents != domain.MaxPriceCents {
 		t.Errorf("BasePriceCents = %d, want %d", got.BasePriceCents, domain.MaxPriceCents)
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// On-demand Search (T010, research.md R-002: catalog.gog.com/v1/catalog).
+
+func gogSearchCheck(t *testing.T, wantQuery, wantCurrency, wantCountry string) func(*http.Request) {
+	t.Helper()
+	return func(r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/catalog" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		query := r.URL.Query()
+		for key, want := range map[string]string{
+			"query": wantQuery, "currencyCode": wantCurrency, "countryCode": wantCountry, "locale": "en-US",
+		} {
+			if got := query.Get(key); got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
+		}
+		if query.Get("limit") == "" {
+			t.Error("limit query parameter is missing")
+		}
+	}
+}
+
+func gogCatalogProduct(id, slug, title, base, final, currency string) string {
+	return fmt.Sprintf(`{"id":%q,"slug":%q,"title":%q,"productType":"game","price":{"final":"R$ 1","base":"R$ 1","discount":null,"finalMoney":{"amount":%q,"currency":%q,"discount":"0.00"},"baseMoney":{"amount":%q,"currency":%q}}}`,
+		id, slug, title, final, currency, base, currency)
+}
+
+func gogCatalog(products ...string) string {
+	return fmt.Sprintf(`{"pages":1,"currentlyShownProductCount":%d,"productCount":%d,"products":[%s]}`,
+		len(products), len(products), strings.Join(products, ","))
+}
+
+func newGOGSearch(base string) *adapter.GOG {
+	return adapter.NewGOG(adapter.NewHTTPClient(5*time.Second), adapter.GOGBaseURL).WithCatalogBaseURL(base)
+}
+
+func TestGOGCatalogBaseURLIsFixedProductionHost(t *testing.T) {
+	if adapter.GOGCatalogBaseURL != "https://catalog.gog.com" {
+		t.Errorf("GOGCatalogBaseURL = %q, want https://catalog.gog.com", adapter.GOGCatalogBaseURL)
+	}
+}
+
+func TestGOGSupportsBRLAndUSD(t *testing.T) {
+	gog := adapter.NewGOG(adapter.NewHTTPClient(time.Second), adapter.GOGBaseURL)
+	for currency, want := range map[string]bool{"BRL": true, "USD": true, "EUR": false} {
+		if got := gog.SupportsCurrency(currency); got != want {
+			t.Errorf("SupportsCurrency(%q) = %v, want %v", currency, got, want)
+		}
+	}
+}
+
+func TestGOGSearchNormalizesDecimalPricesWithSlugFirstURLs(t *testing.T) {
+	body := gogCatalog(
+		gogCatalogProduct("1558393671", "hollow_knight_silksong", "Hollow Knight: Silksong", "59.99", "59.99", "BRL"),
+		gogCatalogProduct("1308320804", "hollow_knight", "Hollow Knight", "46.99", "23.49", "BRL"),
+		// Invalid slug (dash, uppercase): falls back to the numeric product ID URL.
+		gogCatalogProduct("1207658691", "Bad-Slug", "Legacy Title", "10.00", "5", "BRL"),
+		// Dropped: float-incompatible amount, cross-currency, final above base, invalid ID.
+		gogCatalogProduct("1111111111", "comma_price", "Comma Price", "19,99", "19,99", "BRL"),
+		gogCatalogProduct("2222222222", "usd_only", "USD Only", "9.99", "9.99", "USD"),
+		gogCatalogProduct("3333333333", "inverted", "Inverted", "5.00", "9.00", "BRL"),
+		gogCatalogProduct("not-numeric", "bad_id", "Bad ID", "5.00", "5.00", "BRL"),
+		`{"id":"4444444444","slug":"coming_soon","title":"Coming Soon","price":null}`,
+	)
+	base, calls := searchUpstream(t, gogSearchCheck(t, "hollow knight", "BRL", "BR"), http.StatusOK, "application/json", body, nil)
+
+	offers, err := newGOGSearch(base).Search(context.Background(), "hollow knight", "BRL", 5)
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	want := []domain.SearchOffer{
+		{Storefront: domain.StorefrontGOG, ExternalID: "1558393671", Title: "Hollow Knight: Silksong", Currency: "BRL",
+			BasePriceCents: 5999, FinalPriceCents: 5999, DiscountPercent: 0, StoreURL: "https://www.gog.com/en/game/hollow_knight_silksong"},
+		{Storefront: domain.StorefrontGOG, ExternalID: "1308320804", Title: "Hollow Knight", Currency: "BRL",
+			BasePriceCents: 4699, FinalPriceCents: 2349, DiscountPercent: 50, StoreURL: "https://www.gog.com/en/game/hollow_knight"},
+		{Storefront: domain.StorefrontGOG, ExternalID: "1207658691", Title: "Legacy Title", Currency: "BRL",
+			BasePriceCents: 1000, FinalPriceCents: 500, DiscountPercent: 50, StoreURL: "https://www.gog.com/en/game/1207658691"},
+	}
+	if len(offers) != len(want) {
+		t.Fatalf("Search() returned %d offers, want %d: %+v", len(offers), len(want), offers)
+	}
+	for i := range want {
+		if offers[i] != want[i] {
+			t.Errorf("offer[%d] = %+v, want %+v", i, offers[i], want[i])
+		}
+		if err := offers[i].Validate(); err != nil {
+			t.Errorf("offer[%d] violates the search contract: %v", i, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("upstream calls = %d, want 1", calls.Load())
+	}
+}
+
+// The slug only ever becomes a path segment on www.gog.com: anything outside
+// ^[a-z0-9][a-z0-9_]{0,127}$ falls back to the numeric ID URL.
+func TestGOGSearchNeverLetsTheSlugEscapeTheAllowlistedHost(t *testing.T) {
+	hostile := []string{"../../evil", "x/../../admin", "@evil.com", "a?b=c", "a#b", "hollow knight", "a" + strings.Repeat("b", 128), ""}
+	products := make([]string, 0, len(hostile))
+	for i, slug := range hostile {
+		products = append(products, gogCatalogProduct(fmt.Sprintf("12345678%02d", i), slug, "Game", "10.00", "10.00", "USD"))
+	}
+	base, _ := searchUpstream(t, nil, http.StatusOK, "application/json", gogCatalog(products...), nil)
+	offers, err := newGOGSearch(base).Search(context.Background(), "game", "USD", 5)
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if len(offers) != 5 {
+		t.Fatalf("Search() returned %d offers, want 5 (limit)", len(offers))
+	}
+	for _, offer := range offers {
+		if want := "https://www.gog.com/en/game/" + offer.ExternalID; offer.StoreURL != want {
+			t.Errorf("hostile slug produced store_url %q, want the numeric fallback %q", offer.StoreURL, want)
+		}
+	}
+}
+
+func TestGOGSearchUsesUSCountryForUSD(t *testing.T) {
+	body := gogCatalog(gogCatalogProduct("1308320804", "hollow_knight", "Hollow Knight", "14.99", "14.99", "USD"))
+	base, _ := searchUpstream(t, gogSearchCheck(t, "hollow knight", "USD", "US"), http.StatusOK, "application/json", body, nil)
+	offers, err := newGOGSearch(base).Search(context.Background(), "hollow knight", "USD", 5)
+	if err != nil || len(offers) != 1 || offers[0].Currency != "USD" || offers[0].FinalPriceCents != 1499 {
+		t.Fatalf("Search(USD) = %+v, %v; want one USD offer at 1499 cents", offers, err)
+	}
+}
+
+func TestGOGSearchCapsOffersAtLimit(t *testing.T) {
+	products := make([]string, 0, 7)
+	for i := 1; i <= 7; i++ {
+		products = append(products, gogCatalogProduct(fmt.Sprintf("10000000%02d", i), fmt.Sprintf("game_%d", i), "Game", "10.00", "10.00", "BRL"))
+	}
+	base, _ := searchUpstream(t, nil, http.StatusOK, "application/json", gogCatalog(products...), nil)
+	for limit, want := range map[int]int{2: 2, 5: 5, 9: 5} {
+		offers, err := newGOGSearch(base).Search(context.Background(), "game", "BRL", limit)
+		if err != nil || len(offers) != want {
+			t.Errorf("Search(limit=%d) = %d offers, %v; want %d", limit, len(offers), err, want)
+		}
+	}
+}
+
+func TestGOGSearchRejectsUnsupportedCurrencyWithoutCallingUpstream(t *testing.T) {
+	base, calls := searchUpstream(t, nil, http.StatusOK, "application/json", gogCatalog(), nil)
+	_, err := newGOGSearch(base).Search(context.Background(), "hades", "EUR", 5)
+	if !errors.Is(err, adapter.ErrUnsupportedCurrency) || calls.Load() != 0 {
+		t.Errorf("Search(EUR) = %v with %d calls, want ErrUnsupportedCurrency and no upstream call", err, calls.Load())
+	}
+}
+
+func TestGOGSearchFailureModes(t *testing.T) {
+	for name, tc := range commonSearchFailures() {
+		t.Run(name, func(t *testing.T) {
+			base, calls := searchUpstream(t, nil, tc.status, tc.contentType, tc.body, tc.headers)
+			_, err := newGOGSearch(base).Search(context.Background(), "hades", "BRL", 5)
+			assertSearchFailure(t, tc, base, calls, err)
+		})
 	}
 }
