@@ -64,6 +64,12 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: "chore(analytics-py)"
+    ignore:
+      # Keep runtime image aligned with PYTHON_VERSION=3.12 in CI/Deploy.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
 
   - package-ecosystem: "terraform"
     directory: "/infra/terraform/environments/prod"
