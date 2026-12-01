@@ -11,7 +11,7 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 - **Stage:**
   - **Phase 1 (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks):** Merged into `main` (`PR #1`) + post-smoke hardening (`PR #2`).
-  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **100% complete and APPROVED** by final Architect sign-off (`50976ea`, `69bd36d`, `053ca9c`, `720c3e3`, `9e39948`). OpenAPI v2.0.0 contract reconciled with Phase 1 backward-compatible routes/filters. **Ready for Production Rollout**: (1) sync `test_openapi_contract.py` divergence allowlists (Builder) and push branch `002-multistore-price-comparison` / open PR; (2) Terraform apply for updated `collector-go` IAM/ingress/scaling and Phase 2 env vars; (3) merge to `main` (triggers `deploy.yml`); (4) live production verification + n8n workflow import/smoke test (`deal-alert-dispatcher.json` & `telegram-command-bot.json`).
+  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **100% complete, merged into `main` (`PR #3`, `d6ecbe2`), and LIVE in production** (`collector-go` + `analytics-py` on Cloud Run via `deploy.yml`, Terraform IAM/ingress/scaling applied, Alembic `0002` applied on Neon, n8n workflows active, and end-to-end OIDC multi-store comparison smoke-verified).
 - **Active Feature:** `specs/002-multistore-price-comparison/` (tracked in `.specify/feature.json`; Phase 1 archived in `specs/001-game-price-radar/`).
   - `spec.md` — Functional specification & acceptance criteria (US1–US4)
   - `plan.md` — Phase 2 serverless implementation plan
