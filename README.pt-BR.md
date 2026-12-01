@@ -1,5 +1,13 @@
 # SpawnOps — Radar de Preços de Jogos
 
+[![CI](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml)
+[![Deploy](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml)
+[![Licença: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](services/collector-go/)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](services/analytics-py/)
+[![Terraform](https://img.shields.io/badge/Terraform-IaC-7B42BC?logo=terraform&logoColor=white)](infra/terraform/)
+[![GCP Serverless](https://img.shields.io/badge/GCP-Serverless-4285F4?logo=googlecloud&logoColor=white)](infra/terraform/)
+
 > English: [README.md](README.md)
 
 O SpawnOps acompanha preços de jogos em quatro lojas digitais (Steam, GOG, Epic Games Store e
@@ -13,6 +21,15 @@ lojas).
 
 É um **monorepo poliglota 100% serverless e orientado a eventos no Google Cloud**, projetado para
 custar **menos de US$ 10,00/mês** (projeção de US$ 0,00–1,50).
+
+> **API ao vivo (scale-to-zero no Cloud Run):** explore a documentação interativa OpenAPI em
+> [`/docs`](https://analytics-py-eckzrbtrta-uc.a.run.app/docs) ou teste uma comparação de preços
+> entre lojas ao vivo (rate limit de 10 req/min, cache de 20 min; a primeira requisição após
+> ociosidade pode levar ~1–2 s de cold start):
+>
+> ```bash
+> curl -s "https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/prices/compare?q=Hades&currency=BRL"
+> ```
 
 ---
 
