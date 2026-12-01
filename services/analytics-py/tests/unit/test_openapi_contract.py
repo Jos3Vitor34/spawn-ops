@@ -2,8 +2,8 @@
 
 Every contract operation, parameter (location, required flag and bounds), response code,
 security requirement and object schema (properties and required set) must exist in the generated
-document. Builder extras that the v2.0.0 contract does not list yet are pinned explicitly below,
-so any new drift in either direction fails this test.
+document, and the generated document may not expose anything the contract does not list, so any
+drift in either direction fails this test.
 """
 
 from __future__ import annotations
@@ -27,30 +27,6 @@ CONTRACT_PATH: Final = (
 )
 HTTP_METHODS: Final = frozenset({"get", "post", "put", "patch", "delete"})
 BOUND_KEYS: Final = ("minimum", "maximum", "default", "minLength", "maxLength", "pattern", "enum")
-
-# Escalated to the Architect: implemented and documented, but missing from the v2.0.0 contract.
-# /health is the public alias of /healthz (the Cloud Run front end reserves /healthz); the
-# query filters are Phase 1 (001 contract) features that v2.0.0 dropped; error_message is the
-# US1 degraded-storefront notice.
-KNOWN_EXTRA_OPERATIONS: Final = frozenset({("/health", "get")})
-KNOWN_EXTRA_PARAMETERS: Final[dict[tuple[str, str], frozenset[str]]] = {
-    ("/api/v1/alerts/pending", "get"): frozenset({"channel"}),
-    ("/api/v1/deals", "get"): frozenset({"min_discount"}),
-    ("/api/v1/games", "get"): frozenset({"status", "storefront", "currency"}),
-    ("/api/v1/games/{game_id}/history", "get"): frozenset({"storefront"}),
-}
-KNOWN_EXTRA_PROPERTIES: Final[dict[str, frozenset[str]]] = {
-    "PriceComparisonResponse": frozenset({"error_message"}),
-}
-# Escalated to the Architect: v2.0.0 marks ``currency`` required on history and deals while both
-# operations claim "Phase 1 parity" (001 contract: optional; responses already group per
-# currency). Kept optional to avoid a breaking change.
-KNOWN_OPTIONAL_PARAMETERS: Final = frozenset(
-    {
-        (("/api/v1/games/{game_id}/history", "get"), "currency"),
-        (("/api/v1/deals", "get"), "currency"),
-    }
-)
 
 
 @pytest.fixture(scope="module")
@@ -102,13 +78,11 @@ def _schema(document: dict[str, Any], name: str) -> dict[str, Any]:
     return found
 
 
-def test_every_contract_operation_is_served_and_extras_are_known(
-    contract: dict[str, Any], generated: dict[str, Any]
-) -> None:
+def test_operations_match_the_contract(contract: dict[str, Any], generated: dict[str, Any]) -> None:
     expected, actual = set(_operations(contract)), set(_operations(generated))
 
     assert expected - actual == set()
-    assert actual - expected == KNOWN_EXTRA_OPERATIONS
+    assert actual - expected == set()
 
 
 def test_phase2_operations_are_in_both_documents(
@@ -132,12 +106,10 @@ def test_parameters_match_the_contract(contract: dict[str, Any], generated: dict
         expected = {param["name"]: param for param in operation.get("parameters", [])}
         actual = {param["name"]: param for param in actual_operations[key].get("parameters", [])}
 
-        assert set(actual) - set(expected) == KNOWN_EXTRA_PARAMETERS.get(key, frozenset()), key
+        assert set(actual) == set(expected), key
         for name, param in expected.items():
-            assert name in actual, (key, name)
             assert actual[name]["in"] == param["in"], (key, name)
-            required = param.get("required", False) and (key, name) not in KNOWN_OPTIONAL_PARAMETERS
-            assert actual[name].get("required", False) == required, (key, name)
+            assert actual[name].get("required", False) == param.get("required", False), (key, name)
             assert _bounds(generated, actual[name]["schema"]) == _bounds(
                 contract, param["schema"]
             ), (key, name)
@@ -164,10 +136,7 @@ def test_object_schemas_match_the_contract(
             continue
         actual = _schema(generated, name)
 
-        expected_properties = set(schema["properties"]) | KNOWN_EXTRA_PROPERTIES.get(
-            name, frozenset()
-        )
-        assert set(actual["properties"]) == expected_properties, name
+        assert set(actual["properties"]) == set(schema["properties"]), name
         assert set(actual.get("required", [])) == set(schema.get("required", [])), name
 
 
