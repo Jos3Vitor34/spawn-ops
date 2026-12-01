@@ -330,6 +330,65 @@ async def test_add_listing_returns_201_and_refreshes_manifest(
     assert _manifest_ids(manifest_path) == {game["listings"][0]["id"], listing["id"]}
 
 
+# --------------------------------------------------------------------------- store_url allowlist
+
+NON_ALLOWLISTED_LISTINGS = [
+    pytest.param(
+        _listing(storefront="nuuvem", store_url="https://store.steampowered.com.evil.com/item/x"),
+        id="spoofed-suffix",
+    ),
+    pytest.param(
+        _listing(storefront="nuuvem", store_url="http://www.nuuvem.com/br-pt/item/x"),
+        id="http-downgrade",
+    ),
+    pytest.param(
+        _listing(store_url="https://attacker@store.steampowered.com/app/1245620/"), id="userinfo"
+    ),
+    pytest.param(
+        _listing(storefront="gog", store_url="https://store.steampowered.com/app/1245620/"),
+        id="cross-storefront",
+    ),
+]
+
+
+@pytest.mark.parametrize("listing", NON_ALLOWLISTED_LISTINGS)
+async def test_create_game_with_non_allowlisted_store_url_returns_422_and_writes_nothing(
+    api_client: httpx.AsyncClient,
+    operator_headers: dict[str, str],
+    session_factory: Factory,
+    manifest_path: Path,
+    listing: dict[str, Any],
+) -> None:
+    response = await api_client.post(
+        "/api/v1/games",
+        json={"title": "Cyberpunk 2077", "listings": [listing]},
+        headers=operator_headers,
+    )
+
+    assert response.status_code == 422
+    assert "allowlisted" in response.text
+    assert await _count(session_factory, TrackedGame) == 0
+    assert await _count(session_factory, StorefrontListing) == 0
+    assert not _manifest_written(manifest_path)
+
+
+@pytest.mark.parametrize("listing", NON_ALLOWLISTED_LISTINGS)
+async def test_add_listing_with_non_allowlisted_store_url_returns_422_and_writes_nothing(
+    api_client: httpx.AsyncClient,
+    operator_headers: dict[str, str],
+    session_factory: Factory,
+    listing: dict[str, Any],
+) -> None:
+    game = await _create_game(api_client, operator_headers)
+
+    response = await api_client.post(
+        f"/api/v1/games/{game['id']}/listings", json=listing, headers=operator_headers
+    )
+
+    assert response.status_code == 422
+    assert await _count(session_factory, StorefrontListing) == 1
+
+
 # --------------------------------------------------------------------------- PATCH listing
 
 

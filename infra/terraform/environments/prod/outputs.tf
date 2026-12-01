@@ -14,7 +14,7 @@ output "artifact_registry_repository" {
 }
 
 output "collector_uri" {
-  description = "collector-go URL (internal ingress, IAM-protected)."
+  description = "collector-go URL (all ingress, IAM-protected: run.invoker for the scheduler and analytics-py SAs; the deploy SA via run.developer)."
   value       = module.cloud_run.collector_uri
 }
 

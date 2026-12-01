@@ -82,6 +82,65 @@ variable "gog_rate_limit_interval" {
   default     = "500ms"
 }
 
+variable "collector_max_instance_count" {
+  description = "collector-go max instances (scale-to-zero; deploy.yml COLLECTOR_MAX_INSTANCES must match)."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.collector_max_instance_count >= 1 && var.collector_max_instance_count <= 2
+    error_message = "collector_max_instance_count must be 1 or 2 (FinOps, research.md R-001)."
+  }
+}
+
+variable "collector_max_request_concurrency" {
+  description = "collector-go requests per instance (deploy.yml --concurrency must match)."
+  type        = number
+  default     = 8
+
+  validation {
+    condition     = var.collector_max_request_concurrency >= 1 && var.collector_max_request_concurrency <= 8
+    error_message = "collector_max_request_concurrency must be between 1 and 8."
+  }
+}
+
+variable "nuuvem_enabled" {
+  description = "collector-go NUUVEM_ENABLED; www.nuuvem.com serves an anti-bot challenge to non-browser clients, so it stays off by default."
+  type        = bool
+  default     = false
+}
+
+variable "nuuvem_rate_limit_interval" {
+  description = "collector-go NUUVEM_RATE_LIMIT_INTERVAL (1s = 1 req/s)."
+  type        = string
+  default     = "1s"
+}
+
+variable "epic_rate_limit_interval" {
+  description = "collector-go EPIC_RATE_LIMIT_INTERVAL (1s = 1 req/s)."
+  type        = string
+  default     = "1s"
+}
+
+variable "search_storefront_timeout" {
+  # collector-go rejects values outside 100ms..4s at startup (fail closed), so no HCL check here.
+  description = "collector-go SEARCH_STOREFRONT_TIMEOUT per storefront (Constitution Principle I bound: <= 4s)."
+  type        = string
+  default     = "4s"
+}
+
+variable "compare_rate_limit_requests" {
+  description = "analytics-py COMPARE_RATE_LIMIT_REQUESTS per caller and window on /api/v1/prices/compare."
+  type        = number
+  default     = 10
+}
+
+variable "compare_rate_limit_window_seconds" {
+  description = "analytics-py COMPARE_RATE_LIMIT_WINDOW_SECONDS."
+  type        = number
+  default     = 60
+}
+
 variable "neon_database_url_secret_id" {
   description = "Secret Manager ID mounted as analytics-py DATABASE_URL."
   type        = string

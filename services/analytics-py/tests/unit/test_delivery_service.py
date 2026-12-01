@@ -1,13 +1,45 @@
-"""Unit tests for delivery-ack error sanitization (``alert_deliveries.last_error`` is public)."""
+"""Unit tests for delivery acks: retry backoff (T037, FR-015) and ``last_error`` sanitization.
+
+``alert_deliveries.last_error`` is public, so every failure message is sanitized before storage.
+"""
 
 from __future__ import annotations
+
+from datetime import timedelta
 
 import pytest
 
 from spawnops_analytics.services.delivery_service import (
     MAX_LAST_ERROR_LENGTH,
+    retry_backoff,
     sanitize_error_message,
 )
+
+# --------------------------------------------------------------------------- retry backoff
+
+
+@pytest.mark.parametrize(
+    ("attempt", "expected"),
+    [
+        (1, timedelta(minutes=5)),
+        (2, timedelta(minutes=30)),
+        (3, timedelta(hours=2)),
+        (4, timedelta(hours=6)),
+        (5, timedelta(hours=6)),
+        (19, timedelta(hours=6)),
+    ],
+)
+def test_retry_backoff_follows_the_5m_30m_2h_6h_schedule(attempt: int, expected: timedelta) -> None:
+    assert retry_backoff(attempt) == expected
+
+
+@pytest.mark.parametrize("attempt", [0, -1])
+def test_retry_backoff_rejects_non_positive_attempts(attempt: int) -> None:
+    with pytest.raises(ValueError, match="attempt"):
+        retry_backoff(attempt)
+
+
+# --------------------------------------------------------------------------- sanitization
 
 DISCORD_WEBHOOK = (
     "https://discord.com/api/webhooks/123456789012345678/"

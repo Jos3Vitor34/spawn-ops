@@ -376,6 +376,32 @@ async def test_deals_latest_snapshot_query_uses_listing_collected_index(
 # --------------------------------------------------------------------------- alerts
 
 
+async def _make_retry_due(factory: Factory, alert_id: uuid.UUID | None) -> None:
+    """Move every backed-off delivery of the alert into the past, as if its backoff elapsed."""
+    async with factory() as session, session.begin():
+        await session.execute(
+            text(
+                "UPDATE alert_deliveries SET next_retry_at = now() - interval '1 second' "
+                "WHERE alert_id = :alert_id AND next_retry_at IS NOT NULL"
+            ),
+            {"alert_id": alert_id},
+        )
+
+
+async def _delivery_row(factory: Factory, alert_id: uuid.UUID | None, channel: str) -> Any:
+    async with factory() as session:
+        return (
+            await session.execute(
+                text(
+                    "SELECT status, attempt_count, max_attempts, next_retry_at, updated_at, "
+                    "now() AS db_now FROM alert_deliveries "
+                    "WHERE alert_id = :alert_id AND channel = :channel"
+                ),
+                {"alert_id": alert_id, "channel": channel},
+            )
+        ).one()
+
+
 async def _alerted_listing(factory: Factory, title: str = "Elden Ring") -> IngestionResult:
     game_id = await _game(factory, title)
     listing = await _listing(factory, game_id, external_id=str(uuid.uuid4())[:8])
@@ -411,9 +437,30 @@ async def test_alerts_limit(api_client: httpx.AsyncClient, session_factory: Fact
     response = await api_client.get("/api/v1/alerts", params={"limit": 2})
 
     assert len(response.json()) == 2
-    for bad in (0, 201):
+    for bad in (0, 101):
         bad_response = await api_client.get("/api/v1/alerts", params={"limit": bad})
         assert bad_response.status_code == 422
+
+
+async def test_alerts_filter_by_currency(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    """Contract v2.0.0 ``GET /api/v1/alerts?currency=``: alerts never mix currencies."""
+    brl = await _alerted_listing(session_factory, "BRL game")
+    game_id = await _game(session_factory, "USD game")
+    usd_listing = await _listing(session_factory, game_id, external_id="77", currency="USD")
+    usd = await _snapshot(session_factory, usd_listing, 0, 4000)
+
+    only_usd = await api_client.get("/api/v1/alerts", params={"currency": "USD"})
+    only_brl = await api_client.get("/api/v1/alerts", params={"currency": "BRL"})
+    everything = await api_client.get("/api/v1/alerts")
+
+    assert [a["id"] for a in only_usd.json()] == [str(usd.alert_id)]
+    assert [a["id"] for a in only_brl.json()] == [str(brl.alert_id)]
+    assert len(everything.json()) == 2
+    for bad in ("usd", "EURO", "1"):
+        response = await api_client.get("/api/v1/alerts", params={"currency": bad})
+        assert response.status_code == 422
 
 
 async def test_pending_alerts_filter_by_channel_and_max_attempts(
@@ -434,10 +481,12 @@ async def test_pending_alerts_filter_by_channel_and_max_attempts(
             json={"status": "failed", "error_message": "HTTP 429"},
             headers=operator_headers,
         )
+    await _make_retry_due(session_factory, first.alert_id)
 
     everything = (await api_client.get("/api/v1/alerts/pending")).json()
-    assert [a["id"] for a in everything] == [str(first.alert_id), str(second.alert_id)]
-    first_entry = everything[0]
+    # The never-attempted alert comes before the retried one (least-attempted first, SC-005).
+    assert [a["id"] for a in everything] == [str(second.alert_id), str(first.alert_id)]
+    first_entry = everything[1]
     assert [
         (d["channel"], d["status"], d["attempt_count"], d["last_error"])
         for d in first_entry["deliveries"]
@@ -452,10 +501,10 @@ async def test_pending_alerts_filter_by_channel_and_max_attempts(
 
     for bad in (
         {"max_attempts": 0},
-        {"max_attempts": 11},
+        {"max_attempts": 21},
         {"channel": "slack"},
         {"limit": 0},
-        {"limit": 201},
+        {"limit": 101},
     ):
         assert (await api_client.get("/api/v1/alerts/pending", params=bad)).status_code == 422
 
@@ -471,15 +520,17 @@ async def test_pending_alerts_limit_returns_oldest_first(
     assert [a["id"] for a in response.json()] == [str(r.alert_id) for r in created[:2]]
 
 
-async def test_pending_alerts_limit_contract_defaults(api_client: httpx.AsyncClient) -> None:
+async def test_pending_alerts_query_params_match_the_contract(
+    api_client: httpx.AsyncClient,
+) -> None:
     spec = (await api_client.get("/openapi.json")).json()
-    params = spec["paths"]["/api/v1/alerts/pending"]["get"]["parameters"]
-    (limit,) = [p for p in params if p["name"] == "limit"]
+    params = {p["name"]: p for p in spec["paths"]["/api/v1/alerts/pending"]["get"]["parameters"]}
 
-    assert limit["in"] == "query"
-    assert limit["schema"]["default"] == 100
-    assert limit["schema"]["minimum"] == 1
-    assert limit["schema"]["maximum"] == 200
+    assert params["limit"]["in"] == "query"
+    limit = params["limit"]["schema"]
+    assert (limit["default"], limit["minimum"], limit["maximum"]) == (20, 1, 100)
+    max_attempts = params["max_attempts"]["schema"]
+    assert (max_attempts["default"], max_attempts["minimum"], max_attempts["maximum"]) == (5, 1, 20)
 
 
 # --------------------------------------------------------------------------- delivery acks
@@ -604,3 +655,251 @@ async def test_delivery_ack_rejects_invalid_body(
     for body in ({"status": "pending"}, {"status": "failed", "error_message": "x" * 1001}, {}):
         response = await api_client.post(url, json=body, headers=operator_headers)
         assert response.status_code == 422
+
+
+# --------------------------------------------------------------------------- retry backoff (US4)
+
+BACKOFF_SCHEDULE = [
+    timedelta(minutes=5),
+    timedelta(minutes=30),
+    timedelta(hours=2),
+    timedelta(hours=6),
+]
+
+
+async def _fail(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    alert_id: uuid.UUID | None,
+    channel: str = "telegram",
+    message: str = "Telegram Bot API HTTP 400 (error_code=400)",
+) -> dict[str, Any]:
+    response = await client.post(
+        f"/api/v1/alerts/{alert_id}/deliveries/{channel}",
+        json={"status": "failed", "error_message": message},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def _pending_ids(client: httpx.AsyncClient, **params: Any) -> list[str]:
+    response = await client.get("/api/v1/alerts/pending", params=params)
+    assert response.status_code == 200, response.text
+    return [alert["id"] for alert in response.json()]
+
+
+async def test_delivery_response_exposes_retry_governance_fields(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+
+    (entry,) = (await api_client.get("/api/v1/alerts")).json()
+    for delivery in entry["deliveries"]:
+        assert uuid.UUID(delivery["id"])
+        assert delivery["max_attempts"] == 5
+        assert delivery["next_retry_at"] is None
+        assert datetime.fromisoformat(delivery["updated_at"])
+
+    body = await _fail(api_client, operator_headers, alert.alert_id)
+    assert set(body) >= {"id", "max_attempts", "next_retry_at", "updated_at"}
+
+
+async def test_failed_acks_back_off_5m_30m_2h_6h_then_dead_letter(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    # Discord succeeds, so only the telegram delivery keeps the alert dispatchable.
+    await api_client.post(
+        f"/api/v1/alerts/{alert.alert_id}/deliveries/discord",
+        json={"status": "delivered"},
+        headers=operator_headers,
+    )
+
+    for attempt, backoff in enumerate(BACKOFF_SCHEDULE, start=1):
+        body = await _fail(api_client, operator_headers, alert.alert_id)
+
+        assert (body["status"], body["attempt_count"]) == ("failed", attempt)
+        assert body["last_error"] == "Telegram Bot API HTTP 400 (error_code=400)"
+        next_retry_at = datetime.fromisoformat(body["next_retry_at"])
+        assert next_retry_at - datetime.fromisoformat(body["updated_at"]) == backoff
+        row = await _delivery_row(session_factory, alert.alert_id, "telegram")
+        assert row.next_retry_at - row.updated_at == backoff
+        assert row.next_retry_at > row.db_now
+        # Still backing off: the alert is not polled again until next_retry_at.
+        assert str(alert.alert_id) not in await _pending_ids(api_client)
+
+        await _make_retry_due(session_factory, alert.alert_id)
+        assert await _pending_ids(api_client) == [str(alert.alert_id)]
+
+    dead = await _fail(api_client, operator_headers, alert.alert_id, message="HTTP 403")
+
+    assert (dead["status"], dead["attempt_count"], dead["next_retry_at"]) == (
+        "dead_letter",
+        5,
+        None,
+    )
+    assert dead["last_error"] == "HTTP 403"
+    assert dead["delivered_at"] is None
+    assert await _pending_ids(api_client) == []
+    assert await _pending_ids(api_client, max_attempts=20) == []
+
+
+async def test_acks_on_dead_letter_are_idempotent_no_ops(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    for _ in range(5):
+        dead = await _fail(api_client, operator_headers, alert.alert_id)
+    assert dead["status"] == "dead_letter"
+    url = f"/api/v1/alerts/{alert.alert_id}/deliveries/telegram"
+
+    late_success = await api_client.post(
+        url, json={"status": "delivered"}, headers=operator_headers
+    )
+    late_failure = await _fail(api_client, operator_headers, alert.alert_id, message="other")
+
+    assert late_success.status_code == 200
+    assert late_success.json() == dead
+    assert late_failure == dead
+    row = await _delivery_row(session_factory, alert.alert_id, "telegram")
+    assert (row.status, row.attempt_count, row.next_retry_at) == ("dead_letter", 5, None)
+
+
+async def test_custom_max_attempts_dead_letters_at_that_attempt(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE alert_deliveries SET max_attempts = 2 WHERE alert_id = :alert_id"),
+            {"alert_id": alert.alert_id},
+        )
+
+    first = await _fail(api_client, operator_headers, alert.alert_id)
+    second = await _fail(api_client, operator_headers, alert.alert_id)
+
+    assert (first["status"], first["max_attempts"]) == ("failed", 2)
+    assert (second["status"], second["attempt_count"], second["next_retry_at"]) == (
+        "dead_letter",
+        2,
+        None,
+    )
+
+
+async def test_backoff_beyond_the_fourth_attempt_is_capped_at_six_hours(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE alert_deliveries SET max_attempts = 7 WHERE alert_id = :alert_id"),
+            {"alert_id": alert.alert_id},
+        )
+
+    for _ in range(6):
+        body = await _fail(api_client, operator_headers, alert.alert_id)
+
+    assert (body["status"], body["attempt_count"]) == ("failed", 6)
+    delay = datetime.fromisoformat(body["next_retry_at"]) - datetime.fromisoformat(
+        body["updated_at"]
+    )
+    assert delay == timedelta(hours=6)
+
+
+async def test_delivered_after_failure_clears_next_retry_at(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    alert = await _alerted_listing(session_factory)
+    await _fail(api_client, operator_headers, alert.alert_id)
+
+    delivered = await api_client.post(
+        f"/api/v1/alerts/{alert.alert_id}/deliveries/telegram",
+        json={"status": "delivered"},
+        headers=operator_headers,
+    )
+
+    body = delivered.json()
+    assert (body["status"], body["attempt_count"], body["next_retry_at"]) == ("delivered", 2, None)
+    assert body["last_error"] is None
+    assert body["delivered_at"] is not None
+
+
+async def test_pending_skips_exhausted_or_dead_letter_deliveries_even_without_backoff(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    exhausted = await _alerted_listing(session_factory, "Exhausted")
+    dead = await _alerted_listing(session_factory, "Dead")
+    fresh = await _alerted_listing(session_factory, "Fresh")
+    async with session_factory() as session, session.begin():
+        # Legacy Phase 1 rows: failed at the cap without next_retry_at.
+        await session.execute(
+            text(
+                "UPDATE alert_deliveries SET status = 'failed', attempt_count = 5 "
+                "WHERE alert_id = :alert_id"
+            ),
+            {"alert_id": exhausted.alert_id},
+        )
+        await session.execute(
+            text(
+                "UPDATE alert_deliveries SET status = 'dead_letter', attempt_count = 1 "
+                "WHERE alert_id = :alert_id"
+            ),
+            {"alert_id": dead.alert_id},
+        )
+
+    assert await _pending_ids(api_client) == [str(fresh.alert_id)]
+    # The query-side cap can only lower the per-row max_attempts, never raise it.
+    assert await _pending_ids(api_client, max_attempts=20) == [str(fresh.alert_id)]
+
+
+async def test_failing_older_alerts_do_not_block_newer_alerts(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    """SC-005: 20 persistently failing older alerts never delay a newly generated alert."""
+    older = [await _alerted_listing(session_factory, f"Old {index}") for index in range(20)]
+    for result in older:
+        for channel in ("discord", "telegram"):
+            await _fail(api_client, operator_headers, result.alert_id, channel, "HTTP 502")
+    newer = await _alerted_listing(session_factory, "New")
+
+    response = await api_client.get("/api/v1/alerts/pending", params={"limit": 20})
+
+    assert response.status_code == 200
+    (entry,) = response.json()
+    assert entry["id"] == str(newer.alert_id)
+    assert sorted(d["channel"] for d in entry["deliveries"]) == ["discord", "telegram"]
+
+    # The next 30-minute poll comes after the 5-minute backoff, so the 20 older alerts are due
+    # again; the never-attempted alert must still be served first (SC-005), then the retries
+    # oldest-first.
+    for result in older:
+        await _make_retry_due(session_factory, result.alert_id)
+    assert await _pending_ids(api_client, limit=20) == [
+        str(newer.alert_id),
+        *(str(r.alert_id) for r in older[:19]),
+    ]
+
+
+async def test_pending_serves_fewer_attempted_alerts_before_older_retries(
+    api_client: httpx.AsyncClient, session_factory: Factory, operator_headers: dict[str, str]
+) -> None:
+    """Within the limit, alerts are ordered by their least-attempted dispatchable delivery."""
+    twice = await _alerted_listing(session_factory, "Failed twice")
+    once = await _alerted_listing(session_factory, "Failed once")
+    fresh = await _alerted_listing(session_factory, "Fresh")
+    for _ in range(2):
+        await _fail(api_client, operator_headers, twice.alert_id, "discord")
+        await _fail(api_client, operator_headers, twice.alert_id, "telegram")
+    await _fail(api_client, operator_headers, once.alert_id, "discord")
+    await _fail(api_client, operator_headers, once.alert_id, "telegram")
+    for result in (twice, once):
+        await _make_retry_due(session_factory, result.alert_id)
+
+    assert await _pending_ids(api_client) == [
+        str(fresh.alert_id),  # never attempted
+        str(once.alert_id),  # 1 failed attempt per channel
+        str(twice.alert_id),  # 2 failed attempts per channel
+    ]
+    assert await _pending_ids(api_client, limit=1) == [str(fresh.alert_id)]

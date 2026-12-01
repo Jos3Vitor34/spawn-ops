@@ -55,6 +55,42 @@ variable "gog_rate_limit_interval" {
   default     = "500ms"
 }
 
+variable "nuuvem_enabled" {
+  description = "collector-go NUUVEM_ENABLED (off by default: www.nuuvem.com serves an anti-bot challenge to non-browser clients)."
+  type        = bool
+  default     = false
+}
+
+variable "nuuvem_rate_limit_interval" {
+  description = "collector-go NUUVEM_RATE_LIMIT_INTERVAL (1s = 1 req/s)."
+  type        = string
+  default     = "1s"
+}
+
+variable "epic_rate_limit_interval" {
+  description = "collector-go EPIC_RATE_LIMIT_INTERVAL (1s = 1 req/s)."
+  type        = string
+  default     = "1s"
+}
+
+variable "search_storefront_timeout" {
+  description = "collector-go SEARCH_STOREFRONT_TIMEOUT (<= 4s, Constitution Principle I)."
+  type        = string
+  default     = "4s"
+}
+
+variable "compare_rate_limit_requests" {
+  description = "analytics-py COMPARE_RATE_LIMIT_REQUESTS per caller and window."
+  type        = number
+  default     = 10
+}
+
+variable "compare_rate_limit_window_seconds" {
+  description = "analytics-py COMPARE_RATE_LIMIT_WINDOW_SECONDS."
+  type        = number
+  default     = 60
+}
+
 variable "deletion_protection" {
   description = "Protect the Cloud Run services from accidental deletion."
   type        = bool

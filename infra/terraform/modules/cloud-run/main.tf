@@ -59,19 +59,25 @@ resource "google_cloud_run_v2_service" "collector" {
   name                = "collector-go"
   location            = var.region
   deletion_protection = var.deletion_protection
-  # Reachable only from inside the project (Cloud Scheduler) and IAM-protected (run.invoker).
-  ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  # Phase 2 (research.md R-001): analytics-py calls GET /internal/v1/search Cloud Run to Cloud
+  # Run without a VPC connector, and that traffic arrives through the public edge, which
+  # INGRESS_TRAFFIC_INTERNAL_ONLY rejects. Access stays IAM-enforced at the edge: only the
+  # scheduler invoker SA and the analytics-py SA hold roles/run.invoker, never allUsers (the
+  # GitHub deploy SA can also invoke through roles/run.developer, which already lets it ship
+  # code to this service).
+  ingress = "INGRESS_TRAFFIC_ALL"
 
   template {
     service_account = var.collector_sa_email
     timeout         = local.collector_request_timeout
-    # CR-004 (T066): one request per instance, so a manual POST /internal/collect can never run a
-    # cycle concurrently with the scheduled one (max_instance_count = 1 alone allows 80 requests).
-    max_instance_request_concurrency = 1
+    # On-demand searches must keep answering while a 6-hourly collection cycle runs, so an
+    # instance serves several requests; collector-go's in-process single-flight lock answers 409
+    # to an overlapping POST /internal/collect on the same instance.
+    max_instance_request_concurrency = var.collector_max_request_concurrency
 
     scaling {
       min_instance_count = 0
-      max_instance_count = 1 # one instance: collection cycles never overlap
+      max_instance_count = var.collector_max_instance_count
     }
 
     containers {
@@ -116,6 +122,22 @@ resource "google_cloud_run_v2_service" "collector" {
       env {
         name  = "GOG_RATE_LIMIT_INTERVAL"
         value = var.gog_rate_limit_interval
+      }
+      env {
+        name  = "NUUVEM_ENABLED"
+        value = tostring(var.nuuvem_enabled)
+      }
+      env {
+        name  = "NUUVEM_RATE_LIMIT_INTERVAL"
+        value = var.nuuvem_rate_limit_interval
+      }
+      env {
+        name  = "EPIC_RATE_LIMIT_INTERVAL"
+        value = var.epic_rate_limit_interval
+      }
+      env {
+        name  = "SEARCH_STOREFRONT_TIMEOUT"
+        value = var.search_storefront_timeout
       }
     }
   }
@@ -200,6 +222,24 @@ resource "google_cloud_run_v2_service" "analytics" {
         name  = "CATALOG_MANIFEST_OBJECT"
         value = var.catalog_manifest_object
       }
+      # Bounded read-only search path (Constitution v1.2.0 Principle I): the collector-go URL is
+      # also the OIDC audience of the ID token analytics-py mints for every cache-miss search.
+      env {
+        name  = "COLLECTOR_SEARCH_URL"
+        value = google_cloud_run_v2_service.collector.uri
+      }
+      env {
+        name  = "COLLECTOR_OIDC_ENABLED"
+        value = "true"
+      }
+      env {
+        name  = "COMPARE_RATE_LIMIT_REQUESTS"
+        value = tostring(var.compare_rate_limit_requests)
+      }
+      env {
+        name  = "COMPARE_RATE_LIMIT_WINDOW_SECONDS"
+        value = tostring(var.compare_rate_limit_window_seconds)
+      }
     }
   }
 
@@ -210,6 +250,16 @@ resource "google_cloud_run_v2_service" "analytics" {
       client_version,
     ]
   }
+}
+
+# analytics-py is the only caller of collector-go's on-demand search (research.md R-001); the
+# scheduler invoker SA's run.invoker binding lives in the scheduler module. Never allUsers.
+resource "google_cloud_run_v2_service_iam_member" "collector_analytics_invoker" {
+  project  = var.project_id
+  location = google_cloud_run_v2_service.collector.location
+  name     = google_cloud_run_v2_service.collector.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${var.analytics_sa_email}"
 }
 
 # Public read endpoints are unauthenticated by design (contracts/analytics-api.openapi.yaml).

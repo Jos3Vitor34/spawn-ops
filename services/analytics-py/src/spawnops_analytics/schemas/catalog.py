@@ -53,12 +53,23 @@ def is_valid_external_id(storefront: str, external_id: str) -> bool:
     return pattern is not None and pattern.fullmatch(external_id) is not None
 
 
+STORE_URL_NOT_ALLOWLISTED: Final = "store_url is not an allowlisted https storefront URL"
+
+
 class CreateListingRequest(StrictRequestModel):
+    """A new storefront listing; ``store_url`` must pass the FR-019 allowlist before any write."""
+
     storefront: StorefrontSlug
     external_id: ExternalId
     store_url: HttpUrlStr
     currency: CurrencyCode
     target_price_cents: Cents | None = None
+
+    @model_validator(mode="after")
+    def _check_store_url_allowlist(self) -> Self:
+        if not is_allowlisted_store_url(self.storefront, self.store_url):
+            raise ValueError(STORE_URL_NOT_ALLOWLISTED)
+        return self
 
 
 class CreateGameRequest(StrictRequestModel):
@@ -105,8 +116,7 @@ class WatchListingRequest(StrictRequestModel):
         if self.store_url is not None and not is_allowlisted_store_url(
             self.storefront, self.store_url
         ):
-            msg = "store_url is not an allowlisted https storefront URL"
-            raise ValueError(msg)
+            raise ValueError(STORE_URL_NOT_ALLOWLISTED)
         return self
 
 

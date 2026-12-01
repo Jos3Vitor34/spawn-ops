@@ -62,11 +62,21 @@ class CurrencyDealsGroup(ResponseModel):
 
 
 class AlertDeliveryResponse(ResponseModel):
+    """One channel delivery with its retry governance (``data-model.md`` §3, FR-015..FR-017).
+
+    ``next_retry_at`` is set only while a ``failed`` delivery backs off; ``dead_letter`` is
+    terminal once ``attempt_count`` reaches ``max_attempts``.
+    """
+
+    id: uuid.UUID
     channel: DeliveryChannel
     status: DeliveryStatus
     attempt_count: Annotated[StrictInt, Field(ge=0)]
+    max_attempts: Annotated[StrictInt, Field(ge=1)]
+    next_retry_at: datetime | None = None
     last_error: str | None = None
     delivered_at: datetime | None = None
+    updated_at: datetime
 
 
 class CrossStoreContextResponse(ResponseModel):

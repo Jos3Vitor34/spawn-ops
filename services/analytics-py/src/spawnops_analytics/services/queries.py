@@ -17,7 +17,7 @@ import uuid
 from itertools import groupby
 from typing import Any, Final
 
-from sqlalchemy import Select, and_, case, func, select
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -269,16 +269,19 @@ def _alert_response(alert: PriceAlert) -> PriceAlertResponse:
     )
 
 
-async def list_alerts(session: AsyncSession, *, limit: int) -> list[PriceAlertResponse]:
-    """Most recent alerts first, with every channel delivery embedded."""
-    alerts = (
-        await session.scalars(
-            select(PriceAlert)
-            .options(selectinload(PriceAlert.deliveries))
-            .order_by(PriceAlert.created_at.desc(), PriceAlert.id.desc())
-            .limit(limit)
-        )
-    ).all()
+async def list_alerts(
+    session: AsyncSession, *, limit: int, currency: CurrencyCode | None = None
+) -> list[PriceAlertResponse]:
+    """Most recent alerts first (one currency when given), with every channel delivery embedded."""
+    statement = (
+        select(PriceAlert)
+        .options(selectinload(PriceAlert.deliveries))
+        .order_by(PriceAlert.created_at.desc(), PriceAlert.id.desc())
+        .limit(limit)
+    )
+    if currency is not None:
+        statement = statement.where(PriceAlert.currency == currency)
+    alerts = (await session.scalars(statement)).all()
     return [_alert_response(alert) for alert in alerts]
 
 
@@ -287,27 +290,41 @@ async def list_pending_alerts(
     *,
     channel: DeliveryChannel | None = None,
     max_attempts: int = 5,
-    limit: int = 100,
+    limit: int = 20,
 ) -> list[PriceAlertResponse]:
-    """Up to ``limit`` oldest-first alerts with dispatchable deliveries (only those embedded).
+    """Up to ``limit`` alerts with dispatchable deliveries (only those embedded).
 
-    A delivery is dispatchable while ``pending`` or ``failed`` with
-    ``attempt_count < max_attempts`` (and on ``channel`` when given), so n8n only sends the
-    channels that still need it.
+    A delivery is dispatchable (``data-model.md`` §4.A, FR-016) while ``pending`` or ``failed``,
+    below both its own ``max_attempts`` and the caller's ``max_attempts`` cap, and not backing
+    off (``next_retry_at`` unset or already due), on ``channel`` when given; deliveries in
+    backoff or ``dead_letter`` are skipped and n8n only sends the channels that still need it.
+
+    Alerts are ordered by their least-attempted dispatchable delivery, then oldest first. The
+    first 5-minute backoff always elapses before the next 30-minute n8n poll, so plain
+    oldest-first order would let 20 failing older alerts fill ``limit=20`` again and delay a
+    never-attempted alert (SC-005).
     """
     conditions = [
         AlertDelivery.status.in_(RETRYABLE_DELIVERY_STATUSES),
+        AlertDelivery.attempt_count < AlertDelivery.max_attempts,
         AlertDelivery.attempt_count < max_attempts,
+        or_(AlertDelivery.next_retry_at.is_(None), AlertDelivery.next_retry_at <= func.now()),
     ]
     if channel is not None:
         conditions.append(AlertDelivery.channel == channel)
     dispatchable = and_(*conditions)
+    least_attempted = (
+        select(func.min(AlertDelivery.attempt_count))
+        .where(AlertDelivery.alert_id == PriceAlert.id, dispatchable)
+        .correlate(PriceAlert)
+        .scalar_subquery()
+    )
     alerts = (
         await session.scalars(
             select(PriceAlert)
             .where(PriceAlert.deliveries.any(dispatchable))
             .options(selectinload(PriceAlert.deliveries.and_(dispatchable)))
-            .order_by(PriceAlert.created_at, PriceAlert.id)
+            .order_by(least_attempted, PriceAlert.created_at, PriceAlert.id)
             .limit(limit)
         )
     ).all()

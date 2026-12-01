@@ -1,9 +1,10 @@
-"""Structure and logic validation for the n8n workflows under ``workflows/n8n/`` (T031, US3).
+"""Structure and logic validation for the n8n workflows under ``workflows/n8n/`` (T031, T038).
 
 ``telegram-command-bot.json`` (research.md R-008) answers the owner's ``/price``, ``/preco`` and
-``/watch`` Telegram commands. These tests check the declarative JSON (no secrets, strict owner
-gate in front of every side effect, routing, HTTP wiring) and run the workflow's JavaScript (Code
-nodes and the gate expression) under Node.js with stubbed n8n globals.
+``/watch`` Telegram commands. ``deal-alert-dispatcher.json`` (research.md R-006) sends pending
+alerts to Discord and Telegram and acks each channel. These tests check the declarative JSON (no
+secrets, strict owner gate in front of every side effect, routing, HTTP wiring) and run the
+workflows' JavaScript (Code nodes and expressions) under Node.js with stubbed n8n globals.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pytest
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[4]
 BOT_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "telegram-command-bot.json"
+DISPATCHER_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "deal-alert-dispatcher.json"
 
 TRIGGER: Final = "Telegram command trigger"
 CONFIG: Final = "Workflow configuration"
@@ -82,8 +84,17 @@ def _outputs(workflow: dict[str, Any], name: str) -> list[list[str]]:
     return [[edge["node"] for edge in branch] for branch in branches]
 
 
-def _run_js(code: str, *, json_input: Any, config: dict[str, Any] | None = None) -> Any:
-    nodes = {CONFIG: config or {"owner_chat_id": OWNER_CHAT_ID, "api_base_url": "https://x"}}
+def _run_js(
+    code: str,
+    *,
+    json_input: Any,
+    config: dict[str, Any] | None = None,
+    nodes: dict[str, Any] | None = None,
+) -> Any:
+    nodes = {
+        CONFIG: config or {"owner_chat_id": OWNER_CHAT_ID, "api_base_url": "https://x"},
+        **(nodes or {}),
+    }
     payload = json.dumps({"code": code, "json": json_input, "nodes": nodes})
     node_binary = shutil.which("node")
     assert node_binary is not None
@@ -531,3 +542,406 @@ def test_watch_reply_on_errors(bot: dict[str, Any], status: int, fragment: str) 
 
     assert fragment in reply
     assert "Traceback" not in reply
+
+
+# =========================================================================== deal-alert-dispatcher
+
+D_CONFIG: Final = "Workflow configuration"
+D_EXPAND: Final = "Expand deliveries"
+D_SEND_DISCORD: Final = "Send Discord embed"
+D_SEND_TELEGRAM: Final = "Send Telegram message"
+D_VERIFY_TELEGRAM: Final = "Verify Telegram response"
+D_TELEGRAM_FAILED: Final = "Telegram failed"
+D_DISCORD_DELIVERED: Final = "Discord delivered"
+D_DISCORD_FAILED: Final = "Discord failed"
+D_REPORT: Final = "Report delivery status"
+ALERT_ID: Final = "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b"
+BOT_TOKEN: Final = "123456789:AAH-abcdefghijklmnopqrstuvwxyz_0123456"
+
+
+@pytest.fixture(scope="module")
+def dispatcher() -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(DISPATCHER_PATH.read_text("utf-8"))
+    return document
+
+
+def _dispatcher_code(workflow: dict[str, Any], name: str) -> str:
+    node = _node(workflow, name)
+    assert node["type"] == "n8n-nodes-base.code"
+    code: str = node["parameters"]["jsCode"]
+    return code
+
+
+def _source_delivery(channel: str = "telegram") -> dict[str, Any]:
+    return {D_EXPAND: {"alert_id": ALERT_ID, "channel": channel, "attempt_count": 0}}
+
+
+def _alert(**overrides: Any) -> dict[str, Any]:
+    return {
+        "id": ALERT_ID,
+        "snapshot_id": "2c4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+        "listing_id": "3d4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+        "game_title": "Cyberpunk 2077",
+        "storefront": "steam",
+        "currency": "BRL",
+        "base_price_cents": 19990,
+        "final_price_cents": 7996,
+        "discount_percent": 60,
+        "is_historical_low": True,
+        "triggered_rules": ["all_time_low"],
+        "store_url": "https://store.steampowered.com/app/1091500/",
+        "cross_store_context": None,
+        "deliveries": [
+            {"channel": "discord", "status": "pending", "attempt_count": 0},
+            {"channel": "telegram", "status": "failed", "attempt_count": 1},
+        ],
+        "created_at": "2026-11-30T12:00:00Z",
+        **overrides,
+    }
+
+
+def _context(**overrides: Any) -> dict[str, Any]:
+    return {
+        "is_best_tracked_price": False,
+        "cheapest_competing_storefront": "nuuvem",
+        "cheapest_competing_price_cents": 6990,
+        "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+        "cheapest_competing_collected_at": "2026-11-30T11:00:00Z",
+        **overrides,
+    }
+
+
+def _expand(workflow: dict[str, Any], alert: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    items = _run_js(
+        _dispatcher_code(workflow, D_EXPAND),
+        json_input=alert,
+        nodes={D_CONFIG: {"api_base_url": "https://x", "telegram_chat_id": "42"}},
+    )
+    return {item["json"]["channel"]: item["json"] for item in items}
+
+
+def _discord_text(item: dict[str, Any]) -> str:
+    embed = item["discord_embed"]
+    parts = [embed["description"], *(field["value"] for field in embed.get("fields", []))]
+    return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- structure & secrets
+
+
+def test_dispatcher_workflow_is_inactive_and_well_formed(dispatcher: dict[str, Any]) -> None:
+    assert dispatcher["active"] is False
+    names = [node["name"] for node in dispatcher["nodes"]]
+    assert len(names) == len(set(names))
+    for source, outputs in dispatcher["connections"].items():
+        assert source in names
+        for branch in outputs["main"]:
+            for edge in branch:
+                assert edge["node"] in names
+
+
+def test_dispatcher_workflow_has_no_hardcoded_secrets(dispatcher: dict[str, Any]) -> None:
+    raw = DISPATCHER_PATH.read_text("utf-8")
+    assert not re.search(r"\d{6,12}:[A-Za-z0-9_-]{30,}", raw), "Telegram bot token literal"
+    assert "api.telegram.org/bot" not in raw
+    assert not re.search(r"discord(?:app)?\.com/api/webhooks/\d", raw), "Discord webhook literal"
+    assert not re.search(r"Bearer\s+(?!<OPERATOR_API_TOKEN>)[A-Za-z0-9._~+/-]{8,}", raw)
+    credentials = {
+        (node["name"], kind, json.dumps(ref, sort_keys=True))
+        for node in dispatcher["nodes"]
+        for kind, ref in node.get("credentials", {}).items()
+    }
+    assert credentials == {
+        (D_SEND_DISCORD, "discordWebhookApi", '{"name": "SpawnOps Discord webhook"}'),
+        (D_SEND_TELEGRAM, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
+        (D_REPORT, "httpHeaderAuth", '{"name": "SpawnOps operator API token"}'),
+    }
+    config = {
+        item["name"]: item["value"]
+        for item in _node(dispatcher, D_CONFIG)["parameters"]["assignments"]["assignments"]
+    }
+    assert set(config) == {"api_base_url", "telegram_chat_id"}
+    assert all("REPLACE" in value for value in config.values())
+
+
+def test_telegram_success_is_verified_before_any_delivered_ack(dispatcher: dict[str, Any]) -> None:
+    """FR-018: the Telegram node's success output never acks ``delivered`` unverified."""
+    send = _node(dispatcher, D_SEND_TELEGRAM)
+    assert send["onError"] == "continueErrorOutput"
+    assert _outputs(dispatcher, D_SEND_TELEGRAM) == [[D_VERIFY_TELEGRAM], [D_TELEGRAM_FAILED]]
+    assert _outputs(dispatcher, D_VERIFY_TELEGRAM) == [[D_REPORT]]
+    assert _outputs(dispatcher, D_TELEGRAM_FAILED) == [[D_REPORT]]
+    for name in (D_VERIFY_TELEGRAM, D_TELEGRAM_FAILED):
+        assert _node(dispatcher, name)["parameters"]["mode"] == "runOnceForEachItem"
+    assert "Telegram delivered" not in {node["name"] for node in dispatcher["nodes"]}
+
+
+def test_dispatcher_polls_bounded_pending_alerts(dispatcher: dict[str, Any]) -> None:
+    fetch = _node(dispatcher, "Fetch pending alerts")
+    assert fetch["parameters"]["url"].endswith("/api/v1/alerts/pending")
+    query = {
+        item["name"]: item["value"] for item in fetch["parameters"]["queryParameters"]["parameters"]
+    }
+    assert query == {"limit": "20", "max_attempts": "5"}
+
+
+@pytest.mark.parametrize(
+    "name", [D_EXPAND, D_VERIFY_TELEGRAM, D_TELEGRAM_FAILED, D_DISCORD_DELIVERED, D_DISCORD_FAILED]
+)
+def test_dispatcher_code_nodes_use_integer_arithmetic_only(
+    dispatcher: dict[str, Any], name: str
+) -> None:
+    code = _dispatcher_code(dispatcher, name)
+    for forbidden in ("parseFloat", "toFixed", "/ 100", "/100", "Math.round", "toLocaleString"):
+        assert forbidden not in code
+
+
+# --------------------------------------------------------------------------- Telegram verification
+
+
+@requires_node
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param({"ok": True, "result": {"message_id": 42, "chat": {"id": 1}}}, id="body"),
+        pytest.param(
+            {"statusCode": 200, "body": {"ok": True, "result": {"message_id": 42}}},
+            id="full-response",
+        ),
+    ],
+)
+def test_telegram_ok_true_with_2xx_is_acked_delivered(
+    dispatcher: dict[str, Any], response: dict[str, Any]
+) -> None:
+    result = _run_js(
+        _dispatcher_code(dispatcher, D_VERIFY_TELEGRAM),
+        json_input=response,
+        nodes=_source_delivery(),
+    )
+
+    assert result == {
+        "json": {"alert_id": ALERT_ID, "channel": "telegram", "ack": {"status": "delivered"}}
+    }
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("response", "summary"),
+    [
+        pytest.param(
+            {"ok": False, "error_code": 400, "description": "Bad Request: chat not found"},
+            "Telegram Bot API ok=false (error_code=400)",
+            id="ok-false",
+        ),
+        pytest.param(
+            {"ok": "true", "result": {"message_id": 42}},
+            "Telegram Bot API response not ok",
+            id="ok-string",
+        ),
+        pytest.param({}, "Telegram Bot API response not ok", id="empty"),
+        pytest.param(
+            {"ok": True, "result": {}}, "Telegram Bot API response not ok", id="no-message-id"
+        ),
+        pytest.param(
+            {"statusCode": 500, "body": {"ok": True, "result": {"message_id": 42}}},
+            "Telegram Bot API HTTP 500",
+            id="non-2xx-with-ok-true",
+        ),
+        pytest.param(
+            {"statusCode": 403, "body": {"ok": False, "error_code": 403, "description": "x"}},
+            "Telegram Bot API HTTP 403 (error_code=403)",
+            id="non-2xx-ok-false",
+        ),
+        pytest.param(
+            {"statusCode": 200, "body": {"ok": False, "error_code": 429}},
+            "Telegram Bot API HTTP 200 (error_code=429)",
+            id="2xx-ok-false",
+        ),
+        pytest.param(
+            {"error": "Bad Request: chat not found"},
+            "Telegram Bot API HTTP 400 (error_code=400)",
+            id="error-item-on-success-output",
+        ),
+    ],
+)
+def test_telegram_responses_without_ok_true_are_acked_failed(
+    dispatcher: dict[str, Any], response: dict[str, Any], summary: str
+) -> None:
+    result = _run_js(
+        _dispatcher_code(dispatcher, D_VERIFY_TELEGRAM),
+        json_input=response,
+        nodes=_source_delivery(),
+    )
+
+    assert result == {
+        "json": {
+            "alert_id": ALERT_ID,
+            "channel": "telegram",
+            "ack": {"status": "failed", "error_message": summary},
+        }
+    }
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("error", "summary"),
+    [
+        pytest.param(
+            "Bad Request: chat not found", "Telegram Bot API HTTP 400 (error_code=400)", id="400"
+        ),
+        pytest.param("Unauthorized", "Telegram Bot API HTTP 401 (error_code=401)", id="401-bare"),
+        pytest.param(
+            "Forbidden: bot was blocked by the user",
+            "Telegram Bot API HTTP 403 (error_code=403)",
+            id="403",
+        ),
+        pytest.param(
+            "Too Many Requests: retry after 5",
+            "Telegram Bot API HTTP 429 (error_code=429)",
+            id="429",
+        ),
+        pytest.param(
+            {"httpCode": "502", "message": "Bad gateway - the service failed"},
+            "Telegram Bot API HTTP 502",
+            id="http-code-field",
+        ),
+        pytest.param(
+            {"httpCode": "400", "description": "Bad Request: message is too long"},
+            "Telegram Bot API HTTP 400 (error_code=400)",
+            id="http-code-and-description",
+        ),
+        pytest.param(
+            f"request to https://api.telegram.org/bot{BOT_TOKEN}/sendMessage failed, ETIMEDOUT",
+            "Telegram Bot API timeout",
+            id="timeout-with-token",
+        ),
+        pytest.param(
+            f"getaddrinfo ENOTFOUND bot{BOT_TOKEN}",
+            "Telegram Bot API delivery failed",
+            id="unknown-with-token",
+        ),
+        # Numbers inside the description are not HTTP statuses.
+        pytest.param(
+            "Bad Request: can't parse entities: Can't find end of the entity starting at byte "
+            "offset 412",
+            "Telegram Bot API HTTP 400 (error_code=400)",
+            id="markdown-offset-is-not-a-status",
+        ),
+        pytest.param(
+            "Too Many Requests: retry after 500",
+            "Telegram Bot API HTTP 429 (error_code=429)",
+            id="retry-after-is-not-a-status",
+        ),
+        pytest.param(
+            '403 - {"ok":false,"error_code":403,"description":"Forbidden: bot was blocked"}',
+            "Telegram Bot API HTTP 403 (error_code=403)",
+            id="request-status-code-error-prefix",
+        ),
+    ],
+)
+def test_telegram_failures_keep_only_sanitized_http_and_error_codes(
+    dispatcher: dict[str, Any], error: Any, summary: str
+) -> None:
+    result = _run_js(
+        _dispatcher_code(dispatcher, D_TELEGRAM_FAILED),
+        json_input={"error": error},
+        nodes=_source_delivery(),
+    )
+
+    ack = result["json"]["ack"]
+    assert ack == {"status": "failed", "error_message": summary}
+    assert BOT_TOKEN not in json.dumps(result)
+    assert "chat not found" not in ack["error_message"]
+
+
+# --------------------------------------------------------------------------- cross_store_context
+
+
+@requires_node
+def test_alert_messages_without_cross_store_context_have_no_comparison_line(
+    dispatcher: dict[str, Any],
+) -> None:
+    items = _expand(dispatcher, _alert())
+
+    assert set(items) == {"discord", "telegram"}
+    assert "R$ 79,96" in items["telegram"]["telegram_text"]
+    assert "R$ 199,90" in _discord_text(items["discord"])
+    for text in (items["telegram"]["telegram_text"], _discord_text(items["discord"])):
+        assert "Cheaper" not in text
+        assert "Best tracked price" not in text
+
+
+@requires_node
+def test_alert_messages_show_cheaper_competing_store(dispatcher: dict[str, Any]) -> None:
+    items = _expand(dispatcher, _alert(cross_store_context=_context()))
+
+    discord = _discord_text(items["discord"])
+    telegram = items["telegram"]["telegram_text"]
+    for text in (discord, telegram):
+        assert "Cheaper at Nuuvem: R$ 69,90" in text
+        assert "https://www.nuuvem.com/br-pt/item/cyberpunk-2077" in text
+
+
+@requires_node
+def test_alert_messages_flag_the_best_tracked_price(dispatcher: dict[str, Any]) -> None:
+    context = _context(
+        is_best_tracked_price=True,
+        cheapest_competing_storefront="epic",
+        cheapest_competing_price_cents=123456789,
+        cheapest_competing_store_url="https://store.epicgames.com/p/cyberpunk-2077",
+    )
+
+    items = _expand(dispatcher, _alert(cross_store_context=context))
+
+    for text in (_discord_text(items["discord"]), items["telegram"]["telegram_text"]):
+        assert "Best tracked price in BRL" in text
+        assert "Epic Games Store R$ 1.234.567,89" in text
+
+
+@requires_node
+def test_usd_cross_store_context_uses_usd_formatting(dispatcher: dict[str, Any]) -> None:
+    alert = _alert(
+        currency="USD",
+        base_price_cents=5999,
+        final_price_cents=2999,
+        discount_percent=50,
+        cross_store_context=_context(
+            cheapest_competing_storefront="gog",
+            cheapest_competing_price_cents=2499,
+            cheapest_competing_store_url="https://www.gog.com/en/game/cyberpunk_2077",
+        ),
+    )
+
+    items = _expand(dispatcher, alert)
+
+    assert "Cheaper at GOG: US$ 24.99" in items["telegram"]["telegram_text"]
+    # Telegram legacy Markdown: the underscore in the URL is escaped.
+    assert "cyberpunk\\_2077" in items["telegram"]["telegram_text"]
+    assert "https://www.gog.com/en/game/cyberpunk_2077" in _discord_text(items["discord"])
+
+
+@requires_node
+@pytest.mark.parametrize(
+    "context",
+    [
+        pytest.param(_context(cheapest_competing_price_cents=69.9), id="float-price"),
+        pytest.param(_context(cheapest_competing_price_cents=-1), id="negative-price"),
+        pytest.param(_context(cheapest_competing_storefront="itch"), id="unknown-storefront"),
+        pytest.param(
+            _context(cheapest_competing_store_url="http://www.nuuvem.com/x"), id="http-url"
+        ),
+        pytest.param(_context(cheapest_competing_store_url="javascript:alert(1)"), id="script-url"),
+        pytest.param(_context(is_best_tracked_price="no"), id="non-boolean-flag"),
+        pytest.param("cheaper elsewhere", id="not-an-object"),
+    ],
+)
+def test_malformed_cross_store_context_is_omitted_but_alert_is_sent(
+    dispatcher: dict[str, Any], context: Any
+) -> None:
+    items = _expand(dispatcher, _alert(cross_store_context=context))
+
+    assert set(items) == {"discord", "telegram"}
+    for text in (_discord_text(items["discord"]), items["telegram"]["telegram_text"]):
+        assert "Cheaper" not in text
+        assert "Best tracked price" not in text
+        assert "javascript" not in text

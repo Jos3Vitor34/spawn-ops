@@ -58,16 +58,29 @@ OfferCount = Annotated[StrictInt, Field(ge=0, le=MAX_OFFERS_PER_STOREFRONT)]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 
 
+def _is_printable_ascii(url: str) -> bool:
+    # urlsplit silently drops tab/CR/LF and strips leading C0 controls and spaces, so validating
+    # its parts alone would accept (and persist verbatim) URLs that collector-go's url.Parse
+    # rejects or that the n8n dispatcher refuses to send. Storefront URLs are plain ASCII.
+    return all("\x21" <= char <= "\x7e" for char in url)
+
+
 def is_allowlisted_store_url(storefront: str, url: str) -> bool:
-    """True when ``url`` is ``https`` on the storefront's exact host, without userinfo or port."""
+    """True when ``url`` is ``https`` on the storefront's exact host with a product path.
+
+    Scheme and host compare case-insensitively (``urlsplit`` lowercases the scheme); the whole
+    ``netloc`` must equal the host, so userinfo, any explicit port, a trailing dot, and spoofed
+    prefixes or suffixes are rejected (``data-model.md`` §4.B, R-007). A bare host (missing or
+    ``/`` path) is not a product page and is rejected too.
+    """
     host = STOREFRONT_HOSTS.get(storefront)
-    if host is None or not url or len(url) > MAX_URL_LENGTH or "\x00" in url:
+    if host is None or not url or len(url) > MAX_URL_LENGTH or not _is_printable_ascii(url):
         return False
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
-    return parts.scheme == "https" and parts.netloc == host
+    return parts.scheme == "https" and parts.netloc.lower() == host and parts.path not in {"", "/"}
 
 
 def consistent_discount(base_cents: int, final_cents: int, discount: int) -> bool:
