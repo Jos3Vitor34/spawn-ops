@@ -96,3 +96,53 @@ variable "deletion_protection" {
   type        = bool
   default     = true
 }
+
+variable "billing_account_id" {
+  description = "GCP Billing Account ID (XXXXXX-XXXXXX-XXXXXX) that owns the monthly FinOps budget. Null skips budget provisioning."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.billing_account_id == null || can(regex("^[A-F0-9]{6}-[A-F0-9]{6}-[A-F0-9]{6}$", var.billing_account_id))
+    error_message = "billing_account_id must match XXXXXX-XXXXXX-XXXXXX or be null."
+  }
+}
+
+variable "budget_display_name" {
+  description = "Display name of the monthly GCP billing budget."
+  type        = string
+  default     = "spawn-ops-limite-mensal"
+}
+
+variable "budget_currency_code" {
+  description = "ISO 4217 currency code of the billing account budget."
+  type        = string
+  default     = "BRL"
+
+  validation {
+    condition     = can(regex("^[A-Z]{3}$", var.budget_currency_code))
+    error_message = "budget_currency_code must be a 3-letter ISO 4217 code."
+  }
+}
+
+variable "budget_monthly_units" {
+  description = "Whole-unit monthly budget cap in budget_currency_code (Constitution Principle III)."
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = var.budget_monthly_units > 0 && floor(var.budget_monthly_units) == var.budget_monthly_units
+    error_message = "budget_monthly_units must be a positive integer."
+  }
+}
+
+variable "budget_credit_types_treatment" {
+  description = "How GCP credits are treated in the budget filter (INCLUDE_ALL_CREDITS or EXCLUDE_ALL_CREDITS). EXCLUDE_ALL_CREDITS alerts on gross spend, so free-trial or promotional credits cannot hide it."
+  type        = string
+  default     = "EXCLUDE_ALL_CREDITS"
+
+  validation {
+    condition     = contains(["INCLUDE_ALL_CREDITS", "EXCLUDE_ALL_CREDITS"], var.budget_credit_types_treatment)
+    error_message = "budget_credit_types_treatment must be INCLUDE_ALL_CREDITS or EXCLUDE_ALL_CREDITS."
+  }
+}

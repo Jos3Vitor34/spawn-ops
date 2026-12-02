@@ -97,6 +97,23 @@ This apply creates:
 If a freshly enabled API or service agent is not ready yet, wait a minute and run the apply
 again.
 
+**Optional: monthly billing budget.** `budget.tf` manages a monthly budget (`google_billing_budget`,
+default R$ 60, alerts at 50%, 90% and 100% of gross spend, scoped to this project) when
+`billing_account_id` is set. Keep the ID out of Git in a local, gitignored
+`environments/prod/budget.auto.tfvars`:
+
+```hcl
+billing_account_id = "XXXXXX-XXXXXX-XXXXXX"   # gcloud billing accounts list
+```
+
+To adopt a budget created in the console, run `gcloud billing budgets list
+--billing-account=<ID> --billing-project=${PROJECT_ID}`, then
+`terraform import 'google_billing_budget.monthly[0]' billingAccounts/<ID>/budgets/<BUDGET_ID>`.
+Review the first plan: it moves the budget to the settings above. The resource has
+`prevent_destroy`, so once the budget is managed, every plan run without `budget.auto.tfvars`
+fails instead of deleting the budget. The budget is managed with your own ADC identity; the
+GitHub deploy service account has no billing permissions.
+
 ### Step 5: configure GitHub and deploy
 
 Set the repository **variables** (not secrets) from the Terraform outputs:

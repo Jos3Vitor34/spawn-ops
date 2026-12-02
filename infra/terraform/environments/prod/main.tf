@@ -34,6 +34,16 @@ provider "google" {
   }
 }
 
+# Dedicated provider for the Cloud Billing Budget API: with user ADC it needs a quota project,
+# otherwise the API answers 403. Kept separate so the other APIs keep their current behavior.
+provider "google" {
+  alias                 = "billing"
+  project               = var.project_id
+  region                = var.region
+  user_project_override = true
+  billing_project       = var.project_id
+}
+
 data "google_project" "this" {
   project_id = var.project_id
 }
@@ -41,6 +51,7 @@ data "google_project" "this" {
 resource "google_project_service" "apis" {
   for_each = toset([
     "artifactregistry.googleapis.com",
+    "billingbudgets.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "cloudscheduler.googleapis.com",
     "iam.googleapis.com",
