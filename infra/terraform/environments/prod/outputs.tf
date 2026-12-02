@@ -47,3 +47,8 @@ output "scheduler_attempt_deadline" {
   description = "Cloud Scheduler attempt deadline (COLLECTION_TIMEOUT + 30s)."
   value       = module.scheduler.attempt_deadline
 }
+
+output "monthly_budget_name" {
+  description = "Resource name of the monthly GCP billing budget, or null when not managed."
+  value       = try(google_billing_budget.monthly[0].name, null)
+}

@@ -96,6 +96,23 @@ Esse apply cria:
 Se uma API recém-habilitada ou um service agent ainda não estiver pronto, espere um minuto e rode
 o apply de novo.
 
+**Opcional: orçamento mensal de faturamento.** O `budget.tf` gerencia um orçamento mensal
+(`google_billing_budget`, padrão de R$ 60, alertas em 50%, 90% e 100% do gasto bruto, restrito a
+este projeto) quando `billing_account_id` está definido. Mantenha o ID fora do Git, num
+`environments/prod/budget.auto.tfvars` local e ignorado pelo Git:
+
+```hcl
+billing_account_id = "XXXXXX-XXXXXX-XXXXXX"   # gcloud billing accounts list
+```
+
+Para adotar um orçamento criado no console, rode `gcloud billing budgets list
+--billing-account=<ID> --billing-project=${PROJECT_ID}` e depois
+`terraform import 'google_billing_budget.monthly[0]' billingAccounts/<ID>/budgets/<BUDGET_ID>`.
+Revise o primeiro plan: ele leva o orçamento para as configurações acima. O recurso tem
+`prevent_destroy`, então, depois que o orçamento passa a ser gerenciado, todo plan rodado sem o
+`budget.auto.tfvars` falha em vez de apagar o orçamento. O orçamento é gerenciado com a sua
+própria identidade ADC; a service account de deploy do GitHub não tem permissão de faturamento.
+
 ### Etapa 5: configure o GitHub e faça o deploy
 
 Defina as **variables** do repositório (não secrets) a partir dos outputs do Terraform:
