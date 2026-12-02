@@ -1,0 +1,205 @@
+# Decisões de engenharia
+
+> English: [decisions.md](decisions.md)
+
+Os trade-offs que moldaram o SpawnOps, em formato curto. Cada item aponta para o registro
+completo de pesquisa em `specs/`, onde estão as medições e as opções rejeitadas em detalhe.
+
+As restrições por trás de quase todas as escolhas estão na
+[constituição do projeto](../.specify/memory/constitution.md): o Go cuida de todo o I/O com as
+lojas, o Python cuida do domínio e da persistência, os preços são centavos inteiros, nada fica
+sempre ligado e o sistema inteiro custa menos de US$ 10 por mês.
+
+---
+
+## 1. O coletor lê o catálogo de um arquivo no GCS, não da API nem do banco
+
+**Contexto.** O `collector-go` precisa da lista de listagens ativas no início de cada ciclo, mas
+o catálogo pertence ao `analytics-py`.
+
+**Decisão.** Depois de toda escrita no catálogo, o `analytics-py` exporta `active-listings.json`
+para um bucket privado no GCS, e o `collector-go` lê esse arquivo.
+
+**Rejeitado.**
+- Uma chamada HTTP do coletor para a API: a coleta passaria a depender de a API estar no ar (e
+  aquecida) às 03:00.
+- Uma consulta SQL somente leitura a partir do Go: acoplaria o código Go ao schema do Alembic.
+
+**Trade-off aceito.** O coletor pode ler um manifesto com alguns segundos de atraso. A coleta
+continua funcionando enquanto a API está em deploy ou fora do ar.
+[R-001 (Fase 1)](../specs/001-game-price-radar/research.md#r-001-decoupling-active-catalog-sync-between-analytics-py-and-collector-go)
+
+## 2. Push do Pub/Sub com idempotência garantida pelo banco
+
+**Contexto.** O Pub/Sub entrega pelo menos uma vez, mas um preço duplicado nunca pode duplicar o
+histórico nem disparar um segundo alerta.
+
+**Decisão.** Cada preço leva um `event_id` UUID v4 gerado no momento da coleta. Uma única
+transação então:
+- trava a linha da listagem (`SELECT ... FOR UPDATE`);
+- insere o snapshot com `ON CONFLICT (event_id) DO NOTHING`;
+- avalia as regras de promoção e grava o alerta e as entregas dele.
+
+Uma reentrega não insere nada e é confirmada. As requisições push levam tokens OIDC assinados pelo
+Google, verificados quanto a assinatura, issuer, audience e service account. Mensagens
+problemáticas vão para um tópico de dead-letter após 5 tentativas.
+
+**Rejeitado.**
+- Um lock no Redis: acrescentaria uma instância sempre ligada.
+- Deduplicação em memória: as instâncias escalam a zero, e várias podem rodar ao mesmo tempo.
+
+**Trade-off aceito.** Os snapshots da mesma listagem são serializados pelo lock de linha. Isso não
+é gargalo com quatro coletas por dia.
+[R-004 (Fase 1)](../specs/001-game-price-radar/research.md#r-004-oidc-protected-pubsub-push-idempotency--deal-engine-concurrency-analytics-py)
+
+## 3. Centavos inteiros de ponta a ponta, com conversão exata
+
+**Contexto.** `19.99 * 100` dá `1998.9999999999998` em ponto flutuante binário, e os cálculos de
+desconto e de menor preço histórico precisam ser exatos.
+
+**Decisão.** Os preços são unidades mínimas inteiras em todo lugar: `int64` no Go, `StrictInt` no
+Pydantic, `INTEGER` no PostgreSQL, inteiros no JSON e formatação por string no JavaScript do n8n.
+Strings decimais são convertidas separando no `.` e chamando `strconv.ParseInt`, nunca
+`ParseFloat`. Uma `currency` ISO 4217 obrigatória acompanha cada preço, e preços nunca são
+comparados entre moedas.
+
+**Rejeitado.** Floats, e `NUMERIC` com conversão nas bordas, que deixa o arredondamento a cargo de
+cada consumidor.
+
+**Trade-off aceito.** Cada adapter precisa do seu próprio parser exato e dos seus testes. A GOG,
+por exemplo, devolve `"2499 BRL"`.
+[R-002 (Fase 1)](../specs/001-game-price-radar/research.md#r-002-phase-1-storefront-adapters-steam--gog-and-exact-minor-unit-normalization)
+
+## 4. PostgreSQL serverless no Neon em vez do Cloud SQL
+
+**Contexto.** O sistema precisa de integridade relacional (`UNIQUE`, locks de linha,
+`DISTINCT ON`) a custo quase zero.
+
+**Decisão.** Neon PostgreSQL 16 no free tier:
+- o runtime se conecta pelo endpoint pooled do PgBouncer (`statement_cache_size=0`);
+- as migrações do Alembic rodam pelo endpoint direto, cujo secret só a identidade de deploy
+  consegue ler.
+
+**Rejeitado.** Cloud SQL: a menor instância custa cerca de US$ 9–15 por mês por ficar sempre
+ligada.
+
+**Trade-off aceito.** Um compute do Neon frio acrescenta latência à primeira consulta depois de um
+período ocioso, além do cold start do Cloud Run.
+[R-005 (Fase 1)](../specs/001-game-price-radar/research.md#r-005-serverless-postgresql-neon-connection-pooling-from-cloud-run)
+
+## 5. Uma única exceção síncrona limitada, criada por emenda à constituição
+
+**Contexto.** A comparação interativa precisa de preços ao vivo em segundos, o que um
+request/reply assíncrono pelo Pub/Sub não consegue entregar.
+
+**Decisão.** A constituição v1.2.0 permite exatamente um caminho síncrono:
+`analytics-py → GET /internal/v1/search` no `collector-go`, só em cache miss. O caminho:
+- é somente leitura e autenticado com OIDC e `roles/run.invoker`;
+- dá no máximo 4 s a cada loja e devolve resultados parciais quando alguma está lenta ou com
+  throttling;
+- fica 20 minutos em cache e tem rate limit por chamador.
+
+O coletor aceita todo ingress, mas o IAM só libera as service accounts do scheduler e do
+analytics.
+
+**Rejeitado.**
+- Um Serverless VPC Connector: cerca de US$ 7–15 por mês, acima do orçamento.
+- Request/reply pelo Pub/Sub: lento demais para uma chamada interativa.
+- Scraping a partir do Python: todo o I/O com as lojas fica no Go.
+
+**Trade-off aceito.** Existe uma dependência síncrona, então ela foi tornada explícita, estreita e
+documentada como emenda em vez de ficar escondida.
+[R-001 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-001-bounded-read-only-search-path-analytics-py--collector-go--cloud-run-ingressconcurrency)
+
+## 6. O cache da comparação é uma tabela no PostgreSQL
+
+**Contexto.** Os resultados da comparação precisam sobreviver ao scale-to-zero e ser
+compartilhados por até cinco instâncias da API.
+
+**Decisão.** Uma tabela `price_search_cache` com chave na consulta normalizada e no escopo de
+moeda, com expiração preguiçosa. Só vão para o cache os resultados em que todas as lojas
+responderam com sucesso. As flags `is_tracked` e `beats_historical_low` são recalculadas em toda
+resposta, então um cache hit nunca mostra estado desatualizado da lista de monitoramento.
+
+**Rejeitado.**
+- Memorystore for Redis: cerca de US$ 35 por mês, sempre ligado.
+- Um LRU local ao processo: perdido no cold start e não compartilhado entre instâncias.
+- GCS: latência de escrita e concorrência desajeitada.
+
+**Trade-off aceito.** Um cache hit custa uma consulta ao banco (menos de 50 ms) em vez de uma
+leitura em memória.
+[R-003 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-003-comparison-cache-storage-neon-postgresql-vs-redis--memorystore)
+
+## 7. Rate limit em memória, com chave no IP do cliente que o Cloud Run acrescenta
+
+**Contexto.** O endpoint público de comparação pode disparar requisições ao vivo às lojas, então
+precisa de proteção contra abuso.
+
+**Decisão.** Um limitador limitado por instância permite 10 requisições a cada 60 s por chamador.
+Ele roda antes de qualquer chamada ao banco ou ao coletor e responde `429` com `Retry-After`. A
+chave do chamador é a última entrada do `X-Forwarded-For`, que o front end do Cloud Run acrescenta.
+As entradas mais à esquerda vêm do cliente e podem ser falsificadas.
+
+**Rejeitado.**
+- Contadores no PostgreSQL: uma rajada abusiva passaria a martelar o banco.
+- Cloud Armor: acrescenta cobranças mensais fixas de política.
+
+**Trade-off aceito.** Cada instância aplica o próprio limite, então o teto efetivo sobe com o
+número de instâncias (no máximo cinco). Quem está atrás do mesmo NAT divide o mesmo limite.
+[R-004 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-004-per-caller-rate-limiting-on-get-apiv1pricescompare)
+
+## 8. Os alertas congelam o contexto de outras lojas
+
+**Contexto.** Um alerta deve dizer se outra loja está mais barata, e essa informação não pode
+mudar depois.
+
+**Decisão.** Quando um alerta é criado, a mesma transação guarda em `cross_store_context` o menor
+preço concorrente. Esse preço vem do mesmo jogo, na mesma moeda, entre as listagens ativas com
+snapshot `available` das últimas 24 horas.
+
+**Rejeitado.** Calcular o contexto na leitura dos alertas: o histórico mudaria com o tempo, e
+toda consulta de polling pagaria por joins laterais.
+
+**Trade-off aceito.** O contexto só é tão recente quanto a última coleta das listagens
+concorrentes.
+[R-005 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-005-cross-store-best-price-alert-context-fr-011)
+
+## 9. O estado das entregas fica no PostgreSQL, e o n8n não guarda estado
+
+**Contexto.** O n8n roda a cada 30 minutos e não guarda memória entre execuções, e um canal que
+falha sempre não pode bloquear alertas mais novos.
+
+**Decisão.** Cada canal confirma a sua entrega de volta à API. Uma falha agenda `next_retry_at`
+com backoff de 5 min, 30 min, 2 h e depois 6 h, e a 5ª falha leva a entrega para `dead_letter`.
+O `/alerts/pending` devolve só as entregas que já estão na hora, servindo primeiro as nunca
+tentadas. Uma entrega no Telegram só conta como feita quando a resposta é 2xx com `ok === true` e
+um `message_id`. O texto de erro é sanitizado porque o `last_error` é de leitura pública.
+
+**Rejeitado.** Guardar o estado das novas tentativas dentro do n8n, que não é durável nem
+consultável.
+
+**Trade-off aceito.** A latência de entrega é limitada pelo intervalo de polling (cerca de 30
+minutos), não é em tempo real.
+[R-006 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-006-delivery-retry-backoff-dead_letter-terminal-status--telegram-verification-fr-015fr-018)
+
+## 10. As lojas são integradas por endpoints JSON públicos, e a Nuuvem espera atrás de uma flag
+
+**Contexto.** As quatro lojas têm cada uma a sua própria API, e algumas usam proteção anti-bot.
+
+**Decisão.** Cada loja tem hosts de origem fixos, validação estrita de IDs (para evitar SSRF),
+redirecionamentos desligados e limite de 1 MiB por resposta:
+- Steam: `appdetails` e `storesearch`;
+- GOG: a API de preços e o `catalog.gog.com`;
+- Epic: o endpoint `store.epicgames.com/graphql`, cotando só o `BASE_GAME` com slug exato.
+
+A Nuuvem responde a clientes que não são navegadores com um desafio anti-bot, então ela vem atrás
+de `NUUVEM_ENABLED=false` e aparece como `skipped` em vez de falhar.
+
+**Rejeitado.**
+- Um navegador headless: pesado demais para um container de 256 MiB, e os cold starts passariam
+  de 4 s.
+- Agregadores de terceiros: acrescentam dependência de chave de API e perdem o preço exato por
+  moeda.
+
+**Trade-off aceito.** Uma das quatro lojas fica desligada até voltar a servir JSON.
+[R-002 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-002-storefront-integration-strategy-steam-gog-nuuvem-epic-games-store)
