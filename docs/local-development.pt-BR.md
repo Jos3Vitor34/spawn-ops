@@ -1,0 +1,148 @@
+# Desenvolvimento local e quality gates
+
+> English: [local-development.md](local-development.md)
+
+Rode os dois serviços localmente com PostgreSQL 16 e o emulador do Pub/Sub, depois rode os mesmos gates do CI.
+
+## Desenvolvimento local
+
+### Pré-requisitos
+
+- Docker com Compose
+- Go 1.26+, `golangci-lint`, `govulncheck`
+- Python 3.12+ e [`uv`](https://docs.astral.sh/uv/)
+- Terraform 1.9+, `gitleaks`, `trivy` (ou rode-os como imagens Docker)
+
+### 1. Suba as dependências
+
+```bash
+docker compose up -d        # PostgreSQL 16 em 127.0.0.1:5432, emulador do Pub/Sub em 127.0.0.1:8085
+
+# O coletor não cria tópicos. Crie o raw-game-prices no emulador uma vez:
+curl -X PUT http://127.0.0.1:8085/v1/projects/spawnops-local/topics/raw-game-prices
+```
+
+Use `127.0.0.1` em vez de `localhost` nas URLs locais. Em hosts onde `localhost` resolve primeiro
+para IPv6, cada nova conexão com o banco fica esperando o fallback para IPv4.
+
+### 2. Configure o ambiente
+
+Guarde os valores locais em `.env.local`, que o git ignora. Nunca commite credenciais reais.
+
+`analytics-py`:
+
+```bash
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/spawnops
+DIRECT_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/spawnops
+OPERATOR_API_TOKEN=local-dev-operator-token
+CATALOG_MANIFEST_LOCAL_PATH=../../.local/active-listings.json
+PUBSUB_OIDC_VERIFY=false          # só com o emulador local; produção sempre verifica OIDC
+MAJOR_DISCOUNT_THRESHOLD=50
+COLLECTOR_SEARCH_URL=http://127.0.0.1:8080   # origem do collector-go para /api/v1/prices/compare
+COLLECTOR_OIDC_ENABLED=false      # só local; produção sempre envia um ID token OIDC
+```
+
+`collector-go`:
+
+```bash
+CATALOG_MANIFEST_PATH=../../.local/active-listings.json
+PUBSUB_EMULATOR_HOST=127.0.0.1:8085
+GCP_PROJECT_ID=spawnops-local
+PUBSUB_TOPIC_ID=raw-game-prices
+MAX_CONCURRENCY=10
+SEARCH_STOREFRONT_TIMEOUT=4s      # por loja, no máximo 4s
+NUUVEM_ENABLED=false              # veja docs/api.pt-BR.md, "Comparação de preços entre lojas"
+```
+
+Nenhum dos serviços lê o `.env.local` sozinho. Exporte-o em cada terminal antes de iniciar um
+serviço; os caminhos relativos do manifesto supõem que você depois entre no diretório do serviço:
+
+```bash
+set -a; . ./.env.local; set +a   # a partir da raiz do repositório
+```
+
+Os dois serviços falham de forma segura no Cloud Run (`K_SERVICE` definido) quando encontram
+configurações exclusivamente locais:
+- o `analytics-py` recusa `PUBSUB_OIDC_VERIFY=false` e `COLLECTOR_OIDC_ENABLED=false`;
+- o `collector-go` recusa `CATALOG_MANIFEST_PATH`, `PUBSUB_EMULATOR_HOST` e
+  `STORAGE_EMULATOR_HOST`.
+
+### 3. Migre e execute
+
+Suba o `analytics-py`:
+
+```bash
+# Terminal 1: analytics-py (a partir da raiz do repositório)
+set -a; . ./.env.local; set +a
+cd services/analytics-py
+uv sync
+uv run alembic upgrade head
+uv run uvicorn spawnops_analytics.main:app --host 127.0.0.1 --port 8000
+```
+
+Crie uma assinatura push para o emulador entregar os eventos ao `analytics-py` local. O emulador
+não publica nada em um tópico sem assinaturas, então faça isso antes de coletar. O emulador roda
+no Docker e alcança o host por `host.docker.internal`, o que funciona no Docker Desktop
+(Windows/macOS). No Linux, mapeie `host.docker.internal` para `host-gateway` em um override do
+Compose e faça o bind do uvicorn em `0.0.0.0`.
+
+```bash
+curl -X PUT http://127.0.0.1:8085/v1/projects/spawnops-local/subscriptions/raw-game-prices-local-push \
+  -H 'Content-Type: application/json' \
+  -d '{"topic":"projects/spawnops-local/topics/raw-game-prices","pushConfig":{"pushEndpoint":"http://host.docker.internal:8000/internal/pubsub/price-collected"}}'
+```
+
+Cadastre pelo menos um jogo. O coletor lê o manifesto que o `analytics-py` grava após cada mudança
+no catálogo, e o ciclo falha enquanto esse manifesto não existe:
+
+```bash
+# Qualquer terminal com o .env.local exportado (passo 2)
+curl -fsS -X POST http://127.0.0.1:8000/api/v1/games \
+  -H "Authorization: Bearer ${OPERATOR_API_TOKEN}" -H 'Content-Type: application/json' \
+  -d '{"title":"Elden Ring","listings":[{"storefront":"steam","external_id":"1245620","store_url":"https://store.steampowered.com/app/1245620/","currency":"BRL","target_price_cents":15000}]}'
+```
+
+Suba o `collector-go` e dispare um ciclo de coleta:
+
+```bash
+# Terminal 2: collector-go (a partir da raiz do repositório)
+set -a; . ./.env.local; set +a
+cd services/collector-go
+go run ./cmd/collector             # escuta em :8080
+
+# Terminal 3
+curl -X POST http://127.0.0.1:8080/internal/collect
+```
+
+Os cenários completos de validação ponta a ponta (catálogo e autenticação, coleta e correlação de
+logs, ingestão idempotente e supressão de alertas, consultas agrupadas por moeda e acks de
+entrega) estão em
+[`specs/001-game-price-radar/quickstart.md`](../specs/001-game-price-radar/quickstart.md). Os
+cenários da Fase 2 (comparação, cache e rate limit, contexto de outras lojas, `/watch`, backoff
+de novas tentativas, `dead_letter` e a allowlist de URLs) estão em
+[`specs/002-multistore-price-comparison/quickstart.md`](../specs/002-multistore-price-comparison/quickstart.md).
+
+## Quality gates
+
+Todos os gates precisam passar antes de um commit ou merge. O CI os aplica em
+`.github/workflows/ci.yml`.
+
+```bash
+# Go (services/collector-go/)
+go vet ./... && golangci-lint run && go test -race ./... && govulncheck ./...
+
+# Python (services/analytics-py/, com o PostgreSQL do docker compose rodando)
+uv sync --extra dev
+uv run ruff check . && uv run ruff format --check . && uv run mypy --strict . && uv run pytest --cov --cov-fail-under=85 && uv run pip-audit
+
+# Terraform (infra/terraform/)
+terraform fmt -check -recursive
+for dir in modules/* environments/prod; do
+  terraform -chdir="$dir" init -backend=false -input=false && terraform -chdir="$dir" validate || break
+done
+trivy config .
+
+# Repositório
+gitleaks detect --source . && trivy fs .
+trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed <imagem>   # mesmo gate que o deploy.yml roda antes de todo push
+```
