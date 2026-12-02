@@ -149,6 +149,7 @@ gates.
 | Guia | Conteúdo |
 | --- | --- |
 | [Arquitetura](docs/architecture.pt-BR.md) | Fluxo de dados, fronteiras poliglotas, invariantes financeiros, orçamento FinOps, modelo de segurança |
+| [Decisões de engenharia](docs/decisions.pt-BR.md) | Dez trade-offs (contexto, decisão, opções rejeitadas, custo aceito) com links para os registros de pesquisa |
 | [API](docs/api.pt-BR.md) | Endpoints e autenticação, allowlist de URLs das lojas, novas tentativas de entrega, comparação entre lojas |
 | [Desenvolvimento local](docs/local-development.pt-BR.md) | Ambiente, como rodar os dois serviços, quality gates |
 | [Workflows do n8n](docs/n8n.pt-BR.md) | Dispatcher de alertas, bot de comandos do Telegram, importação e smoke test antes da ativação |

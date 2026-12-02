@@ -148,6 +148,7 @@ the migrations, start both services, trigger a collection and run the quality ga
 | Guide | Contents |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Data flow, polyglot boundaries, financial invariants, FinOps budget, security model |
+| [Engineering decisions](docs/decisions.md) | Ten trade-offs (context, decision, rejected options, cost accepted) with links to the research records |
 | [API](docs/api.md) | Endpoints and auth, store URL allowlist, delivery retries, multi-store comparison |
 | [Local development](docs/local-development.md) | Environment, running both services, quality gates |
 | [n8n workflows](docs/n8n.md) | Alert dispatcher, Telegram command bot, import and pre-activation smoke test |
