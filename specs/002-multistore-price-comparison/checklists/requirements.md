@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-11-30
-**Feature**: [spec.md](file:///C:/Users/josev/go/src/spawn-ops/specs/002-multistore-price-comparison/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 
