@@ -19,7 +19,15 @@ It keeps an exact price history in integer cents per currency, detects three kin
 compares the same game across storefronts on demand, both from a public API and from an owner-only
 Telegram bot (`/price`, `/watch`).
 
-<!-- Screenshots: add docs/assets/discord-alert.png and docs/assets/telegram-price.png and link them here. -->
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/discord-alert.png" alt="Deal alerts for Red Dead Redemption 2 and Cyberpunk 2077 as Discord embeds" height="560"><br><sub>Discord</sub></td>
+    <td align="center"><img src="docs/assets/telegram-alert.png" alt="The same deal alerts as Telegram messages" height="560"><br><sub>Telegram</sub></td>
+  </tr>
+</table>
+
+<sub>The same alerts in both channels from a real run on 2026-12-02. The cross-store line shows
+Cyberpunk 2077 at R$ 59,97 on Steam and R$ 59,95 on GOG.</sub>
 
 ## Try it live
 
@@ -96,6 +104,26 @@ flowchart TD
 
 How the boundaries, invariants, costs and security model fit together:
 [docs/architecture.md](docs/architecture.md).
+
+![A successful run of the deal-alert-dispatcher workflow in n8n](docs/assets/n8n-dispatcher.png)
+
+<sub>A real `deal-alert-dispatcher` run on 2026-12-02: 14 pending alerts became 28 deliveries, sent
+one per second to Discord and Telegram and acknowledged per channel, in 1 min 12 s.</sub>
+
+## Running cost
+
+The production bill for 1–2 December 2026 came to R$ 0,04 gross. That covers both services
+deployed, the scheduled collection every 6 hours, on-demand comparisons and the n8n smoke test.
+The account's free-trial credit covered it, so the net cost was R$ 0,00. A monthly budget of
+R$ 60 sends alerts at 50%, 90% and 100% of spend. The budget is set on the billing account in the
+Cloud console, outside Terraform.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/gcp-billing.png" alt="Google Cloud billing overview: R$ 0,04 cost offset by R$ 0,04 credit, R$ 0,00 total" width="420"></td>
+    <td align="center"><img src="docs/assets/gcp-budget.png" alt="Monthly budget spawn-ops-limite-mensal at R$ 0,00 of R$ 60,00 with alerts at 50%, 90% and 100%" width="420"></td>
+  </tr>
+</table>
 
 ## Tech stack
 

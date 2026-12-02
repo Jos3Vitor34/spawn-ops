@@ -4,6 +4,11 @@
 
 A documentação interativa ao vivo está em [`/docs`](https://analytics-py-eckzrbtrta-uc.a.run.app/docs).
 
+![GET /api/v1/deals executado no Swagger UI ao vivo](assets/swagger-deals.png)
+
+<sub>`GET /api/v1/deals` na API ao vivo (2026-12-02): promoções agrupadas por moeda, com todos os
+preços em centavos inteiros.</sub>
+
 ## Endpoints da API
 
 `analytics-py` ([contrato OpenAPI](../specs/002-multistore-price-comparison/contracts/analytics-api.openapi.yaml)):

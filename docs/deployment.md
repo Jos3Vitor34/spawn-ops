@@ -141,3 +141,8 @@ curl -fsS "$ANALYTICS_URL/api/v1/prices/compare?q=hollow%20knight" | jq '{cache_
 
 Then import and smoke-test the n8n workflows as described in [n8n alert workflow](n8n.md#n8n-alert-workflow)
 and [n8n Telegram command bot](n8n.md#n8n-telegram-command-bot).
+
+A healthy deployment looks like this in the Cloud Run console: both services in `us-central1`,
+scaling between bursts over the last 7 days.
+
+![Cloud Run overview with analytics-py and collector-go healthy in us-central1](assets/cloud-run-services.png)
