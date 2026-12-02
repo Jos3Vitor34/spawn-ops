@@ -115,8 +115,9 @@ one per second to Discord and Telegram and acknowledged per channel, in 1 min 12
 The production bill for 1–2 December 2026 came to R$ 0,04 gross. That covers both services
 deployed, the scheduled collection every 6 hours, on-demand comparisons and the n8n smoke test.
 The account's free-trial credit covered it, so the net cost was R$ 0,00. A monthly budget of
-R$ 60 sends alerts at 50%, 90% and 100% of spend. The budget is set on the billing account in the
-Cloud console, outside Terraform.
+R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Credits are excluded, so the free-trial
+credit cannot hide real usage. Terraform manages the budget as `google_billing_budget` in
+[`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 
 <table>
   <tr>

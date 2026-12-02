@@ -116,8 +116,10 @@ entregas, enviadas uma por segundo ao Discord e ao Telegram e confirmadas por ca
 A fatura de produção de 1–2 de dezembro de 2026 ficou em R$ 0,04 bruto. Isso inclui os dois
 serviços no ar, a coleta agendada a cada 6 horas, as comparações sob demanda e o smoke test do n8n.
 O crédito de teste gratuito da conta cobriu esse valor, então o custo líquido foi R$ 0,00. Um
-orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto. O orçamento fica na conta de
-faturamento, configurado no console do Cloud, fora do Terraform.
+orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto bruto. Os créditos ficam de
+fora, então o crédito de teste gratuito não esconde o uso real. O Terraform gerencia o orçamento
+como `google_billing_budget` em
+[`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 
 <table>
   <tr>
