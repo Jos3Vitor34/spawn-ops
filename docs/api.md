@@ -4,6 +4,11 @@
 
 The live interactive docs are at [`/docs`](https://analytics-py-eckzrbtrta-uc.a.run.app/docs).
 
+![GET /api/v1/deals executed in the live Swagger UI](assets/swagger-deals.png)
+
+<sub>`GET /api/v1/deals` on the live API (2026-12-02): deals grouped by currency, every price in
+integer cents.</sub>
+
 ## API endpoints
 
 `analytics-py` ([OpenAPI contract](../specs/002-multistore-price-comparison/contracts/analytics-api.openapi.yaml)):

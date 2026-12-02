@@ -19,7 +19,15 @@ promoção (menor preço histórico, preço-alvo atingido, grande desconto), nun
 duas vezes e compara o mesmo jogo entre lojas sob demanda, tanto por uma API pública quanto por um
 bot do Telegram restrito ao dono (`/price`, `/watch`).
 
-<!-- Capturas de tela: adicionar docs/assets/discord-alert.png e docs/assets/telegram-price.png e referenciá-las aqui. -->
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/discord-alert.png" alt="Alertas de promoção de Red Dead Redemption 2 e Cyberpunk 2077 como embeds no Discord" height="560"><br><sub>Discord</sub></td>
+    <td align="center"><img src="docs/assets/telegram-alert.png" alt="Os mesmos alertas de promoção como mensagens no Telegram" height="560"><br><sub>Telegram</sub></td>
+  </tr>
+</table>
+
+<sub>Os mesmos alertas nos dois canais, de uma execução real em 2026-12-02. A linha de comparação
+entre lojas mostra o Cyberpunk 2077 a R$ 59,97 na Steam e a R$ 59,95 na GOG.</sub>
 
 ## Teste ao vivo
 
@@ -97,6 +105,28 @@ flowchart TD
 
 Como as fronteiras, os invariantes, os custos e o modelo de segurança se encaixam:
 [docs/architecture.pt-BR.md](docs/architecture.pt-BR.md).
+
+![Uma execução bem-sucedida do workflow deal-alert-dispatcher no n8n](docs/assets/n8n-dispatcher.png)
+
+<sub>Uma execução real do `deal-alert-dispatcher` em 2026-12-02: 14 alertas pendentes viraram 28
+entregas, enviadas uma por segundo ao Discord e ao Telegram e confirmadas por canal, em 1 min 12 s.</sub>
+
+## Custo em produção
+
+A fatura de produção de 1–2 de dezembro de 2026 ficou em R$ 0,04 bruto. Isso inclui os dois
+serviços no ar, a coleta agendada a cada 6 horas, as comparações sob demanda e o smoke test do n8n.
+O crédito de teste gratuito da conta cobriu esse valor, então o custo líquido foi R$ 0,00. Um
+orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto bruto. Os créditos ficam de
+fora, então o crédito de teste gratuito não esconde o uso real. O Terraform gerencia o orçamento
+como `google_billing_budget` em
+[`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/gcp-billing.png" alt="Visão geral do faturamento no Google Cloud: custo de R$ 0,04 compensado por R$ 0,04 de crédito, total de R$ 0,00" width="420"></td>
+    <td align="center"><img src="docs/assets/gcp-budget.png" alt="Orçamento mensal spawn-ops-limite-mensal em R$ 0,00 de R$ 60,00 com alertas em 50%, 90% e 100%" width="420"></td>
+  </tr>
+</table>
 
 ## Stack tecnológica
 
