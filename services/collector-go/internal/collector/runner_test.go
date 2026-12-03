@@ -702,7 +702,7 @@ func TestRunFlushesFetchedQuoteAfterCycleCancellation(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase 2 / US2 (T024, T027): scheduled collection across all four storefronts.
+// Phase 2 / US2 (T024, T027): scheduled collection across all three storefronts.
 
 func jsonUpstream(t *testing.T, body string) string {
 	t.Helper()
@@ -724,9 +724,8 @@ func slugListing(n int, storefront domain.Storefront, externalID, currency strin
 	}
 }
 
-func TestRunCollectsAllFourStorefronts(t *testing.T) {
+func TestRunCollectsAllThreeStorefronts(t *testing.T) {
 	client := adapter.NewHTTPClient(5 * time.Second)
-	nuuvemBase := jsonUpstream(t, `{"products":[{"slug":"hades","name":"Hades","currency":"BRL","regular_price":"73.99","price":"36.99"}]}`)
 	epicBase := jsonUpstream(t, `{"data":{"Catalog":{"searchStore":{"elements":[{"title":"Hades","offerType":"BASE_GAME","productSlug":"hades",`+
 		`"offerMappings":[{"pageSlug":"hades","pageType":"productHome"}],"catalogNs":{"mappings":[]},`+
 		`"price":{"totalPrice":{"originalPrice":7399,"discountPrice":5549,"currencyCode":"BRL","currencyInfo":{"decimals":2}}}}]}}}}`)
@@ -734,24 +733,21 @@ func TestRunCollectsAllFourStorefronts(t *testing.T) {
 	manifest := []domain.Listing{
 		slugListing(1, domain.StorefrontSteam, "1145360", "BRL"),
 		slugListing(2, domain.StorefrontGOG, "1471451543", "USD"),
-		slugListing(3, domain.StorefrontNuuvem, "hades", "BRL"),
-		slugListing(4, domain.StorefrontEpic, "hades", "BRL"),
+		slugListing(3, domain.StorefrontEpic, "hades", "BRL"),
 	}
 	h := newHarness(manifest,
 		&fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote},
 		&fakeAdapter{storefront: domain.StorefrontGOG, fetch: okQuote},
-		adapter.NewNuuvem(client, nuuvemBase).WithEnabled(true),
 		adapter.NewEpic(client, epicBase),
 	)
-	h.opts.Limiters[domain.StorefrontNuuvem] = rate.NewLimiter(rate.Inf, 1)
 	h.opts.Limiters[domain.StorefrontEpic] = rate.NewLimiter(rate.Inf, 1)
 
 	summary, err := h.run(t.Context(), t)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	if summary.PublishedEvents != 4 || summary.FailedListings != 0 {
-		t.Fatalf("Summary = %+v, want 4 published and 0 failed", summary)
+	if summary.PublishedEvents != 3 || summary.FailedListings != 0 {
+		t.Fatalf("Summary = %+v, want 3 published and 0 failed", summary)
 	}
 	byStorefront := map[domain.Storefront]domain.PriceCollectedEvent{}
 	for _, event := range h.publisher.events {
@@ -760,40 +756,9 @@ func TestRunCollectsAllFourStorefronts(t *testing.T) {
 		}
 		byStorefront[event.Storefront] = event
 	}
-	if got := byStorefront[domain.StorefrontNuuvem]; got.BasePriceCents != 7399 || got.FinalPriceCents != 3699 || got.Currency != "BRL" {
-		t.Errorf("nuuvem event = %+v, want 7399/3699 BRL", got)
-	}
 	if got := byStorefront[domain.StorefrontEpic]; got.BasePriceCents != 7399 || got.FinalPriceCents != 5549 || got.DiscountPercent != 25 {
 		t.Errorf("epic event = %+v, want 7399/5549 (25%%) BRL", got)
 	}
-}
-
-func TestRunDisabledNuuvemFailsOnlyItsListingsWithoutRequests(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
-	t.Cleanup(server.Close)
-
-	manifest := []domain.Listing{
-		slugListing(1, domain.StorefrontSteam, "1145360", "BRL"),
-		slugListing(2, domain.StorefrontNuuvem, "hades", "BRL"),
-	}
-	h := newHarness(manifest,
-		&fakeAdapter{storefront: domain.StorefrontSteam, fetch: okQuote},
-		adapter.NewNuuvem(adapter.NewHTTPClient(time.Second), server.URL).WithEnabled(false),
-	)
-	h.opts.Limiters[domain.StorefrontNuuvem] = rate.NewLimiter(rate.Inf, 1)
-
-	summary, err := h.run(t.Context(), t)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if summary.PublishedEvents != 1 || summary.FailedListings != 1 {
-		t.Errorf("Summary = %+v, want steam published and the disabled nuuvem listing failed", summary)
-	}
-	if calls.Load() != 0 || len(h.sleeper.delays) != 0 {
-		t.Errorf("disabled nuuvem made %d requests and %d backoff sleeps, want none", calls.Load(), len(h.sleeper.delays))
-	}
-	assertFailureLog(t, h, "storefront_disabled", "WARN")
 }
 
 // A product missing from the storefront search is a failed listing with its own reason, so a
@@ -825,19 +790,17 @@ func assertFailureLog(t *testing.T, h *harness, reason, level string) {
 	t.Errorf("no listing_collection_failed log line")
 }
 
-func TestNewLimitersCoversAllFourStorefronts(t *testing.T) {
+func TestNewLimitersCoversAllThreeStorefronts(t *testing.T) {
 	cfg := config.Config{
-		SteamRateLimit:  config.RateLimit{Interval: 2 * time.Second, Burst: 2},
-		GOGRateLimit:    config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4},
-		NuuvemRateLimit: config.RateLimit{Interval: time.Second, Burst: 3},
-		EpicRateLimit:   config.RateLimit{Interval: 1500 * time.Millisecond, Burst: 5},
+		SteamRateLimit: config.RateLimit{Interval: 2 * time.Second, Burst: 2},
+		GOGRateLimit:   config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4},
+		EpicRateLimit:  config.RateLimit{Interval: 1500 * time.Millisecond, Burst: 5},
 	}
 	limiters := collector.NewLimiters(cfg)
 	want := map[domain.Storefront]config.RateLimit{
-		domain.StorefrontSteam:  cfg.SteamRateLimit,
-		domain.StorefrontGOG:    cfg.GOGRateLimit,
-		domain.StorefrontNuuvem: cfg.NuuvemRateLimit,
-		domain.StorefrontEpic:   cfg.EpicRateLimit,
+		domain.StorefrontSteam: cfg.SteamRateLimit,
+		domain.StorefrontGOG:   cfg.GOGRateLimit,
+		domain.StorefrontEpic:  cfg.EpicRateLimit,
 	}
 	if len(limiters) != len(want) {
 		t.Fatalf("NewLimiters() has %d limiters, want %d", len(limiters), len(want))

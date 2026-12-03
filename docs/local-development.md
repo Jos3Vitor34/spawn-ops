@@ -51,7 +51,6 @@ GCP_PROJECT_ID=spawnops-local
 PUBSUB_TOPIC_ID=raw-game-prices
 MAX_CONCURRENCY=10
 SEARCH_STOREFRONT_TIMEOUT=4s      # per storefront, at most 4s
-NUUVEM_ENABLED=false              # see docs/api.md, "Multi-store price comparison"
 ```
 
 Neither service reads `.env.local` by itself. Export it into each terminal before you start a

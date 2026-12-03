@@ -45,7 +45,6 @@ LISTING_IDENTITY_CONSTRAINT: Final = "uq_storefront_listings_identity"
 CANONICAL_STORE_URLS: Final[dict[str, str]] = {
     "steam": "https://store.steampowered.com/app/{}",
     "gog": "https://www.gog.com/en/game/{}",
-    "nuuvem": "https://www.nuuvem.com/br-pt/item/{}",
     "epic": "https://store.epicgames.com/p/{}",
 }
 MAX_TITLE_LENGTH: Final = 255

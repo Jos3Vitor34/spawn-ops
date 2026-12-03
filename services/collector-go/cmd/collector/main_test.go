@@ -139,23 +139,25 @@ func TestRunServesHealthzAndShutsDownGracefully(t *testing.T) {
 	}
 }
 
-// T027: Nuuvem and Epic share one per-domain token bucket between scheduled collection and
-// on-demand search, so their combined request rate never exceeds the configured limit. Steam and
-// GOG keep separate search buckets so interactive searches are not starved by a running cycle.
-func TestNewLimitersSharesNuuvemAndEpicBucketsWithSearch(t *testing.T) {
+// T027: Epic shares one per-domain token bucket between scheduled collection and on-demand
+// search, so its combined request rate never exceeds the configured limit. Steam and GOG keep
+// separate search buckets so interactive searches are not starved by a running cycle.
+func TestNewLimitersSharesEpicBucketWithSearch(t *testing.T) {
 	cfg := config.Config{
-		SteamRateLimit:  config.RateLimit{Interval: 2 * time.Second, Burst: 2},
-		GOGRateLimit:    config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4},
-		NuuvemRateLimit: config.RateLimit{Interval: time.Second, Burst: 2},
-		EpicRateLimit:   config.RateLimit{Interval: time.Second, Burst: 2},
+		SteamRateLimit: config.RateLimit{Interval: 2 * time.Second, Burst: 2},
+		GOGRateLimit:   config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4},
+		EpicRateLimit:  config.RateLimit{Interval: time.Second, Burst: 2},
 	}
 	collection, search := newLimiters(cfg)
+	if len(collection) != 3 || len(search) != 3 {
+		t.Fatalf("limiters: %d collection, %d search; want one per storefront (steam, gog, epic)", len(collection), len(search))
+	}
 	for _, storefront := range domain.Storefronts() {
 		if collection[storefront] == nil || search[storefront] == nil {
 			t.Fatalf("missing %s limiter: collection=%v search=%v", storefront, collection[storefront], search[storefront])
 		}
 		shared := collection[storefront] == search[storefront]
-		wantShared := storefront == domain.StorefrontNuuvem || storefront == domain.StorefrontEpic
+		wantShared := storefront == domain.StorefrontEpic
 		if shared != wantShared {
 			t.Errorf("%s limiter shared = %v, want %v", storefront, shared, wantShared)
 		}

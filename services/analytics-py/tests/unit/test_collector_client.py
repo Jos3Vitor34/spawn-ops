@@ -49,7 +49,7 @@ def search_body(**overrides: Any) -> dict[str, Any]:
                 "error": None,
             },
             {
-                "storefront": "nuuvem",
+                "storefront": "epic",
                 "currency": "USD",
                 "status": "skipped",
                 "offer_count": 0,

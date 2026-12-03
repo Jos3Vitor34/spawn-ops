@@ -55,18 +55,6 @@ variable "gog_rate_limit_interval" {
   default     = "500ms"
 }
 
-variable "nuuvem_enabled" {
-  description = "collector-go NUUVEM_ENABLED (off by default: www.nuuvem.com serves an anti-bot challenge to non-browser clients)."
-  type        = bool
-  default     = false
-}
-
-variable "nuuvem_rate_limit_interval" {
-  description = "collector-go NUUVEM_RATE_LIMIT_INTERVAL (1s = 1 req/s)."
-  type        = string
-  default     = "1s"
-}
-
 variable "epic_rate_limit_interval" {
   description = "collector-go EPIC_RATE_LIMIT_INTERVAL (1s = 1 req/s)."
   type        = string

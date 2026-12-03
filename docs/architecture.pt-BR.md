@@ -10,7 +10,7 @@ O diagrama está no [README](../README.pt-BR.md#arquitetura). Esta página expli
 Cloud Scheduler (0 */6 * * *, OIDC)
   └─► POST /internal/collect ──► collector-go (Cloud Run, min=0, max=2, concurrency=8)
                                     │ lê active-listings.json do GCS (R-001)
-                                    │ HTTP com rate limit: Steam (2s), GOG (500ms), Epic (1s), Nuuvem (1s, opcional)
+                                    │ HTTP com rate limit: Steam (2s), GOG (500ms), Epic (1s)
                                     ▼ publica PriceCollectedEvent
                          Pub/Sub: raw-game-prices (DLQ: raw-game-prices-dlq, máx. 5 tentativas)
                                     │ push com OIDC → POST /internal/pubsub/price-collected
@@ -63,7 +63,7 @@ no Pub/Sub.
 - **Contexto de outras lojas.** Quando um alerta dispara, o `analytics-py` congela em
   `cross_store_context` o menor preço concorrente do mesmo jogo na **mesma moeda** (outras
   listagens ativas com snapshot `available` das últimas 24 horas). O dispatcher o exibe como
-  `Cheaper at Nuuvem: R$ 69,90` ou `Best tracked price in BRL`.
+  `Cheaper at GOG: R$ 69,90` ou `Best tracked price in BRL`.
 - **Observabilidade.** Os dois serviços geram logs JSON estruturados (`log/slog` e `structlog`)
   com `trace_id` e `event_id` em toda entrada. Os dois IDs são propagados pelo Pub/Sub como
   atributos da mensagem.

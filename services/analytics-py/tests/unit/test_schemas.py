@@ -325,7 +325,6 @@ def test_invalid_create_listing_request(mode: Mode, overrides: dict[str, Any]) -
 ALLOWLISTED_URLS: dict[str, str] = {
     "steam": "https://store.steampowered.com/app/1245620/",
     "gog": "https://www.gog.com/en/game/the_witcher_3",
-    "nuuvem": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
     "epic": "https://store.epicgames.com/p/hades",
 }
 
@@ -358,13 +357,11 @@ def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: st
     ("storefront", "url"),
     [
         pytest.param("steam", "http://store.steampowered.com/app/1/", id="http-downgrade"),
-        pytest.param("nuuvem", "http://www.nuuvem.com/br-pt/item/x", id="http-downgrade-nuuvem"),
+        pytest.param("epic", "http://store.epicgames.com/p/x", id="http-downgrade-epic"),
         pytest.param(
             "steam", "https://store.steampowered.com.evil.com/app/1/", id="spoofed-suffix"
         ),
-        pytest.param(
-            "nuuvem", "https://store.steampowered.com.evil.com/item/x", id="spoofed-cross"
-        ),
+        pytest.param("epic", "https://store.steampowered.com.evil.com/item/x", id="spoofed-cross"),
         pytest.param("steam", "https://evilstore.steampowered.com/app/1/", id="spoofed-prefix"),
         pytest.param("steam", "https://steampowered.com/app/1/", id="parent-domain"),
         pytest.param("gog", "https://gog.com/en/game/x", id="bare-domain"),
@@ -376,7 +373,7 @@ def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: st
         pytest.param("gog", "https://store.steampowered.com/app/1/", id="cross-storefront-gog"),
         pytest.param("epic", "https://www.nuuvem.com/br-pt/item/x", id="cross-storefront-epic"),
         pytest.param("steam", "https://store.epicgames.com/p/hades", id="cross-storefront-steam"),
-        pytest.param("nuuvem", "https://www.gog.com/en/game/x", id="cross-storefront-nuuvem"),
+        pytest.param("epic", "https://www.gog.com/en/game/x", id="cross-storefront-epic-gog"),
         pytest.param("steam", "https://store.steampowered.com", id="missing-path"),
         pytest.param("steam", "https://store.steampowered.com/", id="root-path"),
         pytest.param("steam", "javascript://store.steampowered.com/app/1", id="javascript"),
@@ -400,6 +397,14 @@ def test_create_listing_rejects_non_allowlisted_store_url(
 ) -> None:
     with pytest.raises(ValidationError, match=r"allowlisted|URL"):
         _validate(CreateListingRequest, _listing(storefront=storefront, store_url=url), mode)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_create_listing_rejects_removed_nuuvem_storefront(mode: Mode) -> None:
+    """research.md R-002 (2026-12-03): Nuuvem is out of the storefront scope."""
+    listing = _listing(storefront="nuuvem", store_url="https://www.nuuvem.com/br-pt/item/x")
+    with pytest.raises(ValidationError, match="storefront"):
+        _validate(CreateListingRequest, listing, mode)
 
 
 def test_create_game_rejects_nested_listing_with_non_allowlisted_store_url() -> None:
@@ -688,7 +693,7 @@ def test_phase2_shared_enums_match_analytics_api_contract() -> None:
         "skipped",
     )
     assert get_args(common.SupportedCompareCurrency) == ("BRL", "USD")
-    assert get_args(common.StorefrontSlug) == ("steam", "gog", "nuuvem", "epic")
+    assert get_args(common.StorefrontSlug) == ("steam", "gog", "epic")
 
 
 @pytest.mark.parametrize("value", ["usd", "EUR", "ALL", ""])

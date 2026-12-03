@@ -34,10 +34,18 @@ preços em centavos inteiros.</sub>
 
 **Allowlist de URLs das lojas (FR-019).** Todo `store_url` gravado no catálogo precisa ser `https`
 no host exato da sua loja, com caminho de produto e sem userinfo nem porta explícita:
-`steam` → `store.steampowered.com`, `gog` → `www.gog.com`, `nuuvem` → `www.nuuvem.com`,
-`epic` → `store.epicgames.com`. Downgrade para HTTP, hosts falsificados
-(`store.steampowered.com.evil.com`) e o host de outra loja são rejeitados com `422` antes de
-qualquer escrita.
+`steam` → `store.steampowered.com`, `gog` → `www.gog.com`, `epic` → `store.epicgames.com`.
+Downgrade para HTTP, hosts falsificados (`store.steampowered.com.evil.com`) e o host de outra
+loja são rejeitados com `422` antes de qualquer escrita.
+
+**Menor preço histórico ([data-model §4.D](../specs/002-multistore-price-comparison/data-model.md)).**
+`is_historical_low` vale o mesmo em `/deals`, `/history` e nos alertas: é `true` só quando o preço
+está com desconto, iguala ou bate o menor preço disponível da listagem nessa moeda, e um preço
+maior já foi visto antes. O primeiro snapshot de uma listagem nunca é menor preço histórico. A
+regra de alerta `all_time_low` continua estrita (abaixo do menor preço anterior). As flags
+coincidem no momento em que o snapshot é avaliado; um alerta guarda a flag com que foi criado,
+enquanto o `/history` reavalia cada snapshot passado contra todo o histórico da listagem, então um
+menor preço antigo deixa de ser marcado quando aparece um preço ainda menor.
 
 **Novas tentativas de entrega (FR-015–FR-017).** Um ack `failed` agenda a próxima tentativa em
 `next_retry_at`: 5 minutos após a tentativa 1, 30 minutos após a 2, 2 horas após a 3 e 6 horas
@@ -57,11 +65,20 @@ inclui a permissão de invoke.
 
 ## Comparação de preços entre lojas
 
-`GET /api/v1/prices/compare?q=hollow%20knight` busca na Steam, GOG, Epic Games Store e Nuuvem em
-paralelo e devolve até 5 ofertas por loja e por moeda, agrupadas estritamente por moeda (`BRL` e
-`USD` nunca se misturam nem são convertidos). As ofertas são ordenadas por preço final, depois
-desconto, loja e ID. Cada oferta informa se a listagem já é monitorada e se bate o menor preço
-histórico dessa listagem.
+`GET /api/v1/prices/compare?q=hollow%20knight` busca na Steam, GOG e Epic Games Store em paralelo
+e devolve até 5 ofertas por loja e por moeda, agrupadas estritamente por moeda (`BRL` e `USD`
+nunca se misturam nem são convertidos). Cada oferta informa se a listagem já é monitorada e se
+bate o menor preço histórico dessa listagem.
+
+- **Ordenação.** O `collector-go` e o `analytics-py` ordenam cada grupo de moeda do mesmo jeito
+  ([data-model §4.C](../specs/002-multistore-price-comparison/data-model.md)). Títulos e busca
+  são convertidos para minúsculas e quebrados em todo caractere não alfanumérico; primeiro vem o
+  título exato, depois o título que começa com a busca ou contém todas as palavras dela, depois o
+  que contém algumas, e por fim o resto. Dentro de cada grupo, ofertas pagas (inclusive brindes
+  com 100% de desconto) vêm antes de itens gratuitos, depois o menor preço final, o maior
+  desconto, a loja e o ID. Assim, um complemento gratuito como o REDmod nunca passa à frente do
+  Cyberpunk 2077, mas uma busca por "REDmod" ainda o lista primeiro. A busca da GOG só devolve
+  jogos e pacotes, e a da Epic só jogos base, edições e bundles.
 
 - **Cache.** Um resultado completo fica 20 minutos em cache por consulta normalizada e filtro de
   moeda (`  Hollow   KNIGHT ` e `hollow knight` compartilham a entrada). Um resultado com alguma
@@ -71,9 +88,4 @@ histórico dessa listagem.
 - **Rate limit.** Por padrão, 10 requisições por chamador a cada 60 segundos
   (`COMPARE_RATE_LIMIT_REQUESTS`, `COMPARE_RATE_LIMIT_WINDOW_SECONDS`); acima do limite a API
   responde `429` com `Retry-After`.
-- **A Nuuvem é opcional.** A Nuuvem só cobra em BRL, e o `www.nuuvem.com` hoje responde a
-  clientes que não são navegadores com um desafio anti-bot. `NUUVEM_ENABLED` tem padrão `false`:
-  a busca informa a Nuuvem como `skipped`, e as cotações agendadas de listagens da Nuuvem falham
-  na hora, sem enviar requisição. Defina a variável do Terraform `nuuvem_enabled = true` quando a
-  loja voltar a responder JSON.
 - **A Epic Games Store** é consultada via `store.epicgames.com/graphql`.

@@ -118,9 +118,9 @@ async def test_history_is_chronological_with_per_listing_currency_lows(
     ]
     assert summary == [
         ("steam", "BRL", 10000, False),
-        ("steam", "USD", 3000, True),
+        ("steam", "USD", 3000, False),  # only snapshot: no higher price was ever observed
         ("steam", "BRL", 5000, True),
-        ("gog", "BRL", 9000, True),
+        ("gog", "BRL", 9000, False),  # only snapshot of its listing
         ("steam", "BRL", 0, False),  # unavailable sentinel is never a low
         ("steam", "BRL", 7000, False),
     ]
@@ -179,13 +179,17 @@ async def test_history_lows_are_scoped_per_listing_not_per_storefront(
     game_id = await _game(session_factory)
     standard = await _listing(session_factory, game_id, external_id="1245620")
     deluxe = await _listing(session_factory, game_id, external_id="1245621")
-    await _snapshot(session_factory, standard, 0, 5000)
-    await _snapshot(session_factory, deluxe, 1, 8000, base=16000)
+    await _snapshot(session_factory, standard, 0, 10000)
+    await _snapshot(session_factory, standard, 1, 5000)
+    await _snapshot(session_factory, deluxe, 2, 16000, base=16000)
+    await _snapshot(session_factory, deluxe, 3, 8000, base=16000)  # above standard, own low
 
     rows = (await api_client.get(f"/api/v1/games/{game_id}/history")).json()
 
     assert [(r["listing_id"], r["is_historical_low"]) for r in rows] == [
+        (str(standard.id), False),
         (str(standard.id), True),
+        (str(deluxe.id), False),
         (str(deluxe.id), True),
     ]
 
@@ -240,6 +244,73 @@ async def test_history_of_game_without_snapshots_is_empty(
     assert response.json() == []
 
 
+# ------------------------------------------- unified is_historical_low (data-model.md §4.D)
+
+
+async def _alert_flags(
+    api_client: httpx.AsyncClient, listing: StorefrontListing
+) -> list[tuple[int, list[str], bool]]:
+    """Alerts of one listing, oldest first: (final price, triggered rules, is_historical_low)."""
+    alerts = (await api_client.get("/api/v1/alerts", params={"limit": 100})).json()
+    return [
+        (a["final_price_cents"], a["triggered_rules"], a["is_historical_low"])
+        for a in reversed(alerts)
+        if a["listing_id"] == str(listing.id)
+    ]
+
+
+async def _deal_flag(api_client: httpx.AsyncClient, listing: StorefrontListing) -> bool:
+    groups = (await api_client.get("/api/v1/deals")).json()
+    (deal,) = [d for g in groups for d in g["deals"] if d["listing_id"] == str(listing.id)]
+    flag: bool = deal["is_historical_low"]
+    return flag
+
+
+async def test_first_snapshot_already_discounted_is_not_a_low_in_alerts_or_deals(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    listing = await _listing(session_factory, await _game(session_factory))
+    await _snapshot(session_factory, listing, 0, 4000)  # 60% off on the very first poll
+
+    assert await _alert_flags(api_client, listing) == [(4000, ["major_discount_drop"], False)]
+    assert await _deal_flag(api_client, listing) is False
+
+
+async def test_genuine_drop_is_a_low_in_alerts_and_stays_one_in_deals(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    listing = await _listing(session_factory, await _game(session_factory))
+    await _snapshot(session_factory, listing, 0, 10000)
+    await _snapshot(session_factory, listing, 6, 4000)
+
+    assert await _alert_flags(api_client, listing) == [
+        (4000, ["all_time_low", "major_discount_drop"], True)
+    ]
+    assert await _deal_flag(api_client, listing) is True
+
+    # Subsequent 6-hour polls during the same sale: no new alert, still a low in /deals.
+    await _snapshot(session_factory, listing, 12, 4000)
+    await _snapshot(session_factory, listing, 18, 4000)
+    assert len(await _alert_flags(api_client, listing)) == 1
+    assert await _deal_flag(api_client, listing) is True
+
+
+async def test_exact_tie_of_prior_low_after_higher_price_is_a_low_in_alerts_and_deals(
+    api_client: httpx.AsyncClient, session_factory: Factory
+) -> None:
+    listing = await _listing(session_factory, await _game(session_factory))
+    await _snapshot(session_factory, listing, 0, 10000)
+    await _snapshot(session_factory, listing, 6, 4000)
+    await _snapshot(session_factory, listing, 12, 10000)  # sale ended: suppression resets
+    await _snapshot(session_factory, listing, 18, 4000)  # same sale price again
+
+    assert await _alert_flags(api_client, listing) == [
+        (4000, ["all_time_low", "major_discount_drop"], True),
+        (4000, ["major_discount_drop"], True),  # tie: all_time_low stays strict
+    ]
+    assert await _deal_flag(api_client, listing) is True
+
+
 # --------------------------------------------------------------------------- deals
 
 
@@ -282,8 +353,10 @@ async def test_deal_lows_are_per_listing_and_include_ties(
     standard = await _listing(session_factory, game_id, external_id="1245620")
     deluxe = await _listing(session_factory, game_id, external_id="1245621")
     rebounded = await _listing(session_factory, game_id, external_id="1245622")
-    await _snapshot(session_factory, standard, 0, 5000)
-    await _snapshot(session_factory, standard, 1, 5000)  # tie with the listing minimum
+    await _snapshot(session_factory, standard, 0, 10000)
+    await _snapshot(session_factory, standard, 1, 5000)
+    await _snapshot(session_factory, standard, 2, 5000)  # tie with the listing minimum
+    await _snapshot(session_factory, deluxe, 0, 16000, base=16000)
     await _snapshot(session_factory, deluxe, 1, 9000, base=16000)  # above standard, own low
     await _snapshot(session_factory, rebounded, 0, 3000)
     await _snapshot(session_factory, rebounded, 1, 6000)  # still discounted, above its low

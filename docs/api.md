@@ -34,9 +34,18 @@ integer cents.</sub>
 
 **Store URL allowlist (FR-019).** Every `store_url` written to the catalog must be `https` on the
 exact host of its storefront, with a product path and without userinfo or an explicit port:
-`steam` → `store.steampowered.com`, `gog` → `www.gog.com`, `nuuvem` → `www.nuuvem.com`,
-`epic` → `store.epicgames.com`. HTTP downgrades, spoofed hosts (`store.steampowered.com.evil.com`)
-and another storefront's host are rejected with `422` before anything is written.
+`steam` → `store.steampowered.com`, `gog` → `www.gog.com`, `epic` → `store.epicgames.com`.
+HTTP downgrades, spoofed hosts (`store.steampowered.com.evil.com`) and another storefront's host
+are rejected with `422` before anything is written.
+
+**Historical lows ([data-model §4.D](../specs/002-multistore-price-comparison/data-model.md)).**
+`is_historical_low` means the same in `/deals`, `/history` and alerts: it is `true` only when the
+price is discounted, equals or beats the listing's lowest available price in that currency, and a
+higher price was seen before. A listing's first snapshot is never a historical low. The
+`all_time_low` alert rule stays strict (below the previous low). The flags agree when a snapshot
+is evaluated; an alert keeps the flag it was created with, while `/history` re-evaluates every
+past snapshot against the listing's full history, so an older low stops being flagged once a
+lower price appears.
 
 **Delivery retries (FR-015–FR-017).** A `failed` ack schedules the next attempt in
 `next_retry_at`: 5 minutes after attempt 1, 30 minutes after attempt 2, 2 hours after attempt 3
@@ -56,11 +65,20 @@ includes the invoke permission.
 
 ## Multi-store price comparison
 
-`GET /api/v1/prices/compare?q=hollow%20knight` searches Steam, GOG, Epic Games Store and Nuuvem
-in parallel and returns up to 5 offers per storefront per currency, grouped strictly by currency
-(`BRL` and `USD` are never mixed or converted). Offers are ranked by final price, then discount,
-storefront and ID. Each offer says whether the listing is already tracked and whether it beats
-that listing's historical low.
+`GET /api/v1/prices/compare?q=hollow%20knight` searches Steam, GOG and Epic Games Store in
+parallel and returns up to 5 offers per storefront per currency, grouped strictly by currency
+(`BRL` and `USD` are never mixed or converted). Each offer says whether the listing is already
+tracked and whether it beats that listing's historical low.
+
+- **Ranking.** `collector-go` and `analytics-py` rank each currency group the same way
+  ([data-model §4.C](../specs/002-multistore-price-comparison/data-model.md)). Titles and the
+  query are lowercased and split on every non-alphanumeric character; an exact title comes
+  first, then a title that starts with the query or contains all its words, then one that
+  contains some of them, then the rest. Within each group, paid offers (including 100%-off
+  giveaways) come before free-to-play items, then the lowest final price, the biggest discount,
+  storefront and ID. A free add-on such as REDmod therefore never outranks Cyberpunk 2077, while a
+  search for "REDmod" still lists it first. GOG search only returns games and packs, and Epic
+  search only base games, editions and bundles.
 
 - **Caching.** A complete result is cached for 20 minutes per normalized query and currency
   filter (`  Hollow   KNIGHT ` and `hollow knight` share an entry). A result with a failed
@@ -71,9 +89,4 @@ that listing's historical low.
 - **Rate limit.** 10 requests per caller per 60 seconds by default
   (`COMPARE_RATE_LIMIT_REQUESTS`, `COMPARE_RATE_LIMIT_WINDOW_SECONDS`); over the limit the API
   answers `429` with `Retry-After`.
-- **Nuuvem is opt-in.** Nuuvem prices in BRL only, and `www.nuuvem.com` currently answers
-  non-browser clients with an anti-bot challenge. `NUUVEM_ENABLED` defaults to `false`: search
-  reports Nuuvem as `skipped`, and scheduled quotes for Nuuvem listings fail fast without sending
-  a request. Set the Terraform variable `nuuvem_enabled = true` once the storefront answers JSON
-  again.
 - **Epic Games Store** is searched through `store.epicgames.com/graphql`.

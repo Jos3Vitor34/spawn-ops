@@ -179,10 +179,10 @@ readable.
 by real time.
 [R-006 (Phase 2)](../specs/002-multistore-price-comparison/research.md#r-006-delivery-retry-backoff-dead_letter-terminal-status--telegram-verification-fr-015fr-018)
 
-## 10. Storefront integration uses public JSON endpoints, and Nuuvem waits behind a flag
+## 10. Storefront integration uses public JSON endpoints, and Nuuvem was dropped
 
-**Context.** Four storefronts each have their own API surface, and some of them use anti-bot
-protection.
+**Context.** Each storefront has its own API surface, and some of them use anti-bot protection.
+Nuuvem was planned as a fourth, BRL-only storefront.
 
 **Decision.** Each storefront gets fixed upstream hosts, strict ID validation (to prevent SSRF),
 disabled redirects and a 1 MiB response cap:
@@ -190,12 +190,16 @@ disabled redirects and a 1 MiB response cap:
 - GOG: the price API and `catalog.gog.com`;
 - Epic: the `store.epicgames.com/graphql` endpoint, pricing only the exact `BASE_GAME` slug match.
 
-Nuuvem answers non-browser clients with an anti-bot challenge, so it ships behind
-`NUUVEM_ENABLED=false` and is reported as `skipped` rather than failing.
+Nuuvem first shipped behind `NUUVEM_ENABLED=false`, because `www.nuuvem.com` answers non-browser
+clients with an HTML anti-bot challenge, so its JSON shape could never be verified. On 2026-12-03
+it was removed from scope: the disabled adapter was dead code that could not be tested against
+the real storefront, and it added `nuuvem: skipped` to every comparison response. The supported
+storefronts are now `steam`, `gog` and `epic`.
 
 **Rejected.**
 - A headless browser: too heavy for a 256 MiB container, and cold starts would exceed 4 s.
 - Third-party aggregators: they add API-key dependencies and lose exact per-currency prices.
 
-**Trade-off accepted.** One of the four storefronts is off until it serves JSON again.
+**Trade-off accepted.** There is no Brazilian-only storefront in the comparison. Bringing Nuuvem
+back means new research, a new spec and new code, not flipping a flag.
 [R-002 (Phase 2)](../specs/002-multistore-price-comparison/research.md#r-002-storefront-integration-strategy-steam-gog-nuuvem-epic-games-store)

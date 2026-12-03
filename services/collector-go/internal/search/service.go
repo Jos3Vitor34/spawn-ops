@@ -6,8 +6,8 @@
 // per-storefront timeout and per-domain rate limiter, so a slow, throttled or failing storefront
 // only degrades its own status. Storefronts that cannot price a currency are skipped, not failed.
 // Offers are validated against the search contract, capped per storefront and currency, grouped
-// strictly by ISO 4217 currency and ranked deterministically (data-model.md §4.C). The search
-// never mutates state and never publishes events.
+// strictly by ISO 4217 currency and ranked deterministically by title relevance, then price
+// (data-model.md §4.C). The search never mutates state and never publishes events.
 package search
 
 import (
@@ -149,8 +149,8 @@ func (s *Service) Search(ctx context.Context, traceID string, req Request) (doma
 		result.OffersByCurrency[t.currency] = append(result.OffersByCurrency[t.currency], t.offers...)
 		result.PartialFailure = result.PartialFailure || t.status.Status.IsFailure()
 	}
-	for _, offers := range result.OffersByCurrency {
-		slices.SortFunc(offers, compareOffers)
+	for currency, offers := range result.OffersByCurrency {
+		result.OffersByCurrency[currency] = rankOffers(offers, query)
 	}
 	result.DurationMS = time.Since(started).Milliseconds()
 	logResult(ctx, logger, result)
@@ -231,15 +231,99 @@ func statusReason(code domain.SearchStatusCode) string {
 
 func reason(text string) *string { return &text }
 
-// compareOffers is data-model.md §4.C: final_price_cents ASC, discount_percent DESC,
-// storefront ASC, external_id ASC.
-func compareOffers(a, b domain.SearchOffer) int {
-	return cmp.Or(
-		cmp.Compare(a.FinalPriceCents, b.FinalPriceCents),
-		cmp.Compare(b.DiscountPercent, a.DiscountPercent),
-		cmp.Compare(a.Storefront, b.Storefront),
-		cmp.Compare(a.ExternalID, b.ExternalID),
-	)
+// Relevance tiers of data-model.md §4.C (lower is better).
+const (
+	tierExact = iota
+	tierPrefixOrAllTokens
+	tierPartialTokens
+	tierNoTokens
+)
+
+// rankedOffer carries the precomputed §4.C sort key of one offer.
+type rankedOffer struct {
+	offer    domain.SearchOffer
+	tier     int
+	freeBase int
+}
+
+// rankOffers sorts one currency group per data-model.md §4.C: relevance_tier ASC,
+// is_free_base ASC, final_price_cents ASC, discount_percent DESC, storefront ASC,
+// external_id ASC. analytics-py rank_offers applies the identical ranking.
+func rankOffers(offers []domain.SearchOffer, query string) []domain.SearchOffer {
+	normQuery := normalizeTitle(query)
+	queryTokens := strings.Fields(normQuery)
+	ranked := make([]rankedOffer, len(offers))
+	for i, offer := range offers {
+		ranked[i] = rankedOffer{offer: offer, tier: relevanceTier(normQuery, queryTokens, offer.Title)}
+		if offer.BasePriceCents == 0 {
+			ranked[i].freeBase = 1
+		}
+	}
+	slices.SortFunc(ranked, func(a, b rankedOffer) int {
+		return cmp.Or(
+			cmp.Compare(a.tier, b.tier),
+			cmp.Compare(a.freeBase, b.freeBase),
+			cmp.Compare(a.offer.FinalPriceCents, b.offer.FinalPriceCents),
+			cmp.Compare(b.offer.DiscountPercent, a.offer.DiscountPercent),
+			cmp.Compare(a.offer.Storefront, b.offer.Storefront),
+			cmp.Compare(a.offer.ExternalID, b.offer.ExternalID),
+		)
+	})
+	for i := range ranked {
+		offers[i] = ranked[i].offer
+	}
+	return offers
+}
+
+// relevanceTier classifies a title against the normalized query (data-model.md §4.C).
+func relevanceTier(normQuery string, queryTokens []string, title string) int {
+	normTitle := normalizeTitle(title)
+	if normTitle == normQuery {
+		return tierExact
+	}
+	titleTokens := make(map[string]bool)
+	for _, token := range strings.Fields(normTitle) {
+		titleTokens[token] = true
+	}
+	matched := 0
+	for _, token := range queryTokens {
+		if titleTokens[token] {
+			matched++
+		}
+	}
+	switch {
+	case strings.HasPrefix(normTitle, normQuery+" "),
+		len(queryTokens) > 0 && matched == len(queryTokens):
+		return tierPrefixOrAllTokens
+	case matched > 0:
+		return tierPartialTokens
+	default:
+		return tierNoTokens
+	}
+}
+
+// normalizeTitle lowercases ASCII letters, replaces every run of characters outside [a-z0-9]
+// (including all non-ASCII characters) with one space, and trims. Lowercasing is ASCII-only so
+// Go and Python produce byte-identical tokens.
+func normalizeTitle(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	separator := false
+	for _, r := range text {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
+			if separator && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			separator = false
+			b.WriteRune(r)
+			continue
+		}
+		separator = true
+	}
+	return b.String()
 }
 
 func validate(req Request) (string, error) {

@@ -51,10 +51,9 @@ func (f *fakeAdapter) Search(ctx context.Context, query, currency string, limit 
 
 func storeURL(storefront domain.Storefront, externalID string) string {
 	paths := map[domain.Storefront]string{
-		domain.StorefrontSteam:  "https://store.steampowered.com/app/",
-		domain.StorefrontGOG:    "https://www.gog.com/en/game/",
-		domain.StorefrontNuuvem: "https://www.nuuvem.com/br-pt/item/",
-		domain.StorefrontEpic:   "https://store.epicgames.com/p/",
+		domain.StorefrontSteam: "https://store.steampowered.com/app/",
+		domain.StorefrontGOG:   "https://www.gog.com/en/game/",
+		domain.StorefrontEpic:  "https://store.epicgames.com/p/",
 	}
 	return paths[storefront] + externalID
 }
@@ -85,25 +84,24 @@ func blocksUntilCanceled(ctx context.Context, _, _ string, _ int) ([]domain.Sear
 }
 
 type harness struct {
-	steam, gog, nuuvem, epic *fakeAdapter
-	logs                     *bytes.Buffer
+	steam, gog, epic *fakeAdapter
+	logs             *bytes.Buffer
 }
 
 func newHarness() *harness {
 	empty := returns(nil)
 	return &harness{
-		steam:  &fakeAdapter{storefront: domain.StorefrontSteam, currencies: []string{"BRL", "USD"}, respond: empty},
-		gog:    &fakeAdapter{storefront: domain.StorefrontGOG, currencies: []string{"BRL", "USD"}, respond: empty},
-		nuuvem: &fakeAdapter{storefront: domain.StorefrontNuuvem, currencies: []string{"BRL"}, respond: empty},
-		epic:   &fakeAdapter{storefront: domain.StorefrontEpic, currencies: []string{"BRL", "USD"}, respond: empty},
-		logs:   &bytes.Buffer{},
+		steam: &fakeAdapter{storefront: domain.StorefrontSteam, currencies: []string{"BRL", "USD"}, respond: empty},
+		gog:   &fakeAdapter{storefront: domain.StorefrontGOG, currencies: []string{"BRL", "USD"}, respond: empty},
+		epic:  &fakeAdapter{storefront: domain.StorefrontEpic, currencies: []string{"BRL", "USD"}, respond: empty},
+		logs:  &bytes.Buffer{},
 	}
 }
 
 func (h *harness) service(t *testing.T, timeout time.Duration, limiters map[domain.Storefront]*rate.Limiter) *search.Service {
 	t.Helper()
 	service, err := search.NewService(search.Options{
-		Adapters:          []adapter.SearchAdapter{h.epic, h.nuuvem, h.gog, h.steam}, // order must not matter
+		Adapters:          []adapter.SearchAdapter{h.epic, h.gog, h.steam}, // order must not matter
 		Limiters:          limiters,
 		StorefrontTimeout: timeout,
 		Logger:            slog.New(slog.NewJSONHandler(h.logs, nil)),
@@ -156,9 +154,13 @@ func TestSearchFansOutInParallelAcrossStorefrontsAndCurrencies(t *testing.T) {
 		"BRL": {offer(domain.StorefrontSteam, "1", "BRL", 5000, 4000)},
 		"USD": {offer(domain.StorefrontSteam, "1", "USD", 1999, 1999)},
 	})
-	h.gog.respond = slow(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontGOG, "2", "BRL", 5000, 3500)}})
-	h.nuuvem.respond = slow(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontNuuvem, "game", "BRL", 5000, 3000)}})
-	h.epic.respond = slow(map[string][]domain.SearchOffer{"USD": {offer(domain.StorefrontEpic, "game", "USD", 2499, 1499)}})
+	h.gog.respond = slow(map[string][]domain.SearchOffer{
+		"BRL": {offer(domain.StorefrontGOG, "2", "BRL", 5000, 3500)},
+		"USD": {offer(domain.StorefrontGOG, "2", "USD", 2499, 1499)},
+	})
+	// A storefront that cannot price a currency is skipped for it, never failed.
+	h.epic.currencies = []string{"BRL"}
+	h.epic.respond = slow(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontEpic, "game", "BRL", 5000, 3000)}})
 
 	started := time.Now()
 	result, err := h.service(t, 4*time.Second, nil).Search(context.Background(), "trace-1", search.Request{Query: "  Hades  ", Limit: 5})
@@ -166,7 +168,7 @@ func TestSearchFansOutInParallelAcrossStorefrontsAndCurrencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error = %v", err)
 	}
-	// 7 storefront/currency calls of 300ms each: sequential would take 2.1s.
+	// 5 storefront/currency calls of 300ms each: sequential would take 1.5s.
 	if elapsed > 1200*time.Millisecond {
 		t.Errorf("Search() took %s, want parallel fan-out (< 1.2s)", elapsed)
 	}
@@ -189,8 +191,8 @@ func TestSearchFansOutInParallelAcrossStorefrontsAndCurrencies(t *testing.T) {
 			}
 		}
 	}
-	// 4 storefronts x 2 currencies, in canonical storefront order then BRL before USD.
-	wantOrder := []string{"steam/BRL", "steam/USD", "gog/BRL", "gog/USD", "nuuvem/BRL", "nuuvem/USD", "epic/BRL", "epic/USD"}
+	// 3 storefronts x 2 currencies, in canonical storefront order then BRL before USD.
+	wantOrder := []string{"steam/BRL", "steam/USD", "gog/BRL", "gog/USD", "epic/BRL", "epic/USD"}
 	if len(result.StorefrontStatuses) != len(wantOrder) {
 		t.Fatalf("statuses = %+v, want %d entries", result.StorefrontStatuses, len(wantOrder))
 	}
@@ -199,14 +201,14 @@ func TestSearchFansOutInParallelAcrossStorefrontsAndCurrencies(t *testing.T) {
 			t.Errorf("status[%d] = %s, want %s", i, got, wantOrder[i])
 		}
 	}
-	if s := statusOf(t, result, domain.StorefrontNuuvem, "USD"); s.Status != domain.SearchStatusSkipped || s.OfferCount != 0 || s.Error != nil {
-		t.Errorf("nuuvem/USD status = %+v, want a clean skipped status", s)
+	if s := statusOf(t, result, domain.StorefrontEpic, "USD"); s.Status != domain.SearchStatusSkipped || s.OfferCount != 0 || s.Error != nil {
+		t.Errorf("epic/USD status = %+v, want a clean skipped status", s)
 	}
 	if s := statusOf(t, result, domain.StorefrontSteam, "BRL"); s.Status != domain.SearchStatusOK || s.OfferCount != 1 || s.LatencyMS < 250 {
 		t.Errorf("steam/BRL status = %+v, want ok with 1 offer and measured latency", s)
 	}
-	if h.nuuvem.count.Load() != 1 {
-		t.Errorf("nuuvem was called %d times, want once (BRL only)", h.nuuvem.count.Load())
+	if h.epic.count.Load() != 1 {
+		t.Errorf("epic was called %d times, want once (BRL only)", h.epic.count.Load())
 	}
 	if want := []string{"Hades|BRL|5", "Hades|USD|5"}; strings.Join(h.steam.calls, ",") != strings.Join(want, ",") &&
 		strings.Join(h.steam.calls, ",") != "Hades|USD|5,Hades|BRL|5" {
@@ -216,6 +218,7 @@ func TestSearchFansOutInParallelAcrossStorefrontsAndCurrencies(t *testing.T) {
 
 func TestSearchCurrencyFilterQueriesOnlyThatCurrency(t *testing.T) {
 	h := newHarness()
+	h.epic.currencies = []string{"BRL"}
 	h.steam.respond = returns(map[string][]domain.SearchOffer{
 		"BRL": {offer(domain.StorefrontSteam, "1", "BRL", 1000, 1000)},
 		"USD": {offer(domain.StorefrontSteam, "1", "USD", 999, 999)},
@@ -235,11 +238,11 @@ func TestSearchCurrencyFilterQueriesOnlyThatCurrency(t *testing.T) {
 			t.Errorf("status %+v is outside the USD filter", status)
 		}
 	}
-	if s := statusOf(t, result, domain.StorefrontNuuvem, "USD"); s.Status != domain.SearchStatusSkipped {
-		t.Errorf("nuuvem/USD = %s, want skipped", s.Status)
+	if s := statusOf(t, result, domain.StorefrontEpic, "USD"); s.Status != domain.SearchStatusSkipped {
+		t.Errorf("epic/USD = %s, want skipped", s.Status)
 	}
-	if h.nuuvem.count.Load() != 0 {
-		t.Errorf("nuuvem called %d times for USD, want 0", h.nuuvem.count.Load())
+	if h.epic.count.Load() != 0 {
+		t.Errorf("epic called %d times for USD, want 0", h.epic.count.Load())
 	}
 	if result.PartialFailure {
 		t.Error("partial_failure = true, want false: a skipped storefront is not a failure")
@@ -250,7 +253,6 @@ func TestSearchTimesOutSlowStorefrontWithoutDelayingHealthyOnes(t *testing.T) {
 	h := newHarness()
 	h.steam.respond = returns(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontSteam, "1", "BRL", 1000, 900)}})
 	h.gog.respond = returns(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontGOG, "2", "BRL", 1000, 800)}})
-	h.nuuvem.respond = returns(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontNuuvem, "game", "BRL", 1000, 700)}})
 	h.epic.respond = blocksUntilCanceled
 
 	started := time.Now()
@@ -269,8 +271,8 @@ func TestSearchTimesOutSlowStorefrontWithoutDelayingHealthyOnes(t *testing.T) {
 	if !result.PartialFailure {
 		t.Error("partial_failure = false, want true")
 	}
-	if got := len(result.OffersByCurrency["BRL"]); got != 3 {
-		t.Errorf("BRL offers = %d, want the 3 healthy storefront offers", got)
+	if got := len(result.OffersByCurrency["BRL"]); got != 2 {
+		t.Errorf("BRL offers = %d, want the 2 healthy storefront offers", got)
 	}
 	if err := result.Validate(); err != nil {
 		t.Errorf("result violates the search contract: %v", err)
@@ -284,8 +286,8 @@ func TestSearchClassifiesStorefrontFailures(t *testing.T) {
 		want domain.SearchStatusCode
 	}{
 		"HTTP 429":             {err: &adapter.TransientError{StatusCode: 429, Err: adapter.ErrRateLimited}, want: domain.SearchStatusRateLimited},
-		"HTTP 403 anti-bot":    {err: fmt.Errorf("nuuvem: %w", &adapter.TransientError{StatusCode: 403, Err: adapter.ErrRateLimited}), want: domain.SearchStatusRateLimited},
-		"HTML challenge":       {err: fmt.Errorf("nuuvem: %w: %s", adapter.ErrUnexpectedResponse, secret), want: domain.SearchStatusError},
+		"HTTP 403 anti-bot":    {err: fmt.Errorf("epic: %w", &adapter.TransientError{StatusCode: 403, Err: adapter.ErrRateLimited}), want: domain.SearchStatusRateLimited},
+		"HTML challenge":       {err: fmt.Errorf("epic: %w: %s", adapter.ErrUnexpectedResponse, secret), want: domain.SearchStatusError},
 		"HTTP 503":             {err: &adapter.TransientError{StatusCode: 503, Err: adapter.ErrUpstreamUnavailable}, want: domain.SearchStatusError},
 		"deadline from client": {err: fmt.Errorf("epic: %w", context.DeadlineExceeded), want: domain.SearchStatusTimeout},
 		"anything else":        {err: errors.New(secret), want: domain.SearchStatusError},
@@ -293,13 +295,13 @@ func TestSearchClassifiesStorefrontFailures(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness()
-			h.nuuvem.respond = fails(tc.err)
+			h.epic.respond = fails(tc.err)
 			h.steam.respond = returns(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontSteam, "1", "BRL", 1000, 900)}})
 			result, err := h.service(t, time.Second, nil).Search(context.Background(), "t", search.Request{Query: "hades", Currency: "BRL", Limit: 5})
 			if err != nil {
 				t.Fatalf("Search() error = %v", err)
 			}
-			status := statusOf(t, result, domain.StorefrontNuuvem, "BRL")
+			status := statusOf(t, result, domain.StorefrontEpic, "BRL")
 			if status.Status != tc.want {
 				t.Errorf("status = %s, want %s", status.Status, tc.want)
 			}
@@ -340,7 +342,110 @@ func TestSearchRecoversAdapterPanics(t *testing.T) {
 	}
 }
 
-// data-model.md §4.C: final_price_cents ASC, discount_percent DESC, storefront ASC, external_id ASC.
+func titled(storefront domain.Storefront, externalID, currency, title string, base, final int64) domain.SearchOffer {
+	o := offer(storefront, externalID, currency, base, final)
+	o.Title = title
+	return o
+}
+
+// rankedIDs runs one search and returns the storefront/external_id order of one currency group.
+func rankedIDs(t *testing.T, h *harness, query, currency string) []string {
+	t.Helper()
+	result, err := h.service(t, time.Second, nil).Search(context.Background(), "t", search.Request{Query: query, Currency: currency, Limit: 5})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	got := make([]string, 0, len(result.OffersByCurrency[currency]))
+	for _, o := range result.OffersByCurrency[currency] {
+		got = append(got, string(o.Storefront)+"/"+o.ExternalID)
+	}
+	return got
+}
+
+// data-model.md §4.C relevance tiers: exact title, then prefix or all-tokens match, then partial
+// token match, then no token match. Within a tier, paid base prices rank before free ones.
+func TestSearchRanksByRelevanceTierBeforePrice(t *testing.T) {
+	h := newHarness()
+	h.gog.respond = returns(map[string][]domain.SearchOffer{"BRL": {
+		titled(domain.StorefrontGOG, "1423049311", "BRL", "Cyberpunk 2077", 19999, 9999),
+		titled(domain.StorefrontGOG, "2072035052", "BRL", "REDmod", 0, 0), // free add-on, no token match
+	}})
+	h.steam.respond = returns(map[string][]domain.SearchOffer{"BRL": {
+		titled(domain.StorefrontSteam, "2138330", "BRL", "Cyberpunk 2077: Phantom Liberty", 9999, 4999), // prefix
+		titled(domain.StorefrontSteam, "1091500", "BRL", "CYBERPUNK 2077", 19999, 19999),                // exact (case-insensitive)
+		titled(domain.StorefrontSteam, "77", "BRL", "Cyberpunk Red: Jumpstart Kit", 2000, 1000),         // partial token match
+	}})
+	h.epic.respond = returns(map[string][]domain.SearchOffer{"BRL": {
+		titled(domain.StorefrontEpic, "cyberpunk-2077-bonus", "BRL", "Bonus Content (Cyberpunk 2077)", 0, 0), // all tokens, free base
+		titled(domain.StorefrontEpic, "the-2077-cyberpunk-collection", "BRL", "The 2077 Cyberpunk Collection", 29999, 29999),
+	}})
+	want := []string{
+		"gog/1423049311", "steam/1091500", // tier 0, by final price
+		"steam/2138330", "epic/the-2077-cyberpunk-collection", // tier 1 paid, by final price
+		"epic/cyberpunk-2077-bonus", // tier 1 free base
+		"steam/77",                  // tier 2
+		"gog/2072035052",            // tier 3: the free REDmod never outranks the game
+	}
+	if got := rankedIDs(t, h, "  Cyberpunk   2077 ", "BRL"); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ranking = %v, want %v", got, want)
+	}
+}
+
+// A 100%-off giveaway keeps a paid base price, so it ranks ahead of paid offers in its tier,
+// while a free-to-play title (base 0) ranks after them.
+func TestSearchRanksPaidGiveawayAheadOfPaidOffersAndFreeBaseLast(t *testing.T) {
+	h := newHarness()
+	h.steam.respond = returns(map[string][]domain.SearchOffer{"USD": {
+		titled(domain.StorefrontSteam, "10", "USD", "Hades", 0, 0),      // free base
+		titled(domain.StorefrontSteam, "20", "USD", "Hades", 1999, 999), // paid
+	}})
+	h.epic.respond = returns(map[string][]domain.SearchOffer{"USD": {
+		titled(domain.StorefrontEpic, "hades", "USD", "Hades", 2499, 0), // giveaway
+	}})
+	want := []string{"epic/hades", "steam/20", "steam/10"}
+	if got := rankedIDs(t, h, "hades", "USD"); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ranking = %v, want %v", got, want)
+	}
+}
+
+// Relevance takes precedence over the free-base penalty: searching for a free title explicitly
+// ranks its exact match first.
+func TestSearchRanksExplicitlySearchedFreeTitleFirst(t *testing.T) {
+	h := newHarness()
+	h.gog.respond = returns(map[string][]domain.SearchOffer{"BRL": {
+		titled(domain.StorefrontGOG, "1423049311", "BRL", "Cyberpunk 2077", 19999, 9999),
+		titled(domain.StorefrontGOG, "2072035052", "BRL", "REDmod", 0, 0),
+	}})
+	h.epic.respond = returns(map[string][]domain.SearchOffer{"BRL": {
+		titled(domain.StorefrontEpic, "cyberpunk-2077-bonus", "BRL", "Cyberpunk 2077 Bonus Content", 0, 0),
+	}})
+	want := []string{"gog/2072035052", "gog/1423049311", "epic/cyberpunk-2077-bonus"}
+	if got := rankedIDs(t, h, "redmod", "BRL"); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ranking = %v, want %v", got, want)
+	}
+}
+
+// Normalization keeps only ASCII [a-z0-9] runs: punctuation and non-ASCII letters are separators.
+func TestSearchRelevanceNormalizesPunctuationAndCase(t *testing.T) {
+	h := newHarness()
+	h.steam.respond = returns(map[string][]domain.SearchOffer{"BRL": {
+		titled(domain.StorefrontSteam, "1", "BRL", "Pokémon-like Arena", 9000, 9000),       // "pok mon like arena"
+		titled(domain.StorefrontSteam, "2", "BRL", "Half-Life 2: Episode One", 2000, 2000), // "half life 2 episode one"
+		titled(domain.StorefrontSteam, "3", "BRL", "HALF--LIFE   2", 3000, 3000),           // "half life 2"
+	}})
+	cases := map[string][]string{
+		"Half_Life 2":   {"steam/3", "steam/2", "steam/1"}, // exact, prefix, no token match
+		"Arena Pokémon": {"steam/1", "steam/2", "steam/3"}, // all tokens ("arena pok mon"), then no match by price
+	}
+	for query, want := range cases {
+		if got := rankedIDs(t, h, query, "BRL"); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("query %q ranking = %v, want %v", query, got, want)
+		}
+	}
+}
+
+// data-model.md §4.C: within one relevance tier and free-base class: final_price_cents ASC,
+// discount_percent DESC, storefront ASC, external_id ASC.
 func TestSearchRanksOffersDeterministically(t *testing.T) {
 	h := newHarness()
 	h.steam.respond = returns(map[string][]domain.SearchOffer{"BRL": {
@@ -446,7 +551,7 @@ func TestSearchRejectsInvalidRequests(t *testing.T) {
 			t.Errorf("%s: Search() error = %v, want ErrInvalidRequest", name, err)
 		}
 	}
-	if total := h.steam.count.Load() + h.gog.count.Load() + h.nuuvem.count.Load() + h.epic.count.Load(); total != 0 {
+	if total := h.steam.count.Load() + h.gog.count.Load() + h.epic.count.Load(); total != 0 {
 		t.Errorf("invalid requests reached %d storefronts, want 0", total)
 	}
 	if _, err := service.Search(context.Background(), "t", search.Request{Query: strings.Repeat("é", 120), Limit: 5}); err != nil {
@@ -469,27 +574,14 @@ func TestSearchLogsNeitherQueryNorRawErrors(t *testing.T) {
 	}
 }
 
-// NUUVEM_ENABLED=false (Architect resolution): a BRL search across the other storefronts reports
-// Nuuvem as skipped, so the result is not a partial failure and stays cacheable for 20 minutes.
-func TestSearchDisabledNuuvemIsSkippedNotPartialFailure(t *testing.T) {
-	steam := &fakeAdapter{storefront: domain.StorefrontSteam, currencies: []string{"BRL", "USD"},
-		respond: returns(map[string][]domain.SearchOffer{"BRL": {offer(domain.StorefrontSteam, "10", "BRL", 1000, 500)}})}
-	nuuvem := adapter.NewNuuvem(adapter.NewHTTPClient(time.Second), "http://127.0.0.1:1").WithEnabled(false)
-	service, err := search.NewService(search.Options{
-		Adapters:          []adapter.SearchAdapter{steam, nuuvem},
+// research.md R-002 (2026-12-03): Nuuvem is out of the storefront scope, so the service refuses
+// an adapter for it and never reports a nuuvem status.
+func TestNewServiceRejectsRemovedNuuvemStorefront(t *testing.T) {
+	nuuvem := &fakeAdapter{storefront: domain.Storefront("nuuvem"), currencies: []string{"BRL"}, respond: returns(nil)}
+	if _, err := search.NewService(search.Options{
+		Adapters:          []adapter.SearchAdapter{nuuvem},
 		StorefrontTimeout: time.Second,
-	})
-	if err != nil {
-		t.Fatalf("NewService() error = %v", err)
-	}
-	result, err := service.Search(context.Background(), "trace", search.Request{Query: "hades", Currency: "BRL", Limit: 5})
-	if err != nil {
-		t.Fatalf("Search() error = %v", err)
-	}
-	if s := statusOf(t, result, domain.StorefrontNuuvem, "BRL"); s.Status != domain.SearchStatusSkipped || s.Error != nil {
-		t.Errorf("disabled nuuvem/BRL status = %+v, want a clean skipped status", s)
-	}
-	if result.PartialFailure {
-		t.Error("partial_failure = true, want false: a disabled storefront is skipped, not failed")
+	}); err == nil {
+		t.Fatal("NewService() accepted a nuuvem adapter, want an unknown storefront error")
 	}
 }

@@ -13,8 +13,10 @@ transactionally for one ``PriceCollectedEvent``:
    history but never mutate listing state nor emit alerts (§A.2).
 4. Paused listings and inactive games record the snapshot and ``last_availability`` only;
    deal evaluation and alerts are suppressed (§A.3).
-5. For ``available`` snapshots, the prior historical low is computed strictly within the same
-   listing and currency over ``available`` rows only (``0`` sentinels are ignored).
+5. For ``available`` snapshots, the prior historical low and high are computed strictly within
+   the same listing and currency over ``available`` rows only (``0`` sentinels are ignored).
+   ``is_historical_low`` follows ``data-model.md`` §4.D, so an alert reports the same flag that
+   ``/deals`` and ``/history`` report for its snapshot; the ``all_time_low`` rule stays strict.
 6. A single consolidated ``price_alerts`` row plus ``discord``/``telegram`` deliveries is
    written when the suppression state allows, and the listing state is updated. The alert
    freezes an immutable same-currency ``cross_store_context`` (FR-011, research.md R-005): the
@@ -136,10 +138,7 @@ class DealDecision:
     triggered_rules: tuple[DealRule, ...]
     should_alert: bool
     new_last_alerted_price_cents: int | None
-
-    @property
-    def is_historical_low(self) -> bool:
-        return "all_time_low" in self.triggered_rules
+    is_historical_low: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +207,7 @@ def evaluate_snapshot(
     discount_percent: int,
     availability: str,
     prior_min_price_cents: int | None,
+    prior_max_price_cents: int | None,
     target_price_cents: int | None,
     last_alerted_price_cents: int | None,
     major_discount_threshold: int,
@@ -217,6 +217,10 @@ def evaluate_snapshot(
 
     Unavailable/delisted snapshots and inactive monitoring (paused listing or inactive game)
     skip evaluation and keep ``last_alerted_price_cents`` unchanged.
+
+    ``is_historical_low`` (data-model.md §4.D) requires an actively discounted paid price that
+    equals or beats the prior minimum while staying below the prior maximum, so a first
+    snapshot (or a price never seen higher) is not a low, while a tie after a higher price is.
     """
     if availability != AVAILABLE or not monitoring_active:
         return DealDecision(
@@ -226,6 +230,14 @@ def evaluate_snapshot(
             new_last_alerted_price_cents=last_alerted_price_cents,
         )
 
+    is_historical_low = (
+        base_price_cents > 0
+        and final_price_cents < base_price_cents
+        and prior_min_price_cents is not None
+        and prior_max_price_cents is not None
+        and final_price_cents <= prior_min_price_cents
+        and final_price_cents < prior_max_price_cents
+    )
     rules: list[DealRule] = []
     if (
         prior_min_price_cents is not None
@@ -245,6 +257,7 @@ def evaluate_snapshot(
             triggered_rules=(),
             should_alert=False,
             new_last_alerted_price_cents=None,
+            is_historical_low=is_historical_low,
         )
 
     if last_alerted_price_cents is None or final_price_cents < last_alerted_price_cents:
@@ -253,12 +266,14 @@ def evaluate_snapshot(
             triggered_rules=tuple(rules),
             should_alert=True,
             new_last_alerted_price_cents=final_price_cents,
+            is_historical_low=is_historical_low,
         )
     return DealDecision(
         evaluated=True,
         triggered_rules=tuple(rules),
         should_alert=False,
         new_last_alerted_price_cents=last_alerted_price_cents,
+        is_historical_low=is_historical_low,
     )
 
 
@@ -361,15 +376,21 @@ async def process_price_event(
 
         monitoring_active = listing.status == ACTIVE_STATUS and listing.is_active
         prior_min: int | None = None
+        prior_max: int | None = None
         if event.availability == AVAILABLE and monitoring_active:
-            prior_min = await session.scalar(
-                select(func.min(PriceSnapshot.final_price_cents)).where(
-                    PriceSnapshot.listing_id == event.listing_id,
-                    PriceSnapshot.currency == event.currency,
-                    PriceSnapshot.availability == AVAILABLE,
-                    PriceSnapshot.id != snapshot_id,
+            prior_min, prior_max = (
+                await session.execute(
+                    select(
+                        func.min(PriceSnapshot.final_price_cents),
+                        func.max(PriceSnapshot.final_price_cents),
+                    ).where(
+                        PriceSnapshot.listing_id == event.listing_id,
+                        PriceSnapshot.currency == event.currency,
+                        PriceSnapshot.availability == AVAILABLE,
+                        PriceSnapshot.id != snapshot_id,
+                    )
                 )
-            )
+            ).one()
 
         decision = evaluate_snapshot(
             base_price_cents=event.base_price_cents,
@@ -377,6 +398,7 @@ async def process_price_event(
             discount_percent=event.discount_percent,
             availability=event.availability,
             prior_min_price_cents=prior_min,
+            prior_max_price_cents=prior_max,
             target_price_cents=listing.target_price_cents,
             last_alerted_price_cents=listing.last_alerted_price_cents,
             major_discount_threshold=major_discount_threshold,

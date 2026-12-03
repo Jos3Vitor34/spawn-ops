@@ -114,9 +114,7 @@ module "cloud_run" {
   collection_timeout_seconds = var.collection_timeout_seconds
   steam_rate_limit_interval  = var.steam_rate_limit_interval
   gog_rate_limit_interval    = var.gog_rate_limit_interval
-  # Phase 2 (T044): 4 storefronts, bounded on-demand search, compare rate limiting.
-  nuuvem_enabled                    = var.nuuvem_enabled
-  nuuvem_rate_limit_interval        = var.nuuvem_rate_limit_interval
+  # Phase 2 (T044): 3 storefronts, bounded on-demand search, compare rate limiting.
   epic_rate_limit_interval          = var.epic_rate_limit_interval
   search_storefront_timeout         = var.search_storefront_timeout
   compare_rate_limit_requests       = var.compare_rate_limit_requests

@@ -3,7 +3,7 @@
 // (Constitution Principle II): decimal strings go through ParseDecimalPriceToCents.
 //
 // SSRF hardening: adapters only ever contact their fixed storefront base URL, interpolate
-// strictly validated product IDs (numeric IDs for Steam/GOG, lowercase slugs for Nuuvem/Epic),
+// strictly validated product IDs (numeric IDs for Steam/GOG, lowercase slugs for Epic),
 // and never follow redirects. Catalog store URLs are copied into events but never fetched, and
 // canonical store URLs are only ever built on the fixed per-storefront host allowlist.
 // Errors never include request URLs or headers.
@@ -58,7 +58,6 @@ var (
 	ErrInvalidExternalID   = errors.New("invalid storefront external_id")
 	ErrUnexpectedResponse  = errors.New("unexpected storefront response")
 	ErrCurrencyMismatch    = errors.New("storefront returned a different currency")
-	ErrStorefrontDisabled  = errors.New("storefront disabled by configuration")
 	ErrProductNotFound     = errors.New("storefront product not found in search results")
 )
 
@@ -94,16 +93,15 @@ const (
 
 var decimalPricePattern = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,2})?$`)
 
-// slugPattern is the Nuuvem / Epic Games Store product slug (research.md R-002).
+// slugPattern is the Epic Games Store product slug (research.md R-002).
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,127}$`)
 
 // canonicalStorePaths are the data-model.md §4.B fallback URL path prefixes; the host always
 // comes from domain.StorefrontHost.
 var canonicalStorePaths = map[domain.Storefront]string{
-	domain.StorefrontSteam:  "/app/",
-	domain.StorefrontGOG:    "/en/game/",
-	domain.StorefrontNuuvem: "/br-pt/item/",
-	domain.StorefrontEpic:   "/p/",
+	domain.StorefrontSteam: "/app/",
+	domain.StorefrontGOG:   "/en/game/",
+	domain.StorefrontEpic:  "/p/",
 }
 
 // ValidSlug reports whether s is a lowercase storefront product slug: ASCII letters, digits
@@ -111,14 +109,14 @@ var canonicalStorePaths = map[domain.Storefront]string{
 func ValidSlug(s string) bool { return slugPattern.MatchString(s) }
 
 // ValidExternalID reports whether externalID has the product ID format of storefront:
-// numeric app IDs for Steam, numeric product IDs for GOG, slugs for Nuuvem and Epic.
+// numeric app IDs for Steam, numeric product IDs for GOG, slugs for Epic.
 func ValidExternalID(storefront domain.Storefront, externalID string) bool {
 	switch storefront {
 	case domain.StorefrontSteam:
 		return steamAppIDPattern.MatchString(externalID)
 	case domain.StorefrontGOG:
 		return gogProductIDPattern.MatchString(externalID)
-	case domain.StorefrontNuuvem, domain.StorefrontEpic:
+	case domain.StorefrontEpic:
 		return ValidSlug(externalID)
 	default:
 		return false

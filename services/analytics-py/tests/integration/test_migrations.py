@@ -457,9 +457,9 @@ async def _insert_delivery(engine: AsyncEngine, alert_id: uuid.UUID, **overrides
 
 async def test_alert_cross_store_context_is_nullable_jsonb(clean_db: AsyncEngine) -> None:
     context = (
-        '{"is_best_tracked_price": false, "cheapest_competing_storefront": "nuuvem", '
+        '{"is_best_tracked_price": false, "cheapest_competing_storefront": "gog", '
         '"cheapest_competing_price_cents": 6990, '
-        '"cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077", '
+        '"cheapest_competing_store_url": "https://www.gog.com/en/game/cyberpunk_2077", '
         '"cheapest_competing_collected_at": "2026-11-30T12:00:00Z"}'
     )
     without = await _insert_alert(clean_db)

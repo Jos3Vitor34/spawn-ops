@@ -72,7 +72,7 @@ Rode estas verificações com **Execute workflow** antes de ativar o agendamento
 | Comando | O que faz |
 | --- | --- |
 | `/price <jogo>` ou `/preco <jogo>` | Chama `GET /api/v1/prices/compare` e responde com as 5 melhores ofertas por moeda, selos (monitorado, bate o menor preço histórico), lojas degradadas e links diretos |
-| `/watch <loja> <external_id> <BRL\|USD> <target_price_cents>` | Chama `POST /api/v1/catalog/watch` para criar ou atualizar uma listagem monitorada, por exemplo `/watch nuuvem cyberpunk-2077 BRL 7500` |
+| `/watch <loja> <external_id> <BRL\|USD> <target_price_cents>` | Chama `POST /api/v1/catalog/watch` para criar ou atualizar uma listagem monitorada, por exemplo `/watch epic cyberpunk-2077 BRL 7500` |
 
 Qualquer outro texto do dono recebe uma dica curta de uso. Uma mensagem de qualquer outro chat
 para no nó **Owner chat only**, sem chamada à API, sem resposta e sem mudança.
