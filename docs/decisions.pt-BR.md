@@ -138,14 +138,20 @@ precisa de proteção contra abuso.
 **Decisão.** Um limitador limitado por instância permite 10 requisições a cada 60 s por chamador.
 Ele roda antes de qualquer chamada ao banco ou ao coletor e responde `429` com `Retry-After`. A
 chave do chamador é a última entrada do `X-Forwarded-For`, que o front end do Cloud Run acrescenta.
-As entradas mais à esquerda vêm do cliente e podem ser falsificadas.
+As entradas mais à esquerda vêm do cliente e podem ser falsificadas. Chamadores IPv4 têm o
+endereço como chave (endereços IPv6 mapeados de IPv4 contam como IPv4), e chamadores IPv6, o seu
+`/64`, para que trocar de endereço dentro do bloco de um mesmo assinante não gere novos limites.
+Os limites são configuráveis entre 1 e 100 requisições e entre 10 e 3600 s, sem mais requisições
+do que segundos (no máximo 1 requisição por segundo, em média), para que nenhuma configuração
+desligue o limite. Tanto as configurações da aplicação quanto o Terraform aplicam esses limites.
 
 **Rejeitado.**
 - Contadores no PostgreSQL: uma rajada abusiva passaria a martelar o banco.
 - Cloud Armor: acrescenta cobranças mensais fixas de política.
 
 **Trade-off aceito.** Cada instância aplica o próprio limite, então o teto efetivo sobe com o
-número de instâncias (no máximo cinco). Quem está atrás do mesmo NAT divide o mesmo limite.
+número de instâncias (no máximo cinco). Quem está atrás do mesmo NAT, ou no mesmo `/64` IPv6,
+divide o mesmo limite. Um cliente dual-stack recebe um limite por família de endereço.
 [R-004 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-004-per-caller-rate-limiting-on-get-apiv1pricescompare)
 
 ## 8. Os alertas congelam o contexto de outras lojas

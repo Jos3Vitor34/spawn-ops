@@ -129,9 +129,15 @@ variable "compare_rate_limit_requests" {
   default     = 10
 
   validation {
-    # Mirrors analytics-py's settings bound (1..1000) so a bad value fails at plan.
-    condition     = var.compare_rate_limit_requests >= 1 && var.compare_rate_limit_requests <= 1000 && floor(var.compare_rate_limit_requests) == var.compare_rate_limit_requests
-    error_message = "compare_rate_limit_requests must be a whole number between 1 and 1000."
+    # Mirrors analytics-py's settings bound (R-004: 1..100) so a bad value fails at plan.
+    condition     = var.compare_rate_limit_requests >= 1 && var.compare_rate_limit_requests <= 100 && floor(var.compare_rate_limit_requests) == var.compare_rate_limit_requests
+    error_message = "compare_rate_limit_requests must be a whole number between 1 and 100."
+  }
+
+  validation {
+    # R-004 cross-field ceiling (Terraform >= 1.9): a caller averages at most 1 req/s.
+    condition     = var.compare_rate_limit_requests <= var.compare_rate_limit_window_seconds
+    error_message = "compare_rate_limit_requests must not exceed compare_rate_limit_window_seconds (at most 1 request per second on average)."
   }
 }
 
@@ -141,9 +147,9 @@ variable "compare_rate_limit_window_seconds" {
   default     = 60
 
   validation {
-    # Mirrors analytics-py's settings bound (1..3600) so a bad value fails at plan.
-    condition     = var.compare_rate_limit_window_seconds >= 1 && var.compare_rate_limit_window_seconds <= 3600 && floor(var.compare_rate_limit_window_seconds) == var.compare_rate_limit_window_seconds
-    error_message = "compare_rate_limit_window_seconds must be a whole number between 1 and 3600."
+    # Mirrors analytics-py's settings bound (R-004: 10..3600) so a bad value fails at plan.
+    condition     = var.compare_rate_limit_window_seconds >= 10 && var.compare_rate_limit_window_seconds <= 3600 && floor(var.compare_rate_limit_window_seconds) == var.compare_rate_limit_window_seconds
+    error_message = "compare_rate_limit_window_seconds must be a whole number between 10 and 3600."
   }
 }
 

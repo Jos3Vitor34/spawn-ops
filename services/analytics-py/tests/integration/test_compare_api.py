@@ -538,6 +538,22 @@ async def test_rate_limit_is_per_caller(compare_client: AppFactory) -> None:
     assert (first.status_code, other.status_code, again.status_code) == (200, 200, 429)
 
 
+async def test_ipv6_callers_share_one_budget_per_64(compare_client: AppFactory) -> None:
+    """R-004: rotating host bits inside one /64 must not mint a fresh rate-limit budget."""
+    client = compare_client(FakeCollector(), compare_rate_limit_requests=1)
+
+    async def compare_from(address: str) -> int:
+        response = await client.get(
+            "/api/v1/prices/compare", params={"q": "hades"}, headers={"X-Forwarded-For": address}
+        )
+        return response.status_code
+
+    first = await compare_from("2001:db8:1:2::1")
+    rotated = await compare_from("2001:db8:1:2::ffff")
+    other_64 = await compare_from("2001:db8:1:3::1")
+    assert (first, rotated, other_64) == (200, 429, 200)
+
+
 async def test_rate_limit_is_enforced_before_validation_and_storage(
     compare_client: AppFactory, session_factory: Factory
 ) -> None:

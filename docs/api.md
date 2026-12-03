@@ -87,6 +87,7 @@ tracked and whether it beats that listing's historical low.
   `error` or `skipped` per storefront and currency; `partial_failure` is `true` when any
   storefront failed.
 - **Rate limit.** 10 requests per caller per 60 seconds by default
-  (`COMPARE_RATE_LIMIT_REQUESTS`, `COMPARE_RATE_LIMIT_WINDOW_SECONDS`); over the limit the API
-  answers `429` with `Retry-After`.
+  (`COMPARE_RATE_LIMIT_REQUESTS`, 1..100, and `COMPARE_RATE_LIMIT_WINDOW_SECONDS`, 10..3600, with
+  no more requests than seconds); over the limit the API answers `429` with `Retry-After`. IPv6
+  callers share one budget per `/64`.
 - **Epic Games Store** is searched through `store.epicgames.com/graphql`.
