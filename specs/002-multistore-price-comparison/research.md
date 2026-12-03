@@ -76,7 +76,20 @@ This document resolves all technical unknowns and records the architectural, Fin
 ## R-004: Per-Caller Rate Limiting on `GET /api/v1/prices/compare`
 
 - **Decision**: Implement a lightweight, deterministic, sliding-window (or fixed-window token bucket) per-caller rate limiter in `analytics-py` (`src/spawnops_analytics/services/rate_limiter.py`), defaulting to **10 requests per 60 seconds per caller** (`COMPARE_RATE_LIMIT_REQUESTS=10`, `COMPARE_RATE_LIMIT_WINDOW_SECONDS=60`), applied to **all** requests to `GET /api/v1/prices/compare` (both cache hits and misses).
-  - **Caller key extraction**: Use the rightmost `X-Forwarded-For` entry (the client IP appended by Cloud Run's Google Front End (GFE)), falling back to `request.client.host`. The leftmost entries are client-supplied and spoofable, so they are never used as the caller key (verify on Cloud Run during the live smoke that the last entry is the client IP). Normalize and hash/bound the in-memory dictionary size (LRU/TTL eviction of expired buckets) to prevent unbounded memory growth under IP-spoofing attacks.
+  - **Configuration bounds (hardened 2026-12-03)**: Enforce operational bounds identically in `analytics-py` `Settings` (`core/config.py`) and Terraform (`infra/terraform/modules/cloud-run/variables.tf`, using Terraform `>= 1.9` cross-variable validation):
+    - `COMPARE_RATE_LIMIT_REQUESTS`: integer `1..100` (default `10`).
+    - `COMPARE_RATE_LIMIT_WINDOW_SECONDS`: integer `10..3600` (default `60`).
+    - Cross-field ceiling: `COMPARE_RATE_LIMIT_REQUESTS <= COMPARE_RATE_LIMIT_WINDOW_SECONDS` (capping sustained throughput at `<= 1 req/s` per caller and preventing accidental rate-limit disabling such as `1000 req / 1s`).
+    - `SlidingWindowRateLimiter` itself keeps positive-integer invariants (`>= 1`) so unit tests can exercise short synthetic windows independently of deployment bounds.
+  - **Caller key extraction & IPv6 `/64` bucketing (hardened 2026-12-03)**:
+    - Use the rightmost `X-Forwarded-For` entry (verified live on Cloud Run on 2026-12-03 as the client IP appended by Google Front End (GFE)), falling back to `request.client.host`, then `"unknown"`. Earlier `X-Forwarded-For` entries are client-supplied and spoofable, so they are never used. (Holds for direct `run.app` ingress; an external load balancer in front of Cloud Run would require revisiting trusted-hop count.)
+    - Normalize any valid IP address (from either `X-Forwarded-For` or `client_host`) before keying:
+      - **IPv4**: canonical string (e.g. `203.0.113.5`).
+      - **IPv4-mapped IPv6** (`::ffff:203.0.113.5`): unwrap `addr.ipv4_mapped` and key as IPv4 so IPv4-mapped callers never collapse into a shared `::/64` bucket.
+      - **IPv6**: truncate to its canonical `/64` network prefix (e.g. `2001:db8:abcd:12::/64`), ignoring any zone/scope ID. This prevents a single subscriber from rotating host addresses inside an ISP-assigned `/64` block to bypass the rate limit.
+      - **Non-IP `client_host` fallback** (e.g. test client placeholder): stripped and truncated to `MAX_CALLER_KEY_LENGTH` (64 chars), else `"unknown"`.
+    - **Accepted limitation**: Dual-stack clients cannot be correlated across IPv4 and IPv6, so they receive one bucket per address family (up to 2x the configured limit).
+    - Bound the in-memory dictionary size (`max_callers = 10_000`, expired-first then LRU eviction) to prevent unbounded memory growth under rotating keys.
   - **Response on limit exceeded**: Return HTTP `429 Too Many Requests` with `Retry-After: <ceil_seconds>` header and a structured JSON error body (`detail`, `retry_after_seconds`, `trace_id`) before touching PostgreSQL or `collector-go`.
 - **Rationale**:
   - Satisfies Constitution v1.2.0 Principle IV and `FR-006` with zero external dependencies and **$0.00/month** cost.
