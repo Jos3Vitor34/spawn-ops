@@ -334,11 +334,11 @@ async def test_add_listing_returns_201_and_refreshes_manifest(
 
 NON_ALLOWLISTED_LISTINGS = [
     pytest.param(
-        _listing(storefront="nuuvem", store_url="https://store.steampowered.com.evil.com/item/x"),
+        _listing(storefront="epic", store_url="https://store.steampowered.com.evil.com/item/x"),
         id="spoofed-suffix",
     ),
     pytest.param(
-        _listing(storefront="nuuvem", store_url="http://www.nuuvem.com/br-pt/item/x"),
+        _listing(storefront="epic", store_url="http://store.epicgames.com/p/x"),
         id="http-downgrade",
     ),
     pytest.param(
@@ -387,6 +387,25 @@ async def test_add_listing_with_non_allowlisted_store_url_returns_422_and_writes
 
     assert response.status_code == 422
     assert await _count(session_factory, StorefrontListing) == 1
+
+
+async def test_create_game_with_removed_nuuvem_storefront_returns_422_and_writes_nothing(
+    api_client: httpx.AsyncClient,
+    operator_headers: dict[str, str],
+    session_factory: Factory,
+) -> None:
+    """research.md R-002 (2026-12-03): Nuuvem is out of the storefront scope."""
+    listing = _listing(storefront="nuuvem", store_url="https://www.nuuvem.com/br-pt/item/x")
+
+    response = await api_client.post(
+        "/api/v1/games",
+        json={"title": "Cyberpunk 2077", "listings": [listing]},
+        headers=operator_headers,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][-1] == "storefront"
+    assert await _count(session_factory, StorefrontListing) == 0
 
 
 # --------------------------------------------------------------------------- PATCH listing

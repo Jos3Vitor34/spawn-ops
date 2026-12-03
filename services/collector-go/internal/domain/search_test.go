@@ -53,9 +53,7 @@ func jsonKeys(t *testing.T, value any) []string {
 }
 
 func TestAllStorefrontsAreRegistered(t *testing.T) {
-	want := []domain.Storefront{
-		domain.StorefrontSteam, domain.StorefrontGOG, domain.StorefrontNuuvem, domain.StorefrontEpic,
-	}
+	want := []domain.Storefront{domain.StorefrontSteam, domain.StorefrontGOG, domain.StorefrontEpic}
 	if got := domain.Storefronts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Storefronts() = %v, want %v", got, want)
 	}
@@ -64,18 +62,24 @@ func TestAllStorefrontsAreRegistered(t *testing.T) {
 			t.Errorf("%q.Valid() = false, want true", storefront)
 		}
 	}
-	if domain.StorefrontNuuvem != "nuuvem" || domain.StorefrontEpic != "epic" {
-		t.Errorf("unexpected slugs: %q %q", domain.StorefrontNuuvem, domain.StorefrontEpic)
+	if domain.StorefrontEpic != "epic" {
+		t.Errorf("unexpected slug: %q", domain.StorefrontEpic)
+	}
+	// research.md R-002 (2026-12-03): Nuuvem is out of the storefront scope.
+	if domain.Storefront("nuuvem").Valid() {
+		t.Error(`Storefront("nuuvem").Valid() = true, want false`)
 	}
 }
 
 // data-model.md §4.B: exact lowercase host allowlist per storefront.
 func TestStorefrontHostAllowlist(t *testing.T) {
 	want := map[domain.Storefront]string{
-		domain.StorefrontSteam:  "store.steampowered.com",
-		domain.StorefrontGOG:    "www.gog.com",
-		domain.StorefrontNuuvem: "www.nuuvem.com",
-		domain.StorefrontEpic:   "store.epicgames.com",
+		domain.StorefrontSteam: "store.steampowered.com",
+		domain.StorefrontGOG:   "www.gog.com",
+		domain.StorefrontEpic:  "store.epicgames.com",
+	}
+	if host, ok := domain.StorefrontHost("nuuvem"); ok {
+		t.Errorf(`StorefrontHost("nuuvem") = %q, true; want no allowlisted host`, host)
 	}
 	for storefront, host := range want {
 		got, ok := domain.StorefrontHost(storefront)
@@ -146,10 +150,14 @@ func TestSearchOfferMoneyFieldsAreInt64(t *testing.T) {
 
 func TestSearchOfferValidateAcceptsAllStorefronts(t *testing.T) {
 	cases := map[domain.Storefront]string{
-		domain.StorefrontSteam:  "https://store.steampowered.com/app/367520",
-		domain.StorefrontGOG:    "https://www.gog.com/en/game/hollow_knight",
-		domain.StorefrontNuuvem: "https://www.nuuvem.com/br-pt/item/hollow-knight",
-		domain.StorefrontEpic:   "https://store.epicgames.com/p/hollow-knight",
+		domain.StorefrontSteam: "https://store.steampowered.com/app/367520",
+		domain.StorefrontGOG:   "https://www.gog.com/en/game/hollow_knight",
+		domain.StorefrontEpic:  "https://store.epicgames.com/p/hollow-knight",
+	}
+	removed := validOffer()
+	removed.Storefront, removed.StoreURL = "nuuvem", "https://www.nuuvem.com/br-pt/item/hollow-knight"
+	if removed.Validate() == nil {
+		t.Error("a nuuvem offer passed Validate(), want it rejected (removed from scope)")
 	}
 	for storefront, storeURL := range cases {
 		offer := validOffer()
@@ -217,10 +225,10 @@ func TestStorefrontSearchStatusJSONMatchesContract(t *testing.T) {
 func TestStorefrontSearchStatusValidate(t *testing.T) {
 	reason := "storefront timed out"
 	valid := map[string]domain.StorefrontSearchStatus{
-		"ok with offers":       okStatus(domain.StorefrontGOG, "USD", 5),
-		"ok without offers":    okStatus(domain.StorefrontGOG, "USD", 0),
-		"nuuvem skipped (USD)": {Storefront: domain.StorefrontNuuvem, Currency: "USD", Status: domain.SearchStatusSkipped},
-		"timeout with reason":  {Storefront: domain.StorefrontEpic, Currency: "BRL", Status: domain.SearchStatusTimeout, LatencyMS: 4000, Error: &reason},
+		"ok with offers":      okStatus(domain.StorefrontGOG, "USD", 5),
+		"ok without offers":   okStatus(domain.StorefrontGOG, "USD", 0),
+		"epic skipped (USD)":  {Storefront: domain.StorefrontEpic, Currency: "USD", Status: domain.SearchStatusSkipped},
+		"timeout with reason": {Storefront: domain.StorefrontEpic, Currency: "BRL", Status: domain.SearchStatusTimeout, LatencyMS: 4000, Error: &reason},
 	}
 	for name, status := range valid {
 		if err := status.Validate(); err != nil {

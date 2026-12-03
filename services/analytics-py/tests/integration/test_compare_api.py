@@ -33,7 +33,6 @@ Factory = async_sessionmaker[AsyncSession]
 STORE_URLS = {
     "steam": "https://store.steampowered.com/app/",
     "gog": "https://www.gog.com/en/game/",
-    "nuuvem": "https://www.nuuvem.com/br-pt/item/",
     "epic": "https://store.epicgames.com/p/",
 }
 
@@ -74,7 +73,7 @@ def full_search() -> dict[str, Any]:
         "offers_by_currency": {
             "BRL": [
                 offer("steam", "1145360", "BRL", 8500, 7399 * 2),
-                offer("nuuvem", "hades", "BRL", 6990),
+                offer("gog", "1207658691", "BRL", 6990),
                 offer("epic", "hades", "BRL", 7399),
             ],
             "USD": [
@@ -85,10 +84,8 @@ def full_search() -> dict[str, Any]:
         "storefront_statuses": [
             status("steam", "BRL", count=1),
             status("steam", "USD", count=1),
-            status("gog", "BRL"),
+            status("gog", "BRL", count=1),
             status("gog", "USD", count=1),
-            status("nuuvem", "BRL", count=1),
-            status("nuuvem", "USD", "skipped"),
             status("epic", "BRL", count=1),
             status("epic", "USD"),
         ],
@@ -100,7 +97,7 @@ def partial_search() -> dict[str, Any]:
     body = full_search()
     body["partial_failure"] = True
     body["offers_by_currency"]["BRL"] = body["offers_by_currency"]["BRL"][:2]
-    body["storefront_statuses"][6] = status("epic", "BRL", "timeout")
+    body["storefront_statuses"][4] = status("epic", "BRL", "timeout")
     return body
 
 
@@ -246,7 +243,7 @@ async def test_cache_miss_queries_collector_and_returns_ranked_currency_groups(
     for currency, offers in body["offers_by_currency"].items():
         assert all(o["currency"] == currency for o in offers)
         assert all(isinstance(o["final_price_cents"], int) for o in offers)
-    assert len(body["storefront_statuses"]) == 8
+    assert len(body["storefront_statuses"]) == 6
     assert collector.calls == [("hades", None, "0123456789abcdef0123456789abcdef")]
 
     rows = await cache_rows(session_factory)
@@ -272,6 +269,29 @@ async def test_repeat_normalized_query_is_served_from_cache_without_collector(
     assert len(collector.calls) == 1
     assert second.json()["cache_hit"] is True
     assert second.json()["offers_by_currency"] == first.json()["offers_by_currency"]
+
+
+async def test_offers_are_ranked_by_relevance_on_cache_miss_and_hit(
+    compare_client: AppFactory,
+) -> None:
+    """data-model.md §4.C: a free unrelated add-on never outranks the searched game."""
+    body = full_search()
+    redmod = offer("gog", "2072035052", "BRL", 0)
+    redmod["title"] = "REDmod"
+    game = offer("steam", "1091500", "BRL", 19999)
+    game["title"] = "Cyberpunk 2077"
+    body["offers_by_currency"] = {"BRL": [redmod, game], "USD": []}
+    collector = FakeCollector(body)
+    client = compare_client(collector)
+
+    miss = await client.get("/api/v1/prices/compare", params={"q": "Cyberpunk 2077"})
+    hit = await client.get("/api/v1/prices/compare", params={"q": "  CYBERPUNK   2077 "})
+
+    assert miss.json()["cache_hit"] is False
+    assert hit.json()["cache_hit"] is True
+    for response in (miss, hit):
+        ranked = [o["external_id"] for o in response.json()["offers_by_currency"]["BRL"]]
+        assert ranked == ["1091500", "2072035052"]
 
 
 async def test_cache_is_keyed_by_currency_scope(compare_client: AppFactory) -> None:
@@ -303,7 +323,7 @@ async def test_partial_failure_is_returned_but_never_cached(
     assert body["partial_failure"] is True
     assert body["cache_hit"] is False
     assert "epic/BRL (timeout)" in body["error_message"]
-    assert [o["storefront"] for o in body["offers_by_currency"]["BRL"]] == ["nuuvem", "steam"]
+    assert [o["storefront"] for o in body["offers_by_currency"]["BRL"]] == ["gog", "steam"]
     assert second.json()["cache_hit"] is False
     assert len(collector.calls) == 2
     assert await cache_rows(session_factory) == []
@@ -380,7 +400,8 @@ async def test_tracked_offers_are_flagged_against_the_historical_low(
 
     assert flags(body, "BRL") == {
         "steam/1145360": (True, True, 10000),
-        "nuuvem/hades": (False, False, None),
+        # The USD GOG listing never marks the BRL GOG offer as tracked (currency isolation).
+        "gog/1207658691": (False, False, None),
         "epic/hades": (True, False, 7399),
     }
     # Currency isolation: the BRL Steam listing never marks the USD Steam offer as tracked.
@@ -403,8 +424,8 @@ async def test_paused_listings_and_inactive_games_are_not_tracked(
     )
     await seed_listing(
         session_factory,
-        storefront="nuuvem",
-        external_id="hades",
+        storefront="gog",
+        external_id="1207658691",
         currency="BRL",
         game_active=False,
         snapshots=((10000, "available"),),
@@ -415,7 +436,7 @@ async def test_paused_listings_and_inactive_games_are_not_tracked(
 
     tracked = flags(body, "BRL")
     assert tracked["steam/1145360"] == (False, False, None)
-    assert tracked["nuuvem/hades"] == (False, False, None)
+    assert tracked["gog/1207658691"] == (False, False, None)
 
 
 async def test_cache_hits_reflect_current_watchlist_state(
@@ -426,8 +447,8 @@ async def test_cache_hits_reflect_current_watchlist_state(
     before = (await client.get("/api/v1/prices/compare", params={"q": "hades"})).json()
     await seed_listing(
         session_factory,
-        storefront="nuuvem",
-        external_id="hades",
+        storefront="gog",
+        external_id="1207658691",
         currency="BRL",
         snapshots=((9000, "available"),),
     )
@@ -436,8 +457,8 @@ async def test_cache_hits_reflect_current_watchlist_state(
 
     assert after["cache_hit"] is True
     assert len(collector.calls) == 1
-    assert flags(before, "BRL")["nuuvem/hades"] == (False, False, None)
-    assert flags(after, "BRL")["nuuvem/hades"] == (True, True, 9000)
+    assert flags(before, "BRL")["gog/1207658691"] == (False, False, None)
+    assert flags(after, "BRL")["gog/1207658691"] == (True, True, 9000)
 
 
 # --------------------------------------------------------------------------- validation & errors

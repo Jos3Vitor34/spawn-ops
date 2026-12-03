@@ -4,11 +4,14 @@ Statement builders are public so their PostgreSQL plans can be verified against 
 ``SC-007`` indexes (``ix_price_snapshots_listing_collected_desc`` and the partial
 ``ix_price_snapshots_listing_currency_min``).
 
-Read-time historical lows follow ``data-model.md`` §C: the minimum ``final_price_cents`` over
-``available`` snapshots of the same ``(listing_id, currency)`` (never across currencies or
-editions); a snapshot is flagged only when it is available, not free-to-play
-(``base_price_cents > 0``), actively discounted (``final_price_cents < base_price_cents``), and
-equals that minimum (ties included). The alert-time rule (strict ``<``) lives in the deal engine.
+Read-time historical lows follow ``data-model.md`` §4.D: the minimum and maximum
+``final_price_cents`` over ``available`` snapshots of the same ``(listing_id, currency)`` (never
+across currencies or editions); a snapshot is flagged only when it is available, not
+free-to-play (``base_price_cents > 0``), actively discounted
+(``final_price_cents < base_price_cents``), equals that minimum (ties included) and is below
+that maximum (a higher price was observed). The deal engine applies the same rule at alert time
+over prior snapshots, so alerts, ``/deals`` and ``/history`` agree; its ``all_time_low`` rule
+stays strict ``<``.
 """
 
 from __future__ import annotations
@@ -53,13 +56,17 @@ AVAILABLE: Final = "available"
 RETRYABLE_DELIVERY_STATUSES: Final = ("pending", "failed")
 
 
-def _is_historical_low(base: int, final: int, availability: str, lowest: int | None) -> bool:
+def _is_historical_low(
+    base: int, final: int, availability: str, lowest: int | None, highest: int | None
+) -> bool:
     return (
         availability == AVAILABLE
         and base > 0
         and final < base
         and lowest is not None
         and final == lowest
+        and highest is not None
+        and final < highest
     )
 
 
@@ -71,14 +78,17 @@ def history_statement(
     storefront: StorefrontSlug | None,
     currency: CurrencyCode | None,
 ) -> Select[*tuple[Any, ...]]:
-    """Chronological snapshots of one game with the per-(listing_id, currency) minimum.
+    """Chronological snapshots of one game with the per-(listing_id, currency) min and max.
 
     The storefront/currency filters only remove whole partitions, so each remaining listing's
-    window minimum stays exact.
+    window minimum and maximum stay exact.
     """
-    lowest = func.min(
-        case((PriceSnapshot.availability == AVAILABLE, PriceSnapshot.final_price_cents))
-    ).over(partition_by=(PriceSnapshot.listing_id, PriceSnapshot.currency))
+    available_price = case(
+        (PriceSnapshot.availability == AVAILABLE, PriceSnapshot.final_price_cents)
+    )
+    partition = (PriceSnapshot.listing_id, PriceSnapshot.currency)
+    lowest = func.min(available_price).over(partition_by=partition)
+    highest = func.max(available_price).over(partition_by=partition)
     statement = (
         select(
             PriceSnapshot.id,
@@ -93,6 +103,7 @@ def history_statement(
             PriceSnapshot.store_url,
             PriceSnapshot.collected_at,
             lowest.label("lowest_price_cents"),
+            highest.label("highest_price_cents"),
         )
         .join(StorefrontListing, StorefrontListing.id == PriceSnapshot.listing_id)
         .where(StorefrontListing.game_id == game_id)
@@ -105,13 +116,17 @@ def history_statement(
     return statement
 
 
-def historical_low_statement() -> Select[uuid.UUID, str, int]:
-    """All-time low per listing and currency over ``available`` snapshots (partial index)."""
+def historical_low_statement() -> Select[uuid.UUID, str, int, int]:
+    """All-time low and high per listing and currency over ``available`` snapshots.
+
+    Both aggregates are served by the partial index ``ix_price_snapshots_listing_currency_min``.
+    """
     return (
         select(
             PriceSnapshot.listing_id,
             PriceSnapshot.currency,
             func.min(PriceSnapshot.final_price_cents).label("lowest_price_cents"),
+            func.max(PriceSnapshot.final_price_cents).label("highest_price_cents"),
         )
         .where(PriceSnapshot.availability == AVAILABLE)
         .group_by(PriceSnapshot.listing_id, PriceSnapshot.currency)
@@ -159,6 +174,7 @@ async def get_history(
                 row.final_price_cents,
                 row.availability,
                 row.lowest_price_cents,
+                row.highest_price_cents,
             ),
             collected_at=row.collected_at,
         )
@@ -189,6 +205,7 @@ async def get_active_deals(
             StorefrontListing.storefront,
             TrackedGame.title,
             lows.c.lowest_price_cents,
+            lows.c.highest_price_cents,
         )
         .join(StorefrontListing, StorefrontListing.id == latest.c.listing_id)
         .join(TrackedGame, TrackedGame.id == StorefrontListing.game_id)
@@ -229,6 +246,7 @@ async def get_active_deals(
                 row.final_price_cents,
                 row.availability,
                 row.lowest_price_cents,
+                row.highest_price_cents,
             ),
             store_url=row.store_url,
             collected_at=row.collected_at,

@@ -234,6 +234,8 @@ func gogSearchCheck(t *testing.T, wantQuery, wantCurrency, wantCountry string) f
 		query := r.URL.Query()
 		for key, want := range map[string]string{
 			"query": wantQuery, "currencyCode": wantCurrency, "countryCode": wantCountry, "locale": "en-US",
+			// data-model.md §4.C: DLCs, extras and mod tools (REDmod) must not consume the offer cap.
+			"productType": "in:game,pack",
 		} {
 			if got := query.Get(key); got != want {
 				t.Errorf("%s = %q, want %q", key, got, want)

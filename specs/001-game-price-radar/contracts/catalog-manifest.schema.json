@@ -30,7 +30,7 @@
           },
           "storefront": {
             "type": "string",
-            "enum": ["steam", "gog", "nuuvem", "epic"]
+            "enum": ["steam", "gog", "epic"]
           },
           "external_id": {
             "type": "string",

@@ -71,7 +71,7 @@ Run these checks with **Execute workflow** before you activate the schedule:
 | Command | What it does |
 | --- | --- |
 | `/price <game>` or `/preco <game>` | Calls `GET /api/v1/prices/compare` and replies with the top 5 offers per currency, badges (tracked, beats historical low), degraded storefronts and direct links |
-| `/watch <storefront> <external_id> <BRL\|USD> <target_price_cents>` | Calls `POST /api/v1/catalog/watch` to create or update a tracked listing, for example `/watch nuuvem cyberpunk-2077 BRL 7500` |
+| `/watch <storefront> <external_id> <BRL\|USD> <target_price_cents>` | Calls `POST /api/v1/catalog/watch` to create or update a tracked listing, for example `/watch epic cyberpunk-2077 BRL 7500` |
 
 Any other text from the owner gets a short usage hint. A message from any other chat stops at
 **Owner chat only** with no API call, no reply and no change.

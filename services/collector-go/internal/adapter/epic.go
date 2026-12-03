@@ -21,6 +21,10 @@ const EpicBaseURL = "https://store.epicgames.com"
 // game's product page (and slug) at a different price, so scheduled quotes only price this type.
 const epicBaseGameOfferType = "BASE_GAME"
 
+// epicSearchOfferTypes are the offer types on-demand search keeps (data-model.md §4.C): add-ons,
+// DLC and digital extras never displace a game from the per-storefront offer cap.
+var epicSearchOfferTypes = map[string]bool{epicBaseGameOfferType: true, "EDITION": true, "BUNDLE": true}
+
 // epicMinorUnitDecimals is the only currency exponent accepted: totalPrice amounts are integer
 // minor units, which equal cents only when the currency has 2 decimals.
 const epicMinorUnitDecimals = 2
@@ -130,7 +134,7 @@ func (e *Epic) Search(ctx context.Context, query, currency string, limit int) ([
 	seen := make(map[string]bool, limit)
 	for _, raw := range elements {
 		var element epicElement
-		if json.Unmarshal(raw, &element) != nil || element.Price == nil {
+		if json.Unmarshal(raw, &element) != nil || element.Price == nil || !epicSearchOfferTypes[element.OfferType] {
 			continue
 		}
 		price := element.Price.TotalPrice

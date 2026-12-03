@@ -252,6 +252,24 @@ async def test_new_historical_low_alert_is_flagged(
     assert alert.is_historical_low is True
 
 
+async def test_tie_of_prior_low_after_higher_price_flags_alert_as_historical_low(
+    clean_db: AsyncEngine, session_factory: Factory
+) -> None:
+    """data-model.md §4.D invariant 3: the flag matches /deals; all_time_low stays strict."""
+    listing = await _create_listing(session_factory)
+    sale = {"final_price_cents": 12495, "discount_percent": 50}
+    await _process(session_factory, _event(listing, 0))
+    await _process(session_factory, _event(listing, 1, **sale))
+    await _process(session_factory, _event(listing, 2))  # sale ended
+    tie = await _process(session_factory, _event(listing, 3, **sale))
+
+    assert tie.triggered_rules == ("major_discount_drop",)
+    async with session_factory() as session:
+        alert = await session.get(PriceAlert, tie.alert_id)
+    assert alert is not None
+    assert alert.is_historical_low is True
+
+
 async def test_price_rise_resets_suppression_and_next_drop_re_alerts(
     clean_db: AsyncEngine, session_factory: Factory
 ) -> None:
@@ -583,7 +601,6 @@ async def test_collected_at_within_clock_skew_tolerance_is_recorded(
 COMPETITOR_URLS = {
     "steam": "https://store.steampowered.com/app/{}",
     "gog": "https://www.gog.com/en/game/{}",
-    "nuuvem": "https://www.nuuvem.com/br-pt/item/{}",
     "epic": "https://store.epicgames.com/p/{}",
 }
 
@@ -655,10 +672,10 @@ async def test_alert_freezes_cheapest_same_currency_competitor(
     clean_db: AsyncEngine, session_factory: Factory
 ) -> None:
     steam = await _alerting_setup(session_factory)
-    nuuvem = await _add_listing(session_factory, steam.game_id, "nuuvem", "elden-ring", "BRL")
+    gog = await _add_listing(session_factory, steam.game_id, "gog", "1207658691", "BRL")
     epic = await _add_listing(session_factory, steam.game_id, "epic", "elden-ring", "BRL")
     gog_usd = await _add_listing(session_factory, steam.game_id, "gog", "1234567", "USD")
-    await _snapshot(session_factory, nuuvem, at=BASE_TIME - timedelta(hours=2), final=6990)
+    await _snapshot(session_factory, gog, at=BASE_TIME - timedelta(hours=2), final=6990)
     await _snapshot(session_factory, epic, at=BASE_TIME - timedelta(hours=1), final=7490)
     # Cheaper in absolute digits but in another currency: never compared.
     await _snapshot(session_factory, gog_usd, at=BASE_TIME - timedelta(hours=1), final=1500)
@@ -667,9 +684,9 @@ async def test_alert_freezes_cheapest_same_currency_competitor(
 
     assert alert.cross_store_context == {
         "is_best_tracked_price": False,
-        "cheapest_competing_storefront": "nuuvem",
+        "cheapest_competing_storefront": "gog",
         "cheapest_competing_price_cents": 6990,
-        "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/elden-ring",
+        "cheapest_competing_store_url": "https://www.gog.com/en/game/1207658691",
         "cheapest_competing_collected_at": "2026-11-23T10:00:00Z",
     }
 
@@ -767,8 +784,8 @@ async def test_cross_store_context_is_immutable_after_creation(
     frozen = alert.cross_store_context
 
     # A cheaper competitor seen after the alert never rewrites the frozen context.
-    nuuvem = await _add_listing(session_factory, steam.game_id, "nuuvem", "elden-ring", "BRL")
-    await _snapshot(session_factory, nuuvem, at=BASE_TIME + timedelta(minutes=5), final=4990)
+    gog = await _add_listing(session_factory, steam.game_id, "gog", "1207658691", "BRL")
+    await _snapshot(session_factory, gog, at=BASE_TIME + timedelta(minutes=5), final=4990)
 
     async with session_factory() as session:
         reloaded = await session.get(PriceAlert, alert.id)
@@ -780,8 +797,8 @@ async def test_alert_queries_serialize_cross_store_context(
     clean_db: AsyncEngine, session_factory: Factory
 ) -> None:
     steam = await _alerting_setup(session_factory)
-    nuuvem = await _add_listing(session_factory, steam.game_id, "nuuvem", "elden-ring", "BRL")
-    await _snapshot(session_factory, nuuvem, at=BASE_TIME - timedelta(hours=2), final=6990)
+    gog = await _add_listing(session_factory, steam.game_id, "gog", "1207658691", "BRL")
+    await _snapshot(session_factory, gog, at=BASE_TIME - timedelta(hours=2), final=6990)
     await _alert_on_steam(session_factory, steam)
 
     async with session_factory() as session:
@@ -792,14 +809,12 @@ async def test_alert_queries_serialize_cross_store_context(
         assert len(alerts) == 1
         context = alerts[0].cross_store_context
         assert context is not None
-        assert context.cheapest_competing_storefront == "nuuvem"
+        assert context.cheapest_competing_storefront == "gog"
         assert context.cheapest_competing_price_cents == 6990
         assert context.is_best_tracked_price is False
         assert context.cheapest_competing_collected_at == BASE_TIME - timedelta(hours=2)
         dumped = alerts[0].model_dump(mode="json")["cross_store_context"]
-        assert dumped["cheapest_competing_store_url"] == (
-            "https://www.nuuvem.com/br-pt/item/elden-ring"
-        )
+        assert dumped["cheapest_competing_store_url"] == ("https://www.gog.com/en/game/1207658691")
 
 
 async def test_alert_queries_serialize_null_cross_store_context(

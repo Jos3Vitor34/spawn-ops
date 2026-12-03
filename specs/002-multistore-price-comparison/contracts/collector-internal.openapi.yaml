@@ -18,7 +18,7 @@ components:
   schemas:
     StorefrontSlug:
       type: string
-      enum: ["steam", "gog", "nuuvem", "epic"]
+      enum: ["steam", "gog", "epic"]
     CurrencyCode:
       type: string
       enum: ["BRL", "USD"]
@@ -112,7 +112,7 @@ components:
           description: True if one or more applicable storefronts timed out, rate-limited, or errored.
         offers_by_currency:
           type: object
-          description: Offers grouped strictly by ISO 4217 currency code (`BRL`, `USD`). Up to 5 offers per storefront per currency.
+          description: Offers grouped strictly by ISO 4217 currency code (`BRL`, `USD`), ranked per `data-model.md` §4.C. Up to 5 offers per storefront per currency.
           additionalProperties:
             type: array
             items:
@@ -155,7 +155,7 @@ paths:
         Protected at Cloud Run IAM ingress (`roles/run.invoker`). Uses an in-process single-flight
         lock so concurrent triggers on the same instance return HTTP 409 without duplicating work.
         Reads active listings from the GCS catalog manifest (`active-listings.json`) across Steam,
-        GOG, Nuuvem, and Epic Games Store, publishing `PriceCollectedEvent` messages asynchronously
+        GOG, and Epic Games Store, publishing `PriceCollectedEvent` messages asynchronously
         to Pub/Sub `raw-game-prices`.
       parameters:
         - name: X-Cloud-Trace-Context

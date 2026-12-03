@@ -28,15 +28,14 @@ var ErrInvalidSearchOffer = errors.New("invalid search offer")
 var ErrInvalidSearchResult = errors.New("invalid search result")
 
 // storefronts lists every contract storefront in canonical fan-out order.
-var storefronts = []Storefront{StorefrontSteam, StorefrontGOG, StorefrontNuuvem, StorefrontEpic}
+var storefronts = []Storefront{StorefrontSteam, StorefrontGOG, StorefrontEpic}
 
 // storefrontHosts is the exact lowercase HTTPS host allowlist per storefront
 // (data-model.md §4.B, FR-019).
 var storefrontHosts = map[Storefront]string{
-	StorefrontSteam:  "store.steampowered.com",
-	StorefrontGOG:    "www.gog.com",
-	StorefrontNuuvem: "www.nuuvem.com",
-	StorefrontEpic:   "store.epicgames.com",
+	StorefrontSteam: "store.steampowered.com",
+	StorefrontGOG:   "www.gog.com",
+	StorefrontEpic:  "store.epicgames.com",
 }
 
 // searchCurrencies are the ISO 4217 codes supported by on-demand comparison.
@@ -95,7 +94,7 @@ func (c SearchStatusCode) Valid() bool {
 }
 
 // IsFailure reports whether c makes the search a partial failure. Skipped storefronts (an
-// unsupported currency, e.g. Nuuvem with USD) are not failures.
+// unsupported currency) are not failures.
 func (c SearchStatusCode) IsFailure() bool {
 	return c == SearchStatusTimeout || c == SearchStatusRateLimited || c == SearchStatusError
 }

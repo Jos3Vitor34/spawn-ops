@@ -250,9 +250,9 @@ def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> Non
     ("text", "body"),
     [
         (
-            "/watch nuuvem cyberpunk-2077 BRL 7500",
+            "/watch epic cyberpunk-2077 BRL 7500",
             {
-                "storefront": "nuuvem",
+                "storefront": "epic",
                 "external_id": "cyberpunk-2077",
                 "currency": "BRL",
                 "target_price_cents": 7500,
@@ -292,8 +292,8 @@ def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, An
         "/price",
         "/preco    ",
         "/price " + "x" * 121,
-        "/watch nuuvem cyberpunk-2077 BRL",
-        "/watch nuuvem cyberpunk-2077 BRL 7500 extra",
+        "/watch epic cyberpunk-2077 BRL",
+        "/watch epic cyberpunk-2077 BRL 7500 extra",
         "/watch itch hades BRL 100",
         "/watch steam abc BRL 100",
         "/watch steam 0123 BRL 100",
@@ -304,7 +304,7 @@ def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, An
         "/watch steam 1091500 BRL -1",
         "/watch steam 1091500 BRL 1e3",
         "/watch steam 1091500 BRL 2147483648",
-        "/watch nuuvem cyberpunk-2077 USD 100",
+        "/watch nuuvem cyberpunk-2077 BRL 7500",  # removed from scope (research.md R-002)
         "/start",
         "hello",
         "",
@@ -317,6 +317,7 @@ def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) 
     hint = result["json"]["reply_text"]
     assert "/price" in hint
     assert "/watch" in hint
+    assert "nuuvem" not in hint.lower()
     assert len(hint) <= 600
 
 
@@ -425,7 +426,7 @@ def _http(status: int, body: Any, headers: dict[str, str] | None = None) -> dict
 def test_price_reply_lists_top_five_per_currency_with_exact_cents(bot: dict[str, Any]) -> None:
     brl = [_offer("steam", str(i), 1000 + i) for i in range(1, 7)]
     brl[0] = _offer(
-        "nuuvem", "hades", 123456789, base=246913578, discount=50, is_tracked=True, beats=True
+        "gog", "hades", 123456789, base=246913578, discount=50, is_tracked=True, beats=True
     )
     usd = [_offer("gog", "1", 1999, currency="USD"), _offer("epic", "hades", 5, currency="USD")]
     body = _comparison(
@@ -441,7 +442,7 @@ def test_price_reply_lists_top_five_per_currency_with_exact_cents(bot: dict[str,
                 "error": "timed out",
             },
             {
-                "storefront": "nuuvem",
+                "storefront": "gog",
                 "currency": "USD",
                 "status": "skipped",
                 "offer_count": 0,
@@ -462,7 +463,7 @@ def test_price_reply_lists_top_five_per_currency_with_exact_cents(bot: dict[str,
     assert "US$ 19.99" in reply
     assert "US$ 0.05" in reply
     assert reply.index("BRL") < reply.index("USD")
-    assert "https://store.example/nuuvem/hades" in reply
+    assert "https://store.example/gog/hades" in reply
     assert "tracked" in reply.lower()
     assert "historical low" in reply.lower()
     assert "Epic Games Store" in reply
@@ -512,12 +513,12 @@ def test_watch_reply_confirms_registration(bot: dict[str, Any], status: int, wor
         "game_title": "Cyberpunk 2077",
         "listing": {
             "id": "2c4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
-            "storefront": "nuuvem",
+            "storefront": "epic",
             "external_id": "cyberpunk-2077",
             "currency": "BRL",
             "target_price_cents": 7500,
             "status": "active",
-            "store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+            "store_url": "https://store.epicgames.com/p/cyberpunk-2077",
         },
     }
 
@@ -525,9 +526,9 @@ def test_watch_reply_confirms_registration(bot: dict[str, Any], status: int, wor
 
     assert word in reply
     assert "Cyberpunk 2077" in reply
-    assert "Nuuvem" in reply
+    assert "Epic Games Store" in reply
     assert "R$ 75,00" in reply
-    assert "https://www.nuuvem.com/br-pt/item/cyberpunk-2077" in reply
+    assert "https://store.epicgames.com/p/cyberpunk-2077" in reply
 
 
 @requires_node
@@ -603,9 +604,9 @@ def _alert(**overrides: Any) -> dict[str, Any]:
 def _context(**overrides: Any) -> dict[str, Any]:
     return {
         "is_best_tracked_price": False,
-        "cheapest_competing_storefront": "nuuvem",
+        "cheapest_competing_storefront": "gog",
         "cheapest_competing_price_cents": 6990,
-        "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+        "cheapest_competing_store_url": "https://www.gog.com/en/game/1207658691",
         "cheapest_competing_collected_at": "2026-11-30T11:00:00Z",
         **overrides,
     }
@@ -878,8 +879,8 @@ def test_alert_messages_show_cheaper_competing_store(dispatcher: dict[str, Any])
     discord = _discord_text(items["discord"])
     telegram = items["telegram"]["telegram_text"]
     for text in (discord, telegram):
-        assert "Cheaper at Nuuvem: R$ 69,90" in text
-        assert "https://www.nuuvem.com/br-pt/item/cyberpunk-2077" in text
+        assert "Cheaper at GOG: R$ 69,90" in text
+        assert "https://www.gog.com/en/game/1207658691" in text
 
 
 @requires_node
@@ -927,9 +928,8 @@ def test_usd_cross_store_context_uses_usd_formatting(dispatcher: dict[str, Any])
         pytest.param(_context(cheapest_competing_price_cents=69.9), id="float-price"),
         pytest.param(_context(cheapest_competing_price_cents=-1), id="negative-price"),
         pytest.param(_context(cheapest_competing_storefront="itch"), id="unknown-storefront"),
-        pytest.param(
-            _context(cheapest_competing_store_url="http://www.nuuvem.com/x"), id="http-url"
-        ),
+        pytest.param(_context(cheapest_competing_storefront="nuuvem"), id="removed-nuuvem"),
+        pytest.param(_context(cheapest_competing_store_url="http://www.gog.com/x"), id="http-url"),
         pytest.param(_context(cheapest_competing_store_url="javascript:alert(1)"), id="script-url"),
         pytest.param(_context(is_best_tracked_price="no"), id="non-boolean-flag"),
         pytest.param("cheaper elsewhere", id="not-an-object"),

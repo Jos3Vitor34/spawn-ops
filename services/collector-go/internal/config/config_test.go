@@ -43,9 +43,6 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.GOGRateLimit != (config.RateLimit{Interval: 500 * time.Millisecond, Burst: 4}) {
 		t.Errorf("GOGRateLimit = %+v, want one request every 500ms (2 req/s) burst 4", cfg.GOGRateLimit)
 	}
-	if cfg.NuuvemRateLimit != (config.RateLimit{Interval: time.Second, Burst: 2}) {
-		t.Errorf("NuuvemRateLimit = %+v, want one request every 1s (1 req/s) burst 2", cfg.NuuvemRateLimit)
-	}
 	if cfg.EpicRateLimit != (config.RateLimit{Interval: time.Second, Burst: 2}) {
 		t.Errorf("EpicRateLimit = %+v, want one request every 1s (1 req/s) burst 2", cfg.EpicRateLimit)
 	}
@@ -68,23 +65,21 @@ func TestLoadAppliesDefaults(t *testing.T) {
 
 func TestLoadBindsOverrides(t *testing.T) {
 	env := map[string]string{
-		"PORT":                       "9090",
-		"GCP_PROJECT_ID":             "spawnops-prod",
-		"PUBSUB_TOPIC_ID":            "raw-game-prices-test",
-		"CATALOG_MANIFEST_BUCKET":    "spawnops-catalog",
-		"CATALOG_MANIFEST_OBJECT":    "manifests/active-listings.json",
-		"MAX_CONCURRENCY":            "4",
-		"STEAM_RATE_LIMIT_INTERVAL":  "3s",
-		"STEAM_RATE_LIMIT_BURST":     "5",
-		"GOG_RATE_LIMIT_INTERVAL":    "250ms",
-		"GOG_RATE_LIMIT_BURST":       "7",
-		"NUUVEM_RATE_LIMIT_INTERVAL": "1500ms",
-		"NUUVEM_RATE_LIMIT_BURST":    "3",
-		"EPIC_RATE_LIMIT_INTERVAL":   "750ms",
-		"EPIC_RATE_LIMIT_BURST":      "5",
-		"SEARCH_STOREFRONT_TIMEOUT":  "2500ms",
-		"HTTP_CLIENT_TIMEOUT":        "5s",
-		"COLLECTION_TIMEOUT":         "2m30s",
+		"PORT":                      "9090",
+		"GCP_PROJECT_ID":            "spawnops-prod",
+		"PUBSUB_TOPIC_ID":           "raw-game-prices-test",
+		"CATALOG_MANIFEST_BUCKET":   "spawnops-catalog",
+		"CATALOG_MANIFEST_OBJECT":   "manifests/active-listings.json",
+		"MAX_CONCURRENCY":           "4",
+		"STEAM_RATE_LIMIT_INTERVAL": "3s",
+		"STEAM_RATE_LIMIT_BURST":    "5",
+		"GOG_RATE_LIMIT_INTERVAL":   "250ms",
+		"GOG_RATE_LIMIT_BURST":      "7",
+		"EPIC_RATE_LIMIT_INTERVAL":  "750ms",
+		"EPIC_RATE_LIMIT_BURST":     "5",
+		"SEARCH_STOREFRONT_TIMEOUT": "2500ms",
+		"HTTP_CLIENT_TIMEOUT":       "5s",
+		"COLLECTION_TIMEOUT":        "2m30s",
 	}
 
 	cfg, err := config.Load(envFrom(env))
@@ -101,7 +96,6 @@ func TestLoadBindsOverrides(t *testing.T) {
 		MaxConcurrency:          4,
 		SteamRateLimit:          config.RateLimit{Interval: 3 * time.Second, Burst: 5},
 		GOGRateLimit:            config.RateLimit{Interval: 250 * time.Millisecond, Burst: 7},
-		NuuvemRateLimit:         config.RateLimit{Interval: 1500 * time.Millisecond, Burst: 3},
 		EpicRateLimit:           config.RateLimit{Interval: 750 * time.Millisecond, Burst: 5},
 		SearchStorefrontTimeout: 2500 * time.Millisecond,
 		HTTPTimeout:             5 * time.Second,
@@ -138,9 +132,6 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		"http timeout too long":       {override: map[string]string{"HTTP_CLIENT_TIMEOUT": "2m"}, wantErr: "HTTP_CLIENT_TIMEOUT"},
 		"collection timeout too long": {override: map[string]string{"COLLECTION_TIMEOUT": "2h"}, wantErr: "COLLECTION_TIMEOUT"},
 		"beyond scheduler deadline":   {override: map[string]string{"COLLECTION_TIMEOUT": "29m31s"}, wantErr: "COLLECTION_TIMEOUT"},
-		"malformed nuuvem interval":   {override: map[string]string{"NUUVEM_RATE_LIMIT_INTERVAL": "slow"}, wantErr: "NUUVEM_RATE_LIMIT_INTERVAL"},
-		"nuuvem interval too short":   {override: map[string]string{"NUUVEM_RATE_LIMIT_INTERVAL": "10ms"}, wantErr: "NUUVEM_RATE_LIMIT_INTERVAL"},
-		"zero nuuvem burst":           {override: map[string]string{"NUUVEM_RATE_LIMIT_BURST": "0"}, wantErr: "NUUVEM_RATE_LIMIT_BURST"},
 		"bare number epic interval":   {override: map[string]string{"EPIC_RATE_LIMIT_INTERVAL": "1"}, wantErr: "EPIC_RATE_LIMIT_INTERVAL"},
 		"epic interval too long":      {override: map[string]string{"EPIC_RATE_LIMIT_INTERVAL": "2m"}, wantErr: "EPIC_RATE_LIMIT_INTERVAL"},
 		"excessive epic burst":        {override: map[string]string{"EPIC_RATE_LIMIT_BURST": "51"}, wantErr: "EPIC_RATE_LIMIT_BURST"},
@@ -254,37 +245,14 @@ func TestLoadAcceptsSearchStorefrontTimeoutAtConstitutionCap(t *testing.T) {
 	}
 }
 
-// NUUVEM_ENABLED (Architect resolution of the US1 Nuuvem anti-bot escalation): off by default so
-// BRL comparisons are not marked partial_failure by a storefront that always blocks the collector.
-func TestLoadNuuvemDisabledByDefault(t *testing.T) {
-	cfg, err := config.Load(envFrom(baseEnv()))
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.NuuvemEnabled {
-		t.Error("NuuvemEnabled = true, want false by default")
-	}
-}
-
-func TestLoadParsesNuuvemEnabled(t *testing.T) {
-	for raw, want := range map[string]bool{"true": true, "TRUE": true, "1": true, "false": false, "0": false} {
-		env := baseEnv()
-		env["NUUVEM_ENABLED"] = raw
-		cfg, err := config.Load(envFrom(env))
-		if err != nil {
-			t.Fatalf("Load(NUUVEM_ENABLED=%q) error = %v", raw, err)
-		}
-		if cfg.NuuvemEnabled != want {
-			t.Errorf("Load(NUUVEM_ENABLED=%q).NuuvemEnabled = %v, want %v", raw, cfg.NuuvemEnabled, want)
-		}
-	}
-}
-
-func TestLoadRejectsMalformedNuuvemEnabled(t *testing.T) {
+// research.md R-002 (2026-12-03): Nuuvem left the storefront scope, so its former variables are
+// no longer read: stale values left in an environment never block startup.
+func TestLoadIgnoresRemovedNuuvemVariables(t *testing.T) {
 	env := baseEnv()
 	env["NUUVEM_ENABLED"] = "yes please"
-	_, err := config.Load(envFrom(env))
-	if err == nil || !strings.Contains(err.Error(), "NUUVEM_ENABLED") {
-		t.Errorf("Load() error = %v, want a NUUVEM_ENABLED validation error", err)
+	env["NUUVEM_RATE_LIMIT_INTERVAL"] = "slow"
+	env["NUUVEM_RATE_LIMIT_BURST"] = "0"
+	if _, err := config.Load(envFrom(env)); err != nil {
+		t.Errorf("Load() error = %v, want the removed NUUVEM_* variables ignored", err)
 	}
 }

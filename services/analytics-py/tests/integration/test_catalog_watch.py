@@ -31,7 +31,7 @@ WATCH = "/api/v1/catalog/watch"
 
 def _watch(**overrides: Any) -> dict[str, Any]:
     return {
-        "storefront": "nuuvem",
+        "storefront": "epic",
         "external_id": "cyberpunk-2077",
         "currency": "BRL",
         "target_price_cents": 7500,
@@ -137,12 +137,12 @@ async def test_watch_requires_operator_token(
         {"storefront": "steam", "external_id": "0123"},
         {"storefront": "gog", "external_id": "cyberpunk"},
         {"storefront": "epic", "external_id": "Cyberpunk-2077"},
-        {"storefront": "nuuvem", "external_id": "../admin"},
-        {"currency": "USD"},  # Nuuvem prices in BRL only
-        {"store_url": "http://www.nuuvem.com/br-pt/item/cyberpunk-2077"},
-        {"store_url": "https://www.nuuvem.com.evil.example/br-pt/item/cyberpunk-2077"},
+        {"storefront": "epic", "external_id": "../admin"},
+        {"storefront": "nuuvem"},  # removed from scope (research.md R-002)
+        {"store_url": "http://store.epicgames.com/p/cyberpunk-2077"},
+        {"store_url": "https://store.epicgames.com.evil.example/p/cyberpunk-2077"},
         {"store_url": "https://store.steampowered.com/app/1091500"},
-        {"store_url": "https://user:pass@www.nuuvem.com/br-pt/item/cyberpunk-2077"},
+        {"store_url": "https://user:pass@store.epicgames.com/p/cyberpunk-2077"},
         {"title": ""},
         {"unexpected": True},
     ],
@@ -184,13 +184,13 @@ async def test_watch_creates_listing_with_canonical_fallbacks(
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["action"] == "created"
-    assert body["game_title"] == "nuuvem:cyberpunk-2077"
+    assert body["game_title"] == "epic:cyberpunk-2077"
     listing = body["listing"]
     assert listing["game_id"] == body["game_id"]
-    assert listing["storefront"] == "nuuvem"
+    assert listing["storefront"] == "epic"
     assert listing["external_id"] == "cyberpunk-2077"
     assert listing["currency"] == "BRL"
-    assert listing["store_url"] == "https://www.nuuvem.com/br-pt/item/cyberpunk-2077"
+    assert listing["store_url"] == "https://store.epicgames.com/p/cyberpunk-2077"
     assert listing["status"] == "active"
     assert listing["target_price_cents"] == 7500
     assert _manifest_ids(manifest_path) == {listing["id"]}
@@ -226,11 +226,11 @@ async def test_watch_canonical_url_templates(
 async def test_watch_resolves_title_and_url_from_newest_live_cache_row(
     api_client: httpx.AsyncClient, operator_headers: dict[str, str], session_factory: Factory
 ) -> None:
-    cached_url = "https://www.nuuvem.com/br-pt/item/cyberpunk-2077-ultimate"
+    cached_url = "https://store.epicgames.com/p/cyberpunk-2077-ultimate"
     await _cache(
         session_factory,
         "cyberpunk old",
-        {"BRL": [_offer("nuuvem", "cyberpunk-2077", "Old Title", cached_url)]},
+        {"BRL": [_offer("epic", "cyberpunk-2077", "Old Title", cached_url)]},
         age=timedelta(minutes=10),
     )
     await _cache(
@@ -244,7 +244,7 @@ async def test_watch_resolves_title_and_url_from_newest_live_cache_row(
                     "Cyberpunk 2077 (Steam)",
                     "https://store.steampowered.com/app/1091500",
                 ),
-                _offer("nuuvem", "cyberpunk-2077", "Cyberpunk 2077", cached_url),
+                _offer("epic", "cyberpunk-2077", "Cyberpunk 2077", cached_url),
             ]
         },
         age=timedelta(minutes=2),
@@ -253,7 +253,7 @@ async def test_watch_resolves_title_and_url_from_newest_live_cache_row(
     await _cache(
         session_factory,
         "cyberpunk expired",
-        {"BRL": [_offer("nuuvem", "cyberpunk-2077", "Expired Title", cached_url)]},
+        {"BRL": [_offer("epic", "cyberpunk-2077", "Expired Title", cached_url)]},
         age=timedelta(minutes=1),
         ttl=timedelta(seconds=30),
     )
@@ -297,17 +297,14 @@ async def test_watch_ignores_non_allowlisted_cached_url(
     await _cache(
         session_factory,
         "cyberpunk",
-        {"BRL": [_offer("nuuvem", "cyberpunk-2077", "Cyberpunk 2077", "https://evil.example/x")]},
+        {"BRL": [_offer("epic", "cyberpunk-2077", "Cyberpunk 2077", "https://evil.example/x")]},
     )
 
     response = await _post(api_client, operator_headers)
 
     assert response.status_code == 201, response.text
     assert response.json()["game_title"] == "Cyberpunk 2077"
-    assert (
-        response.json()["listing"]["store_url"]
-        == "https://www.nuuvem.com/br-pt/item/cyberpunk-2077"
-    )
+    assert response.json()["listing"]["store_url"] == "https://store.epicgames.com/p/cyberpunk-2077"
 
 
 async def test_watch_explicit_overrides_win_over_cache(
@@ -316,24 +313,20 @@ async def test_watch_explicit_overrides_win_over_cache(
     await _cache(
         session_factory,
         "cyberpunk",
-        {
-            "BRL": [
-                _offer("nuuvem", "cyberpunk-2077", "Cached", "https://www.nuuvem.com/br-pt/item/a")
-            ]
-        },
+        {"BRL": [_offer("epic", "cyberpunk-2077", "Cached", "https://store.epicgames.com/p/a")]},
     )
 
     response = await _post(
         api_client,
         operator_headers,
         title="Cyberpunk 2077: Phantom Liberty",
-        store_url="https://www.nuuvem.com/br-pt/item/cyberpunk-2077-phantom-liberty",
+        store_url="https://store.epicgames.com/p/cyberpunk-2077-phantom-liberty",
     )
 
     assert response.status_code == 201, response.text
     assert response.json()["game_title"] == "Cyberpunk 2077: Phantom Liberty"
     assert response.json()["listing"]["store_url"] == (
-        "https://www.nuuvem.com/br-pt/item/cyberpunk-2077-phantom-liberty"
+        "https://store.epicgames.com/p/cyberpunk-2077-phantom-liberty"
     )
 
 
@@ -385,7 +378,7 @@ async def test_repeat_watch_updates_target_idempotently(
     assert body["action"] == "updated"
     assert body["listing"]["id"] == first.json()["listing"]["id"]
     assert body["listing"]["target_price_cents"] == 6500
-    assert body["game_title"] == "nuuvem:cyberpunk-2077"
+    assert body["game_title"] == "epic:cyberpunk-2077"
     assert await _count(session_factory, StorefrontListing) == 1
     assert await _count(session_factory, TrackedGame) == 1
     assert _manifest_ids(manifest_path) == {body["listing"]["id"]}
@@ -421,28 +414,21 @@ async def test_watch_update_keeps_existing_title_and_url_without_overrides(
     await _cache(
         session_factory,
         "cyberpunk",
-        {
-            "BRL": [
-                _offer("nuuvem", "cyberpunk-2077", "Other", "https://www.nuuvem.com/br-pt/item/b")
-            ]
-        },
+        {"BRL": [_offer("epic", "cyberpunk-2077", "Other", "https://store.epicgames.com/p/b")]},
     )
 
     response = await _post(api_client, operator_headers, target_price_cents=6000)
 
     assert response.status_code == 200, response.text
     assert response.json()["game_title"] == "Cyberpunk 2077"
-    assert (
-        response.json()["listing"]["store_url"]
-        == "https://www.nuuvem.com/br-pt/item/cyberpunk-2077"
-    )
+    assert response.json()["listing"]["store_url"] == "https://store.epicgames.com/p/cyberpunk-2077"
 
 
 async def test_watch_update_applies_explicit_store_url_override(
     api_client: httpx.AsyncClient, operator_headers: dict[str, str]
 ) -> None:
     await _post(api_client, operator_headers)
-    new_url = "https://www.nuuvem.com/br-pt/item/cyberpunk-2077-ultimate"
+    new_url = "https://store.epicgames.com/p/cyberpunk-2077-ultimate"
 
     response = await _post(api_client, operator_headers, store_url=new_url)
 

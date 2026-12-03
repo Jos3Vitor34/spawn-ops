@@ -34,19 +34,19 @@ const MaxPriceCents int64 = math.MaxInt32
 // Storefront is a canonical lowercase storefront slug.
 type Storefront string
 
-// Storefronts accepted by the contracts: Steam and GOG (Phase 1) plus Nuuvem (BRL only) and
-// Epic Games Store (Phase 2 scheduled collection and on-demand search).
+// Storefronts accepted by the contracts: Steam and GOG (Phase 1) plus Epic Games Store (Phase 2
+// scheduled collection and on-demand search). Nuuvem was removed from scope on 2026-12-03
+// (research.md R-002).
 const (
-	StorefrontSteam  Storefront = "steam"
-	StorefrontGOG    Storefront = "gog"
-	StorefrontNuuvem Storefront = "nuuvem"
-	StorefrontEpic   Storefront = "epic"
+	StorefrontSteam Storefront = "steam"
+	StorefrontGOG   Storefront = "gog"
+	StorefrontEpic  Storefront = "epic"
 )
 
 // Valid reports whether s is a contract storefront slug.
 func (s Storefront) Valid() bool {
 	switch s {
-	case StorefrontSteam, StorefrontGOG, StorefrontNuuvem, StorefrontEpic:
+	case StorefrontSteam, StorefrontGOG, StorefrontEpic:
 		return true
 	default:
 		return false

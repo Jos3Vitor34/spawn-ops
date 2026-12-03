@@ -200,6 +200,8 @@ func (g *GOG) Search(ctx context.Context, query, currency string, limit int) ([]
 	params := url.Values{
 		"query": {query}, "currencyCode": {currency}, "countryCode": {country},
 		"locale": {"en-US"}, "limit": {strconv.Itoa(2 * limit)}, // headroom for unpriced products
+		// data-model.md §4.C: DLCs, extras and mod tools must not consume the offer cap.
+		"productType": {"in:game,pack"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.catalogBaseURL+"/v1/catalog?"+params.Encode(), http.NoBody)
 	if err != nil {

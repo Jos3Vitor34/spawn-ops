@@ -11,7 +11,12 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 - **Stage:**
   - **Phase 1 (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks):** Merged into `main` (`PR #1`) + post-smoke hardening (`PR #2`).
-  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **100% complete, merged into `main` (`PR #3`, `d6ecbe2`), and LIVE in production** (`collector-go` + `analytics-py` on Cloud Run via `deploy.yml`, Terraform IAM/ingress/scaling applied, Alembic `0002` applied on Neon, n8n workflows active, and end-to-end OIDC multi-store comparison smoke-verified).
+  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **Merged into `main` (`PR #3`, `d6ecbe2`) and LIVE in production** (`collector-go` + `analytics-py` on Cloud Run via `deploy.yml`, Terraform IAM/ingress/scaling applied, Alembic `0002` applied on Neon, n8n workflows active, and end-to-end OIDC multi-store comparison smoke-verified).
+  - **Post-Release Refinements (`002-multistore-price-comparison` Phase 8, `T048`–`T056`, 9/9 tasks — Implemented in `bf66e1f`, pending PR/deploy):** Relevance-then-price compare ranking + GOG/Epic non-game filtering (`data-model.md` §4.C), mathematically unified `is_historical_low` semantics across `/deals`, `/history`, and alerts (`data-model.md` §4.D), and removal of Nuuvem from the active storefront scope (`steam`, `gog`, `epic` only; `research.md` R-002). Deploy `collector-go` before `analytics-py` on this release to avoid a transient 502/503 compare window from legacy `nuuvem: skipped` statuses.
+  - **Post-Phase 2 Polish, FinOps IaC & Docs (`PR #4`–`PR #13`):**
+    - **FinOps Billing Budget as IaC (`PR #13`):** Monthly GCP billing budget (`google_billing_budget.monthly`, 50%/90%/100% thresholds, `prevent_destroy = true`) declared in `infra/terraform/environments/prod/budget.tf` (applied via operator ADC; `sa-github-deploy` intentionally has no billing IAM).
+    - **Supply-Chain & Release Hygiene (`PR #4`, `PR #6`–`#9`):** Added `SECURITY.md`, post-deploy `/health` smoke check in `deploy.yml`, OpenAPI `2.0.0` metadata sync with zero-drift `test_openapi_contract.py`, and `.github/dependabot.yml` (weekly grouped updates for `github-actions`, `gomod`, `uv`, `docker`, and `terraform`, with Python Docker image pinned to `3.12`).
+    - **Portfolio Docs & Bilingual Guides (`PR #10`–`PR #12`):** Restructured `README.md` / `README.pt-BR.md` into a portfolio overview with CI/Deploy badges, live Cloud Run API demo, production screenshots (`docs/assets/`), and running cost, backed by dedicated EN/PT-BR guides under `docs/` (`architecture`, `decisions`, `api`, `local-development`, `deployment`, `n8n`).
 - **Active Feature:** `specs/002-multistore-price-comparison/` (tracked in `.specify/feature.json`; Phase 1 archived in `specs/001-game-price-radar/`).
   - `spec.md` — Functional specification & acceptance criteria (US1–US4)
   - `plan.md` — Phase 2 serverless implementation plan
@@ -23,7 +28,7 @@ Every specification, plan, contract, and review MUST include an explicit complia
     - `analytics-api.openapi.yaml` (OpenAPI 3.1 v2.0.0 for `analytics-py`)
     - `collector-internal.openapi.yaml` (OpenAPI 3.1 for `collector-go`)
 - **Repository Note:** The former root stub `go.mod` has been removed. The only Go module is `services/collector-go/go.mod`; no root Go module should be reintroduced.
-- **Root Documentation:** `README.md` (EN), `README.pt-BR.md` (PT-BR) with full Phase 2 content parity, and Apache 2.0 `LICENSE` are delivered and verified per Principles V and VI.
+- **Documentation & Governance Files:** `README.md` (EN), `README.pt-BR.md` (PT-BR), bilingual guides in `docs/` (`*.md` / `*.pt-BR.md`) with full content parity, `SECURITY.md`, and Apache 2.0 `LICENSE` are delivered and verified per Principles V and VI.
 
 ## Canonical Architecture & Key Decisions (Phase 1 + Phase 2)
 
@@ -33,7 +38,7 @@ Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/m
 Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTION_TIMEOUT+30s)
   └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=2, concurrency=8, ingress=ALL + IAM)
                                     │ reads active-listings.json from GCS (R-001)
-                                    │ rate-limited HTTP (Steam 0.5/s, GOG 2/s, Epic 1/s, Nuuvem 1/s [NUUVEM_ENABLED=false default])
+                                    │ rate-limited HTTP (Steam 0.5/s, GOG 2/s, Epic 1/s; Nuuvem removed from active scope)
                                     ▼ publishes PriceCollectedEvent
                          Pub/Sub: raw-game-prices (DLQ: raw-game-prices-dlq, max 5 attempts)
                                     │ OIDC Push (POST /internal/pubsub/price-collected)
@@ -53,7 +58,7 @@ Key architectural invariants to enforce in every design and review:
 - **Financial & Currency Integrity:** Monetary fields (`base_price_cents`, `final_price_cents`, `target_price_cents`, `last_alerted_price_cents`, `historical_low_cents`, `cheapest_competing_price_cents`) are strictly integer minor units (`int64` / `INTEGER` / `int`) with exact string-to-cents parsing (zero floats anywhere, including n8n JS nodes). ISO 4217 `currency` (`CHAR(3)`, `BRL`/`USD`) is mandatory and strictly isolated in comparisons, queries, deals, alerts, and `cross_store_context`.
 - **Idempotency, Alert Hygiene & Delivery Hardening:** Every event carries a collection-time UUID v4 `event_id`, enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. Alert evaluation applies strict state-change suppression and freezes 24-hour same-currency `cross_store_context`. Failed deliveries back off exponentially (`5m -> 30m -> 2h -> 6h`), transition to terminal `dead_letter` at `max_attempts`, and never head-of-line block newer alerts (`/alerts/pending` orders by least-attempted dispatchable delivery first).
 - **Auth, Allowlist & Secret Boundaries:**
-  - Zero static GCP credentials; CI/CD uses GitHub Actions Workload Identity Federation (WIF), and runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) come exclusively from GCP Secret Manager.
+  - Zero static GCP credentials; CI/CD uses GitHub Actions Workload Identity Federation (WIF), and runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) come exclusively from GCP Secret Manager. `sa-github-deploy` intentionally holds no billing IAM permissions (the Terraform monthly billing budget in `budget.tf` is applied via operator ADC).
   - `collector-go` uses `INGRESS_TRAFFIC_ALL` with strict IAM (`roles/run.invoker` for `scheduler_invoker_sa` and `analytics_sa` only; never `allUsers`).
   - `POST /internal/pubsub/price-collected` verifies Google-signed OIDC JWT (signature, issuer, audience, service account email).
   - Operator catalog writes (`/games`, `/listings`, `/catalog/watch`) and alert delivery acks require Bearer token authentication; `store_url` enforces strict HTTPS per-storefront host allowlists before persistence; public read endpoints remain unauthenticated (`/api/v1/prices/compare` is per-caller rate-limited).
@@ -106,4 +111,4 @@ Invoke available MCP servers and skills **automatically** whenever a matching sc
 
 - **Chat & Explanations:** Always communicate with the user in Brazilian Portuguese (PT-BR).
 - **Spec Kit & Technical Artifacts:** Write 100% of `spec.md`, `plan.md`, `tasks.md`, contracts, diagrams, commits, and technical identifiers strictly in English.
-- **Public Root Docs:** Maintain `README.md` (EN) and `README.pt-BR.md` (PT-BR) with full content parity.
+- **Public Docs:** Maintain `README.md` (EN), `README.pt-BR.md` (PT-BR), and `docs/*.md` / `docs/*.pt-BR.md` with full content parity.

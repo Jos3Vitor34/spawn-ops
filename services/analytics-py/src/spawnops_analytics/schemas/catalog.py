@@ -31,18 +31,16 @@ from spawnops_analytics.schemas.compare import is_allowlisted_store_url
 GameTitle = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=255), NoNul]
 
 # Storefront product ID formats, mirroring collector-go adapter.ValidExternalID: numeric app IDs
-# for Steam, numeric product IDs for GOG, lowercase slugs for Nuuvem and Epic Games Store.
+# for Steam, numeric product IDs for GOG, lowercase slugs for Epic Games Store.
 EXTERNAL_ID_PATTERNS: Final[dict[str, re.Pattern[str]]] = {
     "steam": re.compile(r"[1-9][0-9]{0,9}"),
     "gog": re.compile(r"[1-9][0-9]{0,11}"),
-    "nuuvem": re.compile(r"[a-z0-9][a-z0-9-]{0,127}"),
     "epic": re.compile(r"[a-z0-9][a-z0-9-]{0,127}"),
 }
-# Nuuvem is a Brazilian storefront and prices in BRL only (research.md R-002).
+# Currencies each storefront prices (research.md R-002).
 STOREFRONT_CURRENCIES: Final[dict[str, frozenset[str]]] = {
     "steam": frozenset({"BRL", "USD"}),
     "gog": frozenset({"BRL", "USD"}),
-    "nuuvem": frozenset({"BRL"}),
     "epic": frozenset({"BRL", "USD"}),
 }
 

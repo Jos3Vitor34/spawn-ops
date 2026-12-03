@@ -182,9 +182,10 @@ consultável.
 minutos), não é em tempo real.
 [R-006 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-006-delivery-retry-backoff-dead_letter-terminal-status--telegram-verification-fr-015fr-018)
 
-## 10. As lojas são integradas por endpoints JSON públicos, e a Nuuvem espera atrás de uma flag
+## 10. As lojas são integradas por endpoints JSON públicos, e a Nuuvem saiu do escopo
 
-**Contexto.** As quatro lojas têm cada uma a sua própria API, e algumas usam proteção anti-bot.
+**Contexto.** Cada loja tem a sua própria API, e algumas usam proteção anti-bot. A Nuuvem estava
+planejada como uma quarta loja, só em BRL.
 
 **Decisão.** Cada loja tem hosts de origem fixos, validação estrita de IDs (para evitar SSRF),
 redirecionamentos desligados e limite de 1 MiB por resposta:
@@ -192,8 +193,11 @@ redirecionamentos desligados e limite de 1 MiB por resposta:
 - GOG: a API de preços e o `catalog.gog.com`;
 - Epic: o endpoint `store.epicgames.com/graphql`, cotando só o `BASE_GAME` com slug exato.
 
-A Nuuvem responde a clientes que não são navegadores com um desafio anti-bot, então ela vem atrás
-de `NUUVEM_ENABLED=false` e aparece como `skipped` em vez de falhar.
+A Nuuvem foi lançada primeiro atrás de `NUUVEM_ENABLED=false`, porque o `www.nuuvem.com` responde
+a clientes que não são navegadores com um desafio anti-bot em HTML, então o formato do JSON nunca
+pôde ser verificado. Em 2026-12-03 ela saiu do escopo: o adapter desligado era código morto que não
+podia ser testado contra a loja real, e acrescentava `nuuvem: skipped` a toda resposta de
+comparação. As lojas suportadas agora são `steam`, `gog` e `epic`.
 
 **Rejeitado.**
 - Um navegador headless: pesado demais para um container de 256 MiB, e os cold starts passariam
@@ -201,5 +205,6 @@ de `NUUVEM_ENABLED=false` e aparece como `skipped` em vez de falhar.
 - Agregadores de terceiros: acrescentam dependência de chave de API e perdem o preço exato por
   moeda.
 
-**Trade-off aceito.** Uma das quatro lojas fica desligada até voltar a servir JSON.
+**Trade-off aceito.** A comparação não tem nenhuma loja só brasileira. Trazer a Nuuvem de volta
+exige nova pesquisa, nova spec e código novo, não só ligar uma flag.
 [R-002 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-002-storefront-integration-strategy-steam-gog-nuuvem-epic-games-store)

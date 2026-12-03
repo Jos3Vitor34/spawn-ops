@@ -45,8 +45,8 @@
     },
     "storefront": {
       "type": "string",
-      "enum": ["steam", "gog", "nuuvem", "epic"],
-      "description": "Canonical lowercase storefront slug (Phase 1 automated collection emits 'steam' and 'gog'). MUST exactly match the target storefront_listings.storefront record."
+      "enum": ["steam", "gog", "epic"],
+      "description": "Canonical lowercase storefront slug (Nuuvem was removed from scope on 2026-12-03 per Phase 2 research.md R-002). MUST exactly match the target storefront_listings.storefront record."
     },
     "external_id": {
       "type": "string",

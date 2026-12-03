@@ -47,7 +47,8 @@ epic	19990	0% off
 ```
 
 <sub>Captured on 2026-12-02; prices change. Without the `select`, the response also lists DLC,
-soundtracks and editions (see [Known limitations](#known-limitations)).</sub>
+soundtracks and editions, ranked after the exact title matches (see
+[Known limitations](#known-limitations)).</sub>
 
 - Interactive OpenAPI docs: [`/docs`](https://analytics-py-eckzrbtrta-uc.a.run.app/docs)
 - Current deals by currency: [`/api/v1/deals`](https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/deals)
@@ -88,7 +89,7 @@ for 20 minutes.
 flowchart TD
     SCHED["Cloud Scheduler<br/>0 */6 * * * (OIDC)"] -->|POST /internal/collect| COL
     GCS[("GCS<br/>active-listings.json")] -->|reads catalog| COL
-    COL["collector-go<br/>Go 1.26, Cloud Run min=0, max=2, concurrency=8"] -->|rate-limited HTTPS| STORES["Steam / GOG / Epic / Nuuvem<br/>BRL + USD (Nuuvem: BRL)"]
+    COL["collector-go<br/>Go 1.26, Cloud Run min=0, max=2, concurrency=8"] -->|rate-limited HTTPS| STORES["Steam / GOG / Epic<br/>BRL + USD"]
     COL -->|PriceCollectedEvent v1.0| TOPIC[["Pub/Sub: raw-game-prices"]]
     TOPIC -->|OIDC push| ANA["analytics-py<br/>Python 3.12, FastAPI, Cloud Run min=0"]
     TOPIC -.->|after 5 failed attempts| DLQ[["raw-game-prices-dlq"]]
@@ -186,10 +187,14 @@ the migrations, start both services, trigger a collection and run the quality ga
 
 ## Known limitations
 
-- **Nuuvem is disabled.** Its website answers non-browser clients with an anti-bot challenge, so
-  `NUUVEM_ENABLED` defaults to `false` and Nuuvem is reported as `skipped`.
-- **The comparison ranks by price only.** It does not score title relevance, so DLC, soundtracks
-  and games with similar names can rank above the base game.
+- **Three storefronts.** Steam, GOG and Epic Games Store. Nuuvem was dropped because its website
+  answers non-browser clients with an anti-bot challenge (see
+  [decision 10](docs/decisions.md#10-storefront-integration-uses-public-json-endpoints-and-nuuvem-was-dropped)).
+- **Relevance ranking is lexical.** The comparison ranks offers by how well the title matches the
+  query's words, then paid before free, then price. It does not understand abbreviations or
+  synonyms, and Steam search results are not filtered by product type. A DLC whose title contains
+  every query word ranks right after an exact title match, and for a partial query such as
+  `cyberpunk` a cheaper DLC can rank above the base game.
 - **Catalog prices can be up to 6 hours old.** Scheduled collection runs every 6 hours; only the
   comparison endpoint queries the storefronts live.
 - **Cold starts.** Scale-to-zero trades the latency of the first request for cost.

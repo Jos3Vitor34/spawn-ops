@@ -124,14 +124,6 @@ resource "google_cloud_run_v2_service" "collector" {
         value = var.gog_rate_limit_interval
       }
       env {
-        name  = "NUUVEM_ENABLED"
-        value = tostring(var.nuuvem_enabled)
-      }
-      env {
-        name  = "NUUVEM_RATE_LIMIT_INTERVAL"
-        value = var.nuuvem_rate_limit_interval
-      }
-      env {
         name  = "EPIC_RATE_LIMIT_INTERVAL"
         value = var.epic_rate_limit_interval
       }

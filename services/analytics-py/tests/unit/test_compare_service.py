@@ -69,11 +69,11 @@ def result(*statuses: CollectorStorefrontStatus) -> CollectorSearchResult:
 
 
 def test_only_fully_successful_searches_are_cacheable() -> None:
-    assert is_cacheable(result(status("steam", "BRL", "ok"), status("nuuvem", "USD", "skipped")))
+    assert is_cacheable(result(status("steam", "BRL", "ok"), status("epic", "USD", "skipped")))
     assert not is_cacheable(result(status("steam", "BRL", "ok"), status("epic", "BRL", "timeout")))
     assert not is_cacheable(result(status("steam", "BRL", "rate_limited")))
     # Nothing was actually queried: never cache an empty answer for 20 minutes.
-    assert not is_cacheable(result(status("nuuvem", "USD", "skipped")))
+    assert not is_cacheable(result(status("epic", "USD", "skipped")))
     assert not is_cacheable(result())
 
 
@@ -82,23 +82,30 @@ def test_degraded_message_names_each_failed_storefront() -> None:
         [
             status("steam", "BRL", "ok", 1),
             status("epic", "BRL", "timeout"),
-            status("nuuvem", "BRL", "rate_limited"),
-            status("nuuvem", "USD", "skipped"),
+            status("gog", "BRL", "rate_limited"),
+            status("gog", "USD", "skipped"),
         ]
     )
     assert message is not None
     assert "epic/BRL (timeout)" in message
-    assert "nuuvem/BRL (rate_limited)" in message
+    assert "gog/BRL (rate_limited)" in message
     assert "skipped" not in message
     assert len(message) <= 500
     assert degraded_message([status("steam", "BRL", "ok", 1)]) is None
 
 
-def offer(storefront: str, external_id: str, final: int, base: int) -> CollectorSearchOffer:
+def offer(
+    storefront: str,
+    external_id: str,
+    final: int,
+    base: int,
+    *,
+    title: str | None = None,
+    currency: str = "BRL",
+) -> CollectorSearchOffer:
     hosts = {
         "steam": "https://store.steampowered.com/app/",
         "gog": "https://www.gog.com/en/game/",
-        "nuuvem": "https://www.nuuvem.com/br-pt/item/",
         "epic": "https://store.epicgames.com/p/",
     }
     discount = (base - final) * 100 // base if base else 0
@@ -106,8 +113,8 @@ def offer(storefront: str, external_id: str, final: int, base: int) -> Collector
         {
             "storefront": storefront,
             "external_id": external_id,
-            "title": external_id,
-            "currency": "BRL",
+            "title": f"Game {external_id}" if title is None else title,
+            "currency": currency,
             "base_price_cents": base,
             "final_price_cents": final,
             "discount_percent": discount,
@@ -116,7 +123,7 @@ def offer(storefront: str, external_id: str, final: int, base: int) -> Collector
     )
 
 
-def test_rank_offers_is_data_model_4c_order() -> None:
+def test_rank_offers_breaks_relevance_ties_by_price_discount_storefront_and_id() -> None:
     offers = [
         offer("steam", "30", 3000, 3000),
         offer("steam", "20", 1000, 2000),  # 50% off
@@ -126,7 +133,8 @@ def test_rank_offers_is_data_model_4c_order() -> None:
         offer("epic", "a-game", 1000, 1000),
         offer("epic", "cheap", 500, 500),
     ]
-    ranked = [f"{o.storefront}/{o.external_id}" for o in rank_offers(offers)]
+    # Every title ("Game <id>") is an all-tokens match for "game": one tier, one free-base class.
+    ranked = [f"{o.storefront}/{o.external_id}" for o in rank_offers(offers, "game")]
     assert ranked == [
         "epic/cheap",
         "gog/10",
@@ -136,3 +144,82 @@ def test_rank_offers_is_data_model_4c_order() -> None:
         "gog/11",
         "steam/30",
     ]
+
+
+def ids(offers: list[CollectorSearchOffer]) -> list[str]:
+    return [f"{o.storefront}/{o.external_id}" for o in offers]
+
+
+# data-model.md §4.C relevance-then-price ranking; the cases mirror collector-go
+# internal/search/service_test.go so both services rank identically.
+
+
+def test_rank_offers_ranks_by_relevance_tier_before_price() -> None:
+    offers = [
+        offer("gog", "1423049311", 9999, 19999, title="Cyberpunk 2077"),
+        offer("gog", "2072035052", 0, 0, title="REDmod"),
+        offer("steam", "2138330", 4999, 9999, title="Cyberpunk 2077: Phantom Liberty"),
+        offer("steam", "1091500", 19999, 19999, title="CYBERPUNK 2077"),
+        offer("steam", "77", 1000, 2000, title="Cyberpunk Red: Jumpstart Kit"),
+        offer("epic", "cyberpunk-2077-bonus", 0, 0, title="Bonus Content (Cyberpunk 2077)"),
+        offer(
+            "epic",
+            "the-2077-cyberpunk-collection",
+            29999,
+            29999,
+            title="The 2077 Cyberpunk Collection",
+        ),
+    ]
+
+    assert ids(rank_offers(offers, "cyberpunk 2077")) == [
+        "gog/1423049311",
+        "steam/1091500",
+        "steam/2138330",
+        "epic/the-2077-cyberpunk-collection",
+        "epic/cyberpunk-2077-bonus",
+        "steam/77",
+        "gog/2072035052",
+    ]
+
+
+def test_rank_offers_puts_paid_giveaway_ahead_and_free_base_last() -> None:
+    offers = [
+        offer("steam", "10", 0, 0, title="Hades", currency="USD"),
+        offer("steam", "20", 999, 1999, title="Hades", currency="USD"),
+        offer("epic", "hades", 0, 2499, title="Hades", currency="USD"),
+    ]
+
+    assert ids(rank_offers(offers, "hades")) == ["epic/hades", "steam/20", "steam/10"]
+
+
+def test_rank_offers_ranks_explicitly_searched_free_title_first() -> None:
+    offers = [
+        offer("gog", "1423049311", 9999, 19999, title="Cyberpunk 2077"),
+        offer("gog", "2072035052", 0, 0, title="REDmod"),
+        offer("epic", "cyberpunk-2077-bonus", 0, 0, title="Cyberpunk 2077 Bonus Content"),
+    ]
+
+    assert ids(rank_offers(offers, "redmod")) == [
+        "gog/2072035052",
+        "gog/1423049311",
+        "epic/cyberpunk-2077-bonus",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Half_Life 2", ["steam/3", "steam/2", "steam/1"]),
+        ("Arena Pokémon", ["steam/1", "steam/2", "steam/3"]),
+    ],
+)
+def test_rank_offers_normalizes_punctuation_case_and_non_ascii(
+    query: str, expected: list[str]
+) -> None:
+    offers = [
+        offer("steam", "1", 9000, 9000, title="Pokémon-like Arena"),
+        offer("steam", "2", 2000, 2000, title="Half-Life 2: Episode One"),
+        offer("steam", "3", 3000, 3000, title="HALF--LIFE   2"),
+    ]
+
+    assert ids(rank_offers(offers, query)) == expected

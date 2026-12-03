@@ -100,14 +100,14 @@ Adds an optional `cross_store_context` column to persist same-currency competing
 ```json
 {
   "is_best_tracked_price": false,
-  "cheapest_competing_storefront": "nuuvem",
+  "cheapest_competing_storefront": "gog",
   "cheapest_competing_price_cents": 6990,
-  "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+  "cheapest_competing_store_url": "https://www.gog.com/en/game/cyberpunk_2077",
   "cheapest_competing_collected_at": "2026-11-30T12:00:00Z"
 }
 ```
 - `is_best_tracked_price`: `true` iff `alert.final_price_cents <= cheapest_competing_price_cents`.
-- `cheapest_competing_storefront`: lowercase storefront slug (`steam`, `gog`, `nuuvem`, `epic`).
+- `cheapest_competing_storefront`: lowercase storefront slug (`steam`, `gog`, `epic`).
 - `cheapest_competing_price_cents`: non-negative integer minor units in the **exact same** ISO 4217 currency as `price_alerts.currency`.
 - `cheapest_competing_store_url`: direct HTTPS URL from the competing active listing.
 - `cheapest_competing_collected_at`: ISO 8601 UTC timestamp of the competing listing's latest `available` snapshot (must be `>= alerting_snapshot.collected_at - INTERVAL '24 hours'`).
@@ -164,20 +164,41 @@ Validated at the Pydantic schema boundary (`CreateListingRequest`, `WatchListing
 - Exact lowercase hostname match per `storefront`:
   - `steam` → `store.steampowered.com`
   - `gog` → `www.gog.com`
-  - `nuuvem` → `www.nuuvem.com`
   - `epic` → `store.epicgames.com`
 - Canonical fallback URL templates (used by `POST /api/v1/catalog/watch` when the offer is not in recent `price_search_cache`):
   - `steam` → `https://store.steampowered.com/app/{external_id}`
   - `gog` → `https://www.gog.com/en/game/{external_id}`
-  - `nuuvem` → `https://www.nuuvem.com/br-pt/item/{external_id}`
   - `epic` → `https://store.epicgames.com/p/{external_id}`
 - **GOG slug-first `store_url` rule (on-demand search, `collector-go` `GOG.Search()`)**: GOG product pages are addressed by underscore slugs (e.g. `hollow_knight`), not by the numeric product ID used as `external_id`. Search offers therefore build `store_url` as `https://www.gog.com/en/game/{slug}` from the catalog response's `slug` field when it matches `^[a-z0-9][a-z0-9_]{0,127}$` (always on the exact HTTPS `www.gog.com` host allowlist), and fall back to `https://www.gog.com/en/game/{external_id}` only when the slug is absent or invalid. `external_id` stays the numeric GOG product ID (the scheduled-quote identity).
 
 ### C. Comparison Offer Ranking & Limits (`FR-008`, `FR-009`)
 - Offers are grouped strictly by ISO 4217 currency (`BRL`, `USD`). Cross-currency grouping, aggregation, or conversion is prohibited.
 - At most **5 offers per storefront per currency** are retained in `collector-go` search responses and in `price_search_cache`.
-- Within each currency group, offers are sorted deterministically by:
-  1. `final_price_cents ASC`
-  2. `discount_percent DESC`
-  3. `storefront ASC`
-  4. `external_id ASC`
+- Both `collector-go` (`internal/search/service.go`) and `analytics-py` (`services/compare_service.py`) MUST apply the exact same deterministic relevance-then-price ranking within each currency group:
+  - **Normalization**: Lowercase the search query and offer title, replace any run of non-alphanumeric ASCII characters (`[^a-z0-9]+`) with a single space, trim, and split into tokens (`q_tokens`, `t_tokens`).
+  - **`relevance_tier` (`0..3`, lower is better)**:
+    - `0` (exact match): `norm_title == norm_query`
+    - `1` (prefix or all-tokens match): `norm_title.startswith(norm_query + " ")` OR every token in `q_tokens` is in `t_tokens` (when `q_tokens` is non-empty)
+    - `2` (partial token match): at least one token in `q_tokens` is in `t_tokens`
+    - `3` (no token match): zero tokens from `q_tokens` appear in `t_tokens` (e.g., `"REDmod"` for `"cyberpunk 2077"`)
+  - **`is_free_base` (`0..1`, lower is better)**: `0` when `base_price_cents > 0` (paid games and 100%-off giveaways where `base_price_cents > 0` and `final_price_cents == 0`), `1` when `base_price_cents == 0` (free-to-play titles, free add-ons, demos, mod tools). Because `relevance_tier` takes precedence, searching explicitly for a free title still ranks its exact match first.
+  - **Sort key (within each currency group)**:
+    1. `relevance_tier ASC`
+    2. `is_free_base ASC`
+    3. `final_price_cents ASC`
+    4. `discount_percent DESC`
+    5. `storefront ASC`
+    6. `external_id ASC`
+- **Adapter-level non-game filtering**:
+  - `GOG.Search()` passes `productType=in:game,pack` to `/v1/catalog` so DLCs, extras, and mod tools do not consume the 5-offer cap.
+  - `Epic.Search()` keeps only elements whose `offerType` is in `{"BASE_GAME", "EDITION", "BUNDLE"}` (excluding `ADD_ON`, `DLC`, `DIGITAL_EXTRA`, etc.).
+
+### D. Unified `is_historical_low` Semantics Across `/deals`, `/history`, and `price_alerts`
+- **Alert trigger rule `all_time_low` (`triggered_rules` in `deal_engine.py`)**: Unchanged — triggers strictly when `prior_min_price_cents is not None and base_price_cents > 0 and final_price_cents < prior_min_price_cents`.
+- **Boolean flag `is_historical_low`** (must produce identical results for the same snapshot across `price_alerts`, `GET /api/v1/deals`, and `GET /api/v1/games/{game_id}/history`):
+  - **Write-time (`deal_engine.py`)**: `True` iff `availability == "available"`, `base_price_cents > 0`, `final_price_cents < base_price_cents`, `prior_min_price_cents is not None`, `prior_max_price_cents is not None`, `final_price_cents <= prior_min_price_cents`, and `final_price_cents < prior_max_price_cents`.
+  - **Read-time (`queries.py`)**: Compute per `(listing_id, currency)` over `availability == "available"` both `lowest_price_cents = MIN(final_price_cents)` and `highest_price_cents = MAX(final_price_cents)`. A snapshot has `is_historical_low = True` iff `availability == "available"`, `base_price_cents > 0`, `final_price_cents < base_price_cents`, `lowest_price_cents is not None`, `final_price_cents == lowest_price_cents`, `highest_price_cents is not None`, and `final_price_cents < highest_price_cents`.
+  - **Invariants**:
+    1. A brand-new listing with only 1 snapshot (or repeated identical snapshots with no higher price ever observed) reports `is_historical_low = False` in **both** `/deals` and alerts.
+    2. A genuine price drop below prior history reports `is_historical_low = True` in **both** alerts and `/deals`, and stays `True` in `/deals` across subsequent 6-hour polls during the same sale.
+    3. Returning to an exact tie of a previous historical low (after a higher price was observed) reports `is_historical_low = True` in **both** `/deals` and any alert triggered by `target_price_reached` or `major_discount_drop`, while `triggered_rules` continues to omit `all_time_low` unless the prior minimum was strictly beaten.

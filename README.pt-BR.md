@@ -47,7 +47,8 @@ epic	19990	0% off
 ```
 
 <sub>Capturado em 2026-12-02; os preços mudam. Sem o `select`, a resposta também traz DLCs,
-trilhas sonoras e edições (veja [Limitações conhecidas](#limitações-conhecidas)).</sub>
+trilhas sonoras e edições, ordenadas depois dos títulos exatos (veja
+[Limitações conhecidas](#limitações-conhecidas)).</sub>
 
 - Documentação OpenAPI interativa: [`/docs`](https://analytics-py-eckzrbtrta-uc.a.run.app/docs)
 - Promoções atuais por moeda: [`/api/v1/deals`](https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/deals)
@@ -89,7 +90,7 @@ por chamador e cache de 20 minutos.
 flowchart TD
     SCHED["Cloud Scheduler<br/>0 */6 * * * (OIDC)"] -->|POST /internal/collect| COL
     GCS[("GCS<br/>active-listings.json")] -->|lê o catálogo| COL
-    COL["collector-go<br/>Go 1.26, Cloud Run min=0, max=2, concurrency=8"] -->|HTTPS com rate limit| STORES["Steam / GOG / Epic / Nuuvem<br/>BRL + USD (Nuuvem: BRL)"]
+    COL["collector-go<br/>Go 1.26, Cloud Run min=0, max=2, concurrency=8"] -->|HTTPS com rate limit| STORES["Steam / GOG / Epic<br/>BRL + USD"]
     COL -->|PriceCollectedEvent v1.0| TOPIC[["Pub/Sub: raw-game-prices"]]
     TOPIC -->|push com OIDC| ANA["analytics-py<br/>Python 3.12, FastAPI, Cloud Run min=0"]
     TOPIC -.->|após 5 tentativas com falha| DLQ[["raw-game-prices-dlq"]]
@@ -188,10 +189,14 @@ gates.
 
 ## Limitações conhecidas
 
-- **A Nuuvem está desativada.** O site responde a clientes que não são navegadores com um desafio
-  anti-bot, então `NUUVEM_ENABLED` tem padrão `false` e a Nuuvem aparece como `skipped`.
-- **A comparação ordena só por preço.** Ela não pontua a relevância do título, então DLCs, trilhas
-  sonoras e jogos com nomes parecidos podem aparecer acima do jogo base.
+- **Três lojas.** Steam, GOG e Epic Games Store. A Nuuvem saiu do escopo porque o site responde a
+  clientes que não são navegadores com um desafio anti-bot (veja a
+  [decisão 10](docs/decisions.pt-BR.md#10-as-lojas-são-integradas-por-endpoints-json-públicos-e-a-nuuvem-saiu-do-escopo)).
+- **A relevância é léxica.** A comparação ordena as ofertas pelo quanto o título casa com as
+  palavras da busca, depois pagas antes de gratuitas, depois preço. Ela não entende abreviações
+  nem sinônimos, e os resultados da busca da Steam não são filtrados por tipo de produto. Uma DLC
+  cujo título contém todas as palavras da busca aparece logo depois de um título exato, e numa
+  busca parcial como `cyberpunk` uma DLC mais barata pode ficar acima do jogo base.
 - **Os preços do catálogo podem ter até 6 horas.** A coleta agendada roda a cada 6 horas; só o
   endpoint de comparação consulta as lojas ao vivo.
 - **Cold starts.** O scale-to-zero troca a latência da primeira requisição por custo.

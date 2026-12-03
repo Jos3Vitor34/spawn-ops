@@ -90,9 +90,9 @@ This apply creates:
   `roles/iam.serviceAccountTokenCreator` for the Pub/Sub service agent on `sa-pubsub-push`;
 - the Cloud Scheduler job;
 - `roles/run.invoker` on `collector-go` for the `analytics-py` service account, and the
-  Phase 2 settings (`COLLECTOR_SEARCH_URL` wired to the collector URL, `NUUVEM_ENABLED`, the
-  Epic/Nuuvem rate-limit intervals, `SEARCH_STOREFRONT_TIMEOUT`, `COMPARE_RATE_LIMIT_*`), all
-  overridable through Terraform variables.
+  Phase 2 settings (`COLLECTOR_SEARCH_URL` wired to the collector URL, the Epic rate-limit
+  interval, `SEARCH_STOREFRONT_TIMEOUT`, `COMPARE_RATE_LIMIT_*`), all overridable through
+  Terraform variables.
 
 If a freshly enabled API or service agent is not ready yet, wait a minute and run the apply
 again.

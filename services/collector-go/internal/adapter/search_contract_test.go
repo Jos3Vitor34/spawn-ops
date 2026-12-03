@@ -13,7 +13,7 @@ import (
 // fakeSearch pins the SearchAdapter method set (research.md R-002).
 type fakeSearch struct{}
 
-func (fakeSearch) Storefront() domain.Storefront { return domain.StorefrontNuuvem }
+func (fakeSearch) Storefront() domain.Storefront { return domain.StorefrontEpic }
 
 func (fakeSearch) SupportsCurrency(currency string) bool { return currency == "BRL" }
 
@@ -52,9 +52,9 @@ func TestValidExternalIDPerStorefront(t *testing.T) {
 		{domain.StorefrontSteam, "hollow-knight", false},
 		{domain.StorefrontGOG, "1308320804", true},
 		{domain.StorefrontGOG, "hollow_knight", false},
-		{domain.StorefrontNuuvem, "hollow-knight", true},
-		{domain.StorefrontNuuvem, "367520", true},
-		{domain.StorefrontNuuvem, "Hollow-Knight", false},
+		{domain.StorefrontEpic, "367520", true},
+		{domain.StorefrontEpic, "Hollow-Knight", false},
+		{"nuuvem", "hollow-knight", false}, // removed from scope (research.md R-002)
 		{domain.StorefrontEpic, "hollow-knight", true},
 		{domain.StorefrontEpic, "../admin", false},
 		{"itch", "hollow-knight", false},
@@ -69,10 +69,9 @@ func TestValidExternalIDPerStorefront(t *testing.T) {
 // data-model.md §4.B canonical fallback URL templates.
 func TestCanonicalStoreURL(t *testing.T) {
 	cases := map[domain.Storefront]struct{ externalID, want string }{
-		domain.StorefrontSteam:  {"367520", "https://store.steampowered.com/app/367520"},
-		domain.StorefrontGOG:    {"1308320804", "https://www.gog.com/en/game/1308320804"},
-		domain.StorefrontNuuvem: {"hollow-knight", "https://www.nuuvem.com/br-pt/item/hollow-knight"},
-		domain.StorefrontEpic:   {"hollow-knight", "https://store.epicgames.com/p/hollow-knight"},
+		domain.StorefrontSteam: {"367520", "https://store.steampowered.com/app/367520"},
+		domain.StorefrontGOG:   {"1308320804", "https://www.gog.com/en/game/1308320804"},
+		domain.StorefrontEpic:  {"hollow-knight", "https://store.epicgames.com/p/hollow-knight"},
 	}
 	for storefront, tc := range cases {
 		got, err := adapter.CanonicalStoreURL(storefront, tc.externalID)
@@ -96,8 +95,9 @@ func TestCanonicalStoreURLRejectsUnsafeInput(t *testing.T) {
 		{domain.StorefrontSteam, "367520/../../evil"},
 		{domain.StorefrontSteam, "@evil.com"},
 		{domain.StorefrontGOG, "1?redirect=https://evil.com"},
-		{domain.StorefrontNuuvem, "hollow-knight/../../admin"},
-		{domain.StorefrontNuuvem, ""},
+		{domain.StorefrontEpic, "hollow-knight/../../admin"},
+		{domain.StorefrontEpic, ""},
+		{"nuuvem", "hollow-knight"}, // removed from scope (research.md R-002)
 		{domain.StorefrontEpic, "hollow knight"},
 		{domain.StorefrontEpic, "%2e%2e"},
 		{"itch", "hollow-knight"},

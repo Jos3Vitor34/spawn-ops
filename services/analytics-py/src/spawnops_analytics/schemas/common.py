@@ -50,7 +50,7 @@ def reject_nul(value: str) -> str:
 NoNul = AfterValidator(reject_nul)
 ExternalId = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128), NoNul]
 
-StorefrontSlug = Literal["steam", "gog", "nuuvem", "epic"]
+StorefrontSlug = Literal["steam", "gog", "epic"]
 ListingStatus = Literal["active", "paused"]
 AvailabilityStatus = Literal["available", "unavailable", "delisted"]
 DealRule = Literal["all_time_low", "target_price_reached", "major_discount_drop"]

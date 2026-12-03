@@ -49,7 +49,6 @@ FAILURE_STATUSES: Final = frozenset({"timeout", "rate_limited", "error"})
 STOREFRONT_HOSTS: Final[dict[str, str]] = {
     "steam": "store.steampowered.com",
     "gog": "www.gog.com",
-    "nuuvem": "www.nuuvem.com",
     "epic": "store.epicgames.com",
 }
 

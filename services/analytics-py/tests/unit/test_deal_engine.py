@@ -29,6 +29,7 @@ def _evaluate(**overrides: Any) -> DealDecision:
         "discount_percent": 0,
         "availability": "available",
         "prior_min_price_cents": 24990,
+        "prior_max_price_cents": 24990,
         "target_price_cents": None,
         "last_alerted_price_cents": None,
         "major_discount_threshold": THRESHOLD,
@@ -365,19 +366,19 @@ def test_cross_store_context_reports_cheaper_competitor() -> None:
         competitors=[
             _competitor("epic", 7490),
             _competitor(
-                "nuuvem",
+                "gog",
                 6990,
                 minutes_ago=30,
-                url="https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+                url="https://www.gog.com/en/game/cyberpunk_2077",
             ),
         ],
     )
 
     assert context == {
         "is_best_tracked_price": False,
-        "cheapest_competing_storefront": "nuuvem",
+        "cheapest_competing_storefront": "gog",
         "cheapest_competing_price_cents": 6990,
-        "cheapest_competing_store_url": "https://www.nuuvem.com/br-pt/item/cyberpunk-2077",
+        "cheapest_competing_store_url": "https://www.gog.com/en/game/cyberpunk_2077",
         "cheapest_competing_collected_at": "2026-11-30T11:30:00Z",
     }
     assert isinstance(context["cheapest_competing_price_cents"], int)
@@ -410,3 +411,100 @@ def test_equal_competitor_prices_prefer_most_recent_then_storefront() -> None:
 
 def test_cross_store_window_is_24_hours() -> None:
     assert timedelta(hours=24) == CROSS_STORE_WINDOW
+
+
+# (f) unified is_historical_low (data-model.md §4.D) ------------------------------------------
+
+
+def test_first_discounted_snapshot_is_not_a_historical_low() -> None:
+    decision = _evaluate(
+        prior_min_price_cents=None,
+        prior_max_price_cents=None,
+        final_price_cents=9996,
+        discount_percent=60,
+    )
+
+    assert decision.triggered_rules == ("major_discount_drop",)
+    assert decision.should_alert is True
+    assert decision.is_historical_low is False
+
+
+def test_genuine_drop_below_prior_minimum_is_a_historical_low() -> None:
+    decision = _evaluate(
+        prior_min_price_cents=24990,
+        prior_max_price_cents=24990,
+        final_price_cents=9996,
+        discount_percent=60,
+    )
+
+    assert decision.triggered_rules == ("all_time_low", "major_discount_drop")
+    assert decision.is_historical_low is True
+
+
+def test_exact_tie_of_prior_low_after_a_higher_price_is_a_historical_low() -> None:
+    decision = _evaluate(
+        prior_min_price_cents=9996,
+        prior_max_price_cents=24990,
+        final_price_cents=9996,
+        discount_percent=60,
+    )
+
+    # all_time_low stays strict, but the flag matches what /deals reports for the same snapshot.
+    assert decision.triggered_rules == ("major_discount_drop",)
+    assert decision.should_alert is True
+    assert decision.is_historical_low is True
+
+
+def test_tie_with_target_rule_only_is_a_historical_low() -> None:
+    decision = _evaluate(
+        prior_min_price_cents=19990,
+        prior_max_price_cents=24990,
+        final_price_cents=19990,
+        discount_percent=20,
+        target_price_cents=20000,
+    )
+
+    assert decision.triggered_rules == ("target_price_reached",)
+    assert decision.is_historical_low is True
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        (
+            {"prior_min_price_cents": 9996, "prior_max_price_cents": 9996},
+            "no higher price was ever observed",
+        ),
+        (
+            {"prior_min_price_cents": 9000, "prior_max_price_cents": 24990},
+            "the prior minimum is lower",
+        ),
+        (
+            {"prior_min_price_cents": 9996, "prior_max_price_cents": None},
+            "no prior maximum",
+        ),
+        (
+            {
+                "base_price_cents": 9996,
+                "discount_percent": 0,
+                "prior_min_price_cents": 24990,
+                "prior_max_price_cents": 30000,
+                "target_price_cents": 10000,
+            },
+            "the price is not discounted",
+        ),
+    ],
+)
+def test_snapshots_outside_the_unified_rule_are_not_historical_lows(
+    overrides: dict[str, Any], reason: str
+) -> None:
+    params: dict[str, Any] = {
+        "final_price_cents": 9996,
+        "discount_percent": 60,
+        "target_price_cents": 20000,
+        **overrides,
+    }
+    decision = _evaluate(**params)
+
+    assert decision.should_alert is True, reason
+    assert decision.is_historical_low is False, reason

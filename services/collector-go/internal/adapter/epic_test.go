@@ -148,7 +148,7 @@ func TestEpicSearchDropsUnsafeOrInconsistentElements(t *testing.T) {
 		`{"title":"No Price","productSlug":"no-price","offerMappings":[],"catalogNs":{"mappings":[]},"price":null}`,
 		`{"title":"Float","productSlug":"float","offerMappings":[],"catalogNs":{"mappings":[]},"price":{"totalPrice":{"originalPrice":10.5,"discountPrice":10.5,"currencyCode":"BRL","currencyInfo":{"decimals":2}}}}`,
 		// Falls back to the catalog namespace productHome mapping, then to productSlug.
-		`{"title":"Namespace Mapping","productSlug":"","offerMappings":[],"catalogNs":{"mappings":[{"pageSlug":"ns-game","pageType":"productHome"}]},"price":{"totalPrice":{"originalPrice":1500,"discountPrice":1500,"currencyCode":"BRL","currencyInfo":{"decimals":2}}}}`,
+		`{"title":"Namespace Mapping","offerType":"BASE_GAME","productSlug":"","offerMappings":[],"catalogNs":{"mappings":[{"pageSlug":"ns-game","pageType":"productHome"}]},"price":{"totalPrice":{"originalPrice":1500,"discountPrice":1500,"currencyCode":"BRL","currencyInfo":{"decimals":2}}}}`,
 		epicElement("Product Slug", "BASE_GAME", "product-slug", "", 1200, 1200, "BRL", 2),
 	)
 	base, _ := searchUpstream(t, nil, http.StatusOK, "application/json", body, nil)
@@ -165,6 +165,33 @@ func TestEpicSearchDropsUnsafeOrInconsistentElements(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "ns-game,product-slug" {
 		t.Errorf("kept external IDs = %v, want [ns-game product-slug]", got)
+	}
+}
+
+// data-model.md §4.C: only base games, editions and bundles are search offers, so free add-ons
+// and DLC never displace the game from the per-storefront cap.
+func TestEpicSearchKeepsOnlyGameOfferTypes(t *testing.T) {
+	body := epicSearchBody(
+		epicElement("REDmod", "ADD_ON", "redmod", "redmod", 0, 0, "BRL", 2),
+		epicElement("Phantom Liberty", "DLC", "phantom-liberty", "phantom-liberty", 9999, 9999, "BRL", 2),
+		epicElement("Wallpapers", "DIGITAL_EXTRA", "wallpapers", "wallpapers", 0, 0, "BRL", 2),
+		epicElement("Cyberpunk 2077", "BASE_GAME", "cyberpunk-2077", "cyberpunk-2077", 19999, 9999, "BRL", 2),
+		epicElement("Cyberpunk 2077 Ultimate", "EDITION", "cyberpunk-2077-ultimate", "cyberpunk-2077-ultimate", 29999, 29999, "BRL", 2),
+		epicElement("Cyberpunk Bundle", "BUNDLE", "cyberpunk-bundle", "cyberpunk-bundle", 24999, 24999, "BRL", 2),
+		epicElement("Untyped", "", "untyped", "untyped", 1000, 1000, "BRL", 2),
+		epicElement("Lowercase", "base_game", "lowercase", "lowercase", 1000, 1000, "BRL", 2),
+	)
+	base, _ := searchUpstream(t, nil, http.StatusOK, "application/json", body, nil)
+	offers, err := newEpic(base).Search(context.Background(), "cyberpunk 2077", "BRL", 5)
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	got := make([]string, 0, len(offers))
+	for _, offer := range offers {
+		got = append(got, offer.ExternalID)
+	}
+	if want := "cyberpunk-2077,cyberpunk-2077-ultimate,cyberpunk-bundle"; strings.Join(got, ",") != want {
+		t.Errorf("kept external IDs = %v, want %s", got, want)
 	}
 }
 
@@ -394,8 +421,5 @@ func TestEpicFetchQuoteFailureModes(t *testing.T) {
 	}
 }
 
-// Epic and Nuuvem are scheduled-collection adapters too (FR-001).
-var (
-	_ adapter.StoreAdapter = (*adapter.Epic)(nil)
-	_ adapter.StoreAdapter = (*adapter.Nuuvem)(nil)
-)
+// Epic is a scheduled-collection adapter too (FR-001).
+var _ adapter.StoreAdapter = (*adapter.Epic)(nil)

@@ -89,14 +89,13 @@ func NewLimiter(cfg config.RateLimit) *rate.Limiter {
 	return rate.NewLimiter(rate.Every(cfg.Interval), cfg.Burst)
 }
 
-// NewLimiters builds the per-domain token buckets for all four storefronts (Steam, GOG, Nuuvem,
-// Epic Games Store), each from its own configured interval and burst.
+// NewLimiters builds the per-domain token buckets for all three storefronts (Steam, GOG, Epic
+// Games Store), each from its own configured interval and burst.
 func NewLimiters(cfg config.Config) map[domain.Storefront]*rate.Limiter {
 	return map[domain.Storefront]*rate.Limiter{
-		domain.StorefrontSteam:  NewLimiter(cfg.SteamRateLimit),
-		domain.StorefrontGOG:    NewLimiter(cfg.GOGRateLimit),
-		domain.StorefrontNuuvem: NewLimiter(cfg.NuuvemRateLimit),
-		domain.StorefrontEpic:   NewLimiter(cfg.EpicRateLimit),
+		domain.StorefrontSteam: NewLimiter(cfg.SteamRateLimit),
+		domain.StorefrontGOG:   NewLimiter(cfg.GOGRateLimit),
+		domain.StorefrontEpic:  NewLimiter(cfg.EpicRateLimit),
 	}
 }
 
@@ -319,9 +318,6 @@ func (r *Runner) collect(ctx context.Context, logger *slog.Logger, traceID strin
 		switch {
 		case errors.Is(err, errCycleBudget) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 			reason = "cycle_budget_exhausted"
-		case errors.Is(err, adapter.ErrStorefrontDisabled):
-			// Expected while a storefront is switched off (NUUVEM_ENABLED=false): not an outage.
-			reason, level = "storefront_disabled", slog.LevelWarn
 		case errors.Is(err, adapter.ErrProductNotFound):
 			reason = "product_not_found"
 		}

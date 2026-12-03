@@ -14,12 +14,14 @@ Flow for one ``GET /api/v1/prices/compare``:
    ``beats_historical_low`` from active ``storefront_listings`` and their ``available`` snapshot
    minimum in the **same** ISO 4217 currency; the cache stores raw offers only.
 
-Offers are re-ranked per data-model.md §4.C and never mixed across currencies.
+Offers are re-ranked per data-model.md §4.C (title relevance to the normalized query, then
+price; identical to collector-go) and never mixed across currencies.
 """
 
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -58,13 +60,23 @@ __all__ = [
     "degraded_message",
     "is_cacheable",
     "normalize_query",
+    "normalize_title",
     "rank_offers",
+    "relevance_tier",
 ]
 
 ALL_CURRENCIES_SCOPE: Final = "ALL"
 ACTIVE_STATUS: Final = "active"
 AVAILABLE: Final = "available"
 _WHITESPACE: Final = re.compile(r"\s+")
+_NON_ALPHANUMERIC: Final = re.compile(r"[^a-z0-9]+")
+_ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+# data-model.md §4.C relevance tiers (lower is better).
+TIER_EXACT: Final = 0
+TIER_PREFIX_OR_ALL_TOKENS: Final = 1
+TIER_PARTIAL_TOKENS: Final = 2
+TIER_NO_TOKENS: Final = 3
 
 logger = get_logger(__name__)
 
@@ -106,11 +118,44 @@ def degraded_message(statuses: Iterable[CollectorStorefrontStatus]) -> str | Non
     return f"Degraded storefronts: {', '.join(degraded)}"[:MAX_ERROR_MESSAGE_LENGTH]
 
 
-def rank_offers(offers: Iterable[CollectorSearchOffer]) -> list[CollectorSearchOffer]:
-    """data-model.md §4.C: final price ASC, discount DESC, storefront ASC, external_id ASC."""
+def normalize_title(text: str) -> str:
+    """data-model.md §4.C relevance normalization, byte-identical to collector-go.
+
+    ASCII-only lowercasing, then every run of characters outside ``[a-z0-9]`` (including all
+    non-ASCII characters) becomes one space, trimmed.
+    """
+    return _NON_ALPHANUMERIC.sub(" ", text.translate(_ASCII_LOWER)).strip()
+
+
+def relevance_tier(norm_query: str, query_tokens: Sequence[str], title: str) -> int:
+    """Classify an offer title against the normalized query (data-model.md §4.C)."""
+    norm_title = normalize_title(title)
+    if norm_title == norm_query:
+        return TIER_EXACT
+    title_tokens = set(norm_title.split())
+    matched = sum(1 for token in query_tokens if token in title_tokens)
+    if norm_title.startswith(norm_query + " ") or (query_tokens and matched == len(query_tokens)):
+        return TIER_PREFIX_OR_ALL_TOKENS
+    if matched:
+        return TIER_PARTIAL_TOKENS
+    return TIER_NO_TOKENS
+
+
+def rank_offers(offers: Iterable[CollectorSearchOffer], query: str) -> list[CollectorSearchOffer]:
+    """data-model.md §4.C: relevance tier ASC, free base ASC, final price ASC, discount DESC,
+    storefront ASC, external_id ASC (identical to collector-go ``rankOffers``)."""
+    norm_query = normalize_title(query)
+    query_tokens = norm_query.split()
     return sorted(
         offers,
-        key=lambda o: (o.final_price_cents, -o.discount_percent, o.storefront, o.external_id),
+        key=lambda o: (
+            relevance_tier(norm_query, query_tokens, o.title),
+            1 if o.base_price_cents == 0 else 0,
+            o.final_price_cents,
+            -o.discount_percent,
+            o.storefront,
+            o.external_id,
+        ),
     )
 
 
@@ -154,7 +199,7 @@ async def _write_cache(
     ttl_seconds: int,
 ) -> None:
     offers = {
-        currency: [offer.model_dump(mode="json") for offer in rank_offers(group)]
+        currency: [offer.model_dump(mode="json") for offer in rank_offers(group, query)]
         for currency, group in result.offers_by_currency.items()
     }
     statuses = [status.model_dump(mode="json") for status in result.storefront_statuses]
@@ -305,7 +350,7 @@ async def compare_prices(
             )
 
     groups = {
-        group_currency: rank_offers(offers)
+        group_currency: rank_offers(offers, normalized)
         for group_currency, offers in result.offers_by_currency.items()
         if currency is None or group_currency == currency
     }
