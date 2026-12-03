@@ -186,17 +186,8 @@ jobs:
           uv sync --frozen
           uv run --frozen alembic upgrade head
 
-      - name: Deploy analytics-py to Cloud Run (min-instances=0)
-        env:
-          IMAGE: ${{ steps.images.outputs.analytics }}
-        run: |
-          gcloud run deploy "$ANALYTICS_SERVICE" \
-            --image "$IMAGE" \
-            --region "$GCP_REGION" \
-            --min-instances 0 \
-            --max-instances "$ANALYTICS_MAX_INSTANCES" \
-            --quiet
-
+      # Roll out collector-go before analytics-py, so a new analytics-py
+      # revision never queries an older collector-go search endpoint.
       - name: Deploy collector-go to Cloud Run (min-instances=0)
         env:
           IMAGE: ${{ steps.images.outputs.collector }}
@@ -207,6 +198,17 @@ jobs:
             --min-instances 0 \
             --max-instances "$COLLECTOR_MAX_INSTANCES" \
             --concurrency "$COLLECTOR_CONCURRENCY" \
+            --quiet
+
+      - name: Deploy analytics-py to Cloud Run (min-instances=0)
+        env:
+          IMAGE: ${{ steps.images.outputs.analytics }}
+        run: |
+          gcloud run deploy "$ANALYTICS_SERVICE" \
+            --image "$IMAGE" \
+            --region "$GCP_REGION" \
+            --min-instances 0 \
+            --max-instances "$ANALYTICS_MAX_INSTANCES" \
             --quiet
 
       - name: Verify scale-to-zero guardrail
