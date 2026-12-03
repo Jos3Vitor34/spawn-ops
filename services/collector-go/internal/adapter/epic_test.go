@@ -281,6 +281,61 @@ func TestEpicFetchQuoteUsesSlugWordsAsKeywords(t *testing.T) {
 	}
 }
 
+// Epic disambiguates some product page slugs with a trailing 6-character hexadecimal segment
+// ("balatro-f56b77") that its keyword search does not match (research.md R-002, verified live on
+// 2026-12-03): the quote drops it from the keywords and still prices the exact slug.
+func TestEpicFetchQuoteDropsHexDisambiguationSuffixFromKeywords(t *testing.T) {
+	cases := []struct {
+		slug         string
+		wantKeywords string
+	}{
+		{slug: "balatro-f56b77", wantKeywords: "balatro"},
+		{slug: "the-game-0a1b2c", wantKeywords: "the game"},
+		{slug: "game-123456", wantKeywords: "game"},
+		{slug: "game-facade", wantKeywords: "game facade"},
+		{slug: "new-decade", wantKeywords: "new decade"},
+		{slug: "f56b77", wantKeywords: "f56b77"},
+		{slug: "game-12345", wantKeywords: "game 12345"},
+		{slug: "game-1234567", wantKeywords: "game 1234567"},
+		{slug: "game-f56b7g", wantKeywords: "game f56b7g"},
+		{slug: "cyberpunk-2077", wantKeywords: "cyberpunk 2077"},
+		{slug: "hades-ii", wantKeywords: "hades ii"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.slug, func(t *testing.T) {
+			body := epicSearchBody(epicElement("Game", "BASE_GAME", tc.slug, tc.slug, 1499, 1499, "USD", 2))
+			base, calls := searchUpstream(t, epicSearchCheck(t, tc.wantKeywords, "US", "en-US", 1), http.StatusOK, "application/json", body, nil)
+			quote, err := newEpic(base).FetchQuote(context.Background(), tc.slug, "USD")
+			if err != nil {
+				t.Fatalf("FetchQuote() error = %v", err)
+			}
+			if quote.FinalPriceCents != 1499 || quote.Availability != domain.AvailabilityAvailable {
+				t.Errorf("FetchQuote() = %+v, want an available 1499-cent quote for the exact slug", quote)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("upstream calls = %d, want exactly 1", calls.Load())
+			}
+		})
+	}
+}
+
+// The broader suffix-free keywords can return a sibling page without the suffix first; only the
+// exact product page slug is priced.
+func TestEpicFetchQuoteWithHexSuffixSkipsSiblingWithoutSuffix(t *testing.T) {
+	body := epicSearchBody(
+		epicElement("Balatro Sibling", "BASE_GAME", "balatro", "balatro", 999, 999, "USD", 2),
+		epicElement("Balatro", "BASE_GAME", "balatro-f56b77", "balatro-f56b77", 1499, 1499, "USD", 2),
+	)
+	base, _ := searchUpstream(t, epicSearchCheck(t, "balatro", "US", "en-US", 1), http.StatusOK, "application/json", body, nil)
+	quote, err := newEpic(base).FetchQuote(context.Background(), "balatro-f56b77", "USD")
+	if err != nil {
+		t.Fatalf("FetchQuote() error = %v", err)
+	}
+	if quote.FinalPriceCents != 1499 {
+		t.Errorf("FinalPriceCents = %d, want 1499 from the exact slug, not the sibling", quote.FinalPriceCents)
+	}
+}
+
 func TestEpicFetchQuoteAvailabilityMapping(t *testing.T) {
 	cases := map[string]struct {
 		body string
