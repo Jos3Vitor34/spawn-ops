@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/Jos3Vitor34/spawn-ops/services/collector-go/internal/domain"
 )
@@ -162,9 +164,27 @@ func (e *Epic) Search(ctx context.Context, query, currency string, limit int) ([
 // product page slug.
 const epicQuoteSearchCount = 10
 
+// epicHexSuffixPattern matches the trailing segment Epic appends to disambiguate some product page
+// slugs ("balatro-f56b77"): exactly 6 lowercase hexadecimal characters.
+var epicHexSuffixPattern = regexp.MustCompile(`^[0-9a-f]{6}$`)
+
+// epicQuoteKeywords turns a product page slug into quote search keywords, dropping a trailing
+// disambiguation suffix that contains at least one digit, which Epic's keyword search does not
+// match (research.md R-002): "balatro-f56b77" -> "balatro". All-letter words such as "facade" and
+// a slug without a non-empty prefix before its last dash are kept.
+func epicQuoteKeywords(slug string) string {
+	if i := strings.LastIndexByte(slug, '-'); i > 0 {
+		if suffix := slug[i+1:]; epicHexSuffixPattern.MatchString(suffix) && strings.ContainsAny(suffix, "0123456789") {
+			slug = slug[:i]
+		}
+	}
+	return slugKeywords(slug)
+}
+
 // FetchQuote implements StoreAdapter for scheduled collection. Catalog.searchStore is queried with
-// the slug as keywords and the first priced BASE_GAME element whose product page slug equals
-// externalID is priced: editions, bundles and DLC sharing the page are never priced as the game.
+// the slug's words (see epicQuoteKeywords) and the first priced BASE_GAME element whose product
+// page slug equals externalID is priced: editions, bundles and DLC sharing the page are never
+// priced as the game.
 // A base-game match without a price is unavailable; no base-game match at all is
 // ErrProductNotFound, so the listing fails visibly instead of looking healthy.
 func (e *Epic) FetchQuote(ctx context.Context, externalID, currency string) (Quote, error) {
@@ -174,7 +194,7 @@ func (e *Epic) FetchQuote(ctx context.Context, externalID, currency string) (Quo
 	if !ValidSlug(externalID) {
 		return Quote{}, fmt.Errorf("epic: %w", ErrInvalidExternalID)
 	}
-	elements, err := e.searchElements(ctx, slugKeywords(externalID), currency, epicQuoteSearchCount)
+	elements, err := e.searchElements(ctx, epicQuoteKeywords(externalID), currency, epicQuoteSearchCount)
 	if err != nil {
 		return Quote{}, fmt.Errorf("epic quote: %w", err)
 	}
