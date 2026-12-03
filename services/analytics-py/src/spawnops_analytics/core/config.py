@@ -40,8 +40,10 @@ class Settings(BaseSettings):
     collector_search_timeout_seconds: int = Field(default=9, ge=1, le=30, strict=False)
     # Constitution v1.2.0 Principle I(3) bounds comparison caching to a 20-minute TTL.
     compare_cache_ttl_seconds: int = Field(default=1200, ge=60, le=1200, strict=False)
-    compare_rate_limit_requests: int = Field(default=10, ge=1, le=1000, strict=False)
-    compare_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600, strict=False)
+    # R-004 operational bounds, mirrored in Terraform: requests 1..100, window 10..3600 seconds,
+    # and requests <= window (see ``_cap_compare_rate_limit_at_one_request_per_second``).
+    compare_rate_limit_requests: int = Field(default=10, ge=1, le=100, strict=False)
+    compare_rate_limit_window_seconds: int = Field(default=60, ge=10, le=3600, strict=False)
     # Injected by Cloud Run into every container; its presence (even empty) means production.
     k_service: str | None = None
 
@@ -50,6 +52,14 @@ class Settings(BaseSettings):
         """Fail closed: never accept unauthenticated Pub/Sub pushes on Cloud Run."""
         if not self.pubsub_oidc_verify and self.k_service is not None:
             msg = "PUBSUB_OIDC_VERIFY=false is forbidden on Cloud Run (K_SERVICE is set)"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _cap_compare_rate_limit_at_one_request_per_second(self) -> Self:
+        """R-004: a caller averages at most 1 req/s, so the limit cannot be disabled by config."""
+        if self.compare_rate_limit_requests > self.compare_rate_limit_window_seconds:
+            msg = "COMPARE_RATE_LIMIT_REQUESTS must not exceed COMPARE_RATE_LIMIT_WINDOW_SECONDS"
             raise ValueError(msg)
         return self
 

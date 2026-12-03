@@ -239,9 +239,12 @@ def test_collector_oidc_cannot_be_disabled_on_cloud_run(
         # Constitution v1.2.0 Principle I(3): short-TTL comparison caching (20 minutes).
         ("COMPARE_CACHE_TTL_SECONDS", "1201"),
         ("COMPARE_CACHE_TTL_SECONDS", "1200.5"),
+        # R-004 operational bounds: requests 1..100, window 10..3600 seconds.
         ("COMPARE_RATE_LIMIT_REQUESTS", "0"),
-        ("COMPARE_RATE_LIMIT_REQUESTS", "1001"),
+        ("COMPARE_RATE_LIMIT_REQUESTS", "101"),
+        ("COMPARE_RATE_LIMIT_REQUESTS", "10.5"),
         ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "0"),
+        ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "9"),
         ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "3601"),
         ("COMPARE_RATE_LIMIT_WINDOW_SECONDS", "ten"),
     ],
@@ -266,3 +269,49 @@ def test_compare_cache_ttl_accepts_the_constitution_cap(clean_env: pytest.Monkey
     clean_env.setenv("COMPARE_CACHE_TTL_SECONDS", "1200")
 
     assert Settings().compare_cache_ttl_seconds == 1200
+
+
+@pytest.mark.parametrize(
+    ("requests", "window"),
+    [("1", "10"), ("10", "10"), ("100", "100"), ("100", "3600"), ("60", "60")],
+)
+def test_compare_rate_limit_accepts_values_within_the_r004_bounds(
+    clean_env: pytest.MonkeyPatch, requests: str, window: str
+) -> None:
+    clean_env.setenv("COMPARE_RATE_LIMIT_REQUESTS", requests)
+    clean_env.setenv("COMPARE_RATE_LIMIT_WINDOW_SECONDS", window)
+
+    settings = Settings()
+
+    assert settings.compare_rate_limit_requests == int(requests)
+    assert settings.compare_rate_limit_window_seconds == int(window)
+
+
+@pytest.mark.parametrize(
+    ("requests", "window", "field"),
+    [
+        # The cross-field rule holds in each case, so only the field bound itself can fail.
+        ("101", "3600", "compare_rate_limit_requests"),
+        ("1", "9", "compare_rate_limit_window_seconds"),
+    ],
+)
+def test_compare_rate_limit_field_bounds_hold_on_their_own(
+    clean_env: pytest.MonkeyPatch, requests: str, window: str, field: str
+) -> None:
+    clean_env.setenv("COMPARE_RATE_LIMIT_REQUESTS", requests)
+    clean_env.setenv("COMPARE_RATE_LIMIT_WINDOW_SECONDS", window)
+
+    with pytest.raises(ValidationError, match=field):
+        Settings()
+
+
+@pytest.mark.parametrize(("requests", "window"), [("11", "10"), ("61", "60"), ("100", "99")])
+def test_compare_rate_limit_cannot_exceed_one_request_per_second_on_average(
+    clean_env: pytest.MonkeyPatch, requests: str, window: str
+) -> None:
+    """R-004: requests <= window caps a caller at <= 1 req/s, so the limit cannot be disabled."""
+    clean_env.setenv("COMPARE_RATE_LIMIT_REQUESTS", requests)
+    clean_env.setenv("COMPARE_RATE_LIMIT_WINDOW_SECONDS", window)
+
+    with pytest.raises(ValidationError, match="COMPARE_RATE_LIMIT_REQUESTS"):
+        Settings()

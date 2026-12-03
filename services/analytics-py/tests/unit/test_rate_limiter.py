@@ -128,7 +128,7 @@ def test_caller_key_uses_the_address_appended_by_googles_front_end() -> None:
     # and spoofable, so rotating them must not mint fresh rate-limit buckets.
     assert caller_key("1.1.1.1, 2.2.2.2, 203.0.113.9", "10.0.0.1") == "203.0.113.9"
     assert caller_key("203.0.113.9", "10.0.0.1") == "203.0.113.9"
-    assert caller_key("  2001:db8::1  ", None) == "2001:db8::1"
+    assert caller_key("  2001:db8::1  ", None) == "2001:db8::/64"
 
 
 def test_caller_key_falls_back_to_the_socket_peer() -> None:
@@ -141,3 +141,53 @@ def test_caller_key_falls_back_to_the_socket_peer() -> None:
 def test_caller_key_is_bounded_and_never_empty() -> None:
     assert caller_key(None, None) == "unknown"
     assert len(caller_key(None, "x" * 5000)) <= MAX_CALLER_KEY_LENGTH
+
+
+# ------------------------------------------------------------- IP normalization (R-004 hardening)
+
+
+def test_caller_key_buckets_ipv6_callers_by_their_64_prefix() -> None:
+    # One subscriber usually owns a whole /64, so rotating host bits must not mint new buckets.
+    first = caller_key("2001:db8:abcd:12::1", None)
+    rotated = caller_key("2001:db8:abcd:12:ffff:ffff:ffff:ffff", None)
+
+    assert first == rotated == "2001:db8:abcd:12::/64"
+
+
+def test_caller_key_keeps_distinct_ipv6_64_prefixes_apart() -> None:
+    assert caller_key("2001:db8:abcd:12::1", None) != caller_key("2001:db8:abcd:13::1", None)
+
+
+def test_caller_key_ignores_the_ipv6_zone_id() -> None:
+    assert caller_key("fe80::1%eth0", None) == "fe80::/64"
+    assert caller_key(None, "fe80::1%eth0") == "fe80::/64"
+
+
+def test_caller_key_unwraps_ipv4_mapped_ipv6_addresses() -> None:
+    # Truncating ::ffff:a.b.c.d to /64 would collapse every mapped caller into "::/64".
+    assert caller_key("::ffff:203.0.113.5", None) == "203.0.113.5"
+    assert caller_key("::ffff:198.51.100.7", None) == "198.51.100.7"
+    assert caller_key(None, "::ffff:203.0.113.5") == "203.0.113.5"
+
+
+def test_caller_key_keeps_ipv4_addresses_canonical() -> None:
+    assert caller_key("203.0.113.5", None) == "203.0.113.5"
+    assert caller_key(None, " 203.0.113.5 ") == "203.0.113.5"
+
+
+def test_caller_key_normalizes_an_ipv6_socket_peer_to_its_64_prefix() -> None:
+    assert caller_key(None, "2001:db8:abcd:12::99") == "2001:db8:abcd:12::/64"
+    assert caller_key("garbage", "2001:db8:abcd:12::99") == "2001:db8:abcd:12::/64"
+
+
+def test_caller_key_keeps_a_non_ip_socket_peer_as_a_bounded_string() -> None:
+    assert caller_key(None, " testclient ") == "testclient"
+    assert caller_key(None, "   ") == "unknown"
+
+
+def test_caller_key_maps_every_spelling_of_one_ipv6_64_to_the_same_key() -> None:
+    assert (
+        caller_key("2001:DB8:ABCD:12:0:0:0:1", None)
+        == caller_key("2001:db8:abcd:0012::1", None)
+        == "2001:db8:abcd:12::/64"
+    )

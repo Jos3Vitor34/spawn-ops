@@ -86,6 +86,7 @@ bate o menor preço histórico dessa listagem.
 - **Lojas degradadas.** `storefront_statuses` informa `ok`, `timeout`, `rate_limited`, `error`
   ou `skipped` por loja e moeda; `partial_failure` é `true` quando alguma loja falhou.
 - **Rate limit.** Por padrão, 10 requisições por chamador a cada 60 segundos
-  (`COMPARE_RATE_LIMIT_REQUESTS`, `COMPARE_RATE_LIMIT_WINDOW_SECONDS`); acima do limite a API
-  responde `429` com `Retry-After`.
+  (`COMPARE_RATE_LIMIT_REQUESTS`, de 1 a 100, e `COMPARE_RATE_LIMIT_WINDOW_SECONDS`, de 10 a 3600,
+  sem mais requisições do que segundos); acima do limite a API responde `429` com `Retry-After`.
+  Chamadores IPv6 dividem um limite por `/64`.
 - **A Epic Games Store** é consultada via `store.epicgames.com/graphql`.

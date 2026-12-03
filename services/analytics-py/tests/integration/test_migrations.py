@@ -645,9 +645,14 @@ def test_downgrade_base_then_upgrade_head_round_trips(
 async def test_downgrade_0002_restores_phase1_schema_then_upgrade_reapplies(
     clean_db: AsyncEngine, migrated_database_url: str, alembic_runner: AlembicRunner
 ) -> None:
-    # A dead_letter row cannot satisfy the Phase 1 status CHECK: downgrade maps it to 'failed'.
+    # A dead_letter row cannot satisfy the Phase 1 status CHECK: downgrade maps it to 'failed'
+    # with attempt_count raised to the Phase 1 poll's max_attempts cap (10), so no Phase 1 poll
+    # can dispatch it again. Other rows keep their attempt_count.
     alert_id = await _insert_alert(clean_db)
-    await _insert_delivery(clean_db, alert_id, status="dead_letter", attempt_count=5)
+    await _insert_delivery(
+        clean_db, alert_id, channel="discord", status="dead_letter", attempt_count=5
+    )
+    await _insert_delivery(clean_db, alert_id, channel="telegram", status="failed", attempt_count=2)
     await _insert_cache(clean_db)
 
     down = alembic_runner(migrated_database_url, "downgrade", "-1")
@@ -673,8 +678,13 @@ async def test_downgrade_0002_restores_phase1_schema_then_upgrade_reapplies(
         names = {r.indexname for r in indexes}
         assert "ix_alert_deliveries_pending" in names
         assert "ix_alert_deliveries_dispatchable" not in names
-        (delivery,) = await _fetch(clean_db, "SELECT status, attempt_count FROM alert_deliveries")
-        assert (delivery.status, delivery.attempt_count) == ("failed", 5)
+        deliveries = await _fetch(
+            clean_db, "SELECT channel, status, attempt_count FROM alert_deliveries ORDER BY channel"
+        )
+        assert [tuple(d) for d in deliveries] == [
+            ("discord", "failed", 10),
+            ("telegram", "failed", 2),
+        ]
         with pytest.raises(IntegrityError, match="ck_alert_deliveries_status_enum"):
             async with clean_db.begin() as conn:
                 await conn.execute(text("UPDATE alert_deliveries SET status = 'dead_letter'"))
@@ -684,7 +694,12 @@ async def test_downgrade_0002_restores_phase1_schema_then_upgrade_reapplies(
 
     current = alembic_runner(migrated_database_url, "current")
     assert "0002 (head)" in current.stdout
-    (delivery,) = await _fetch(
-        clean_db, "SELECT status, attempt_count, max_attempts FROM alert_deliveries"
+    deliveries = await _fetch(
+        clean_db,
+        "SELECT channel, status, attempt_count, max_attempts "
+        "FROM alert_deliveries ORDER BY channel",
     )
-    assert (delivery.status, delivery.attempt_count, delivery.max_attempts) == ("failed", 5, 5)
+    assert [tuple(d) for d in deliveries] == [
+        ("discord", "failed", 10, 5),
+        ("telegram", "failed", 2, 5),
+    ]

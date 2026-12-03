@@ -135,14 +135,19 @@ protected from abuse.
 **Decision.** A bounded per-instance limiter allows 10 requests per 60 s per caller. It runs
 before any database or collector call and answers `429` with `Retry-After`. The caller key is the
 rightmost `X-Forwarded-For` entry, which Cloud Run's front end appends. The leftmost entries are
-client-supplied and spoofable.
+client-supplied and spoofable. IPv4 callers are keyed by address (IPv4-mapped IPv6 addresses
+count as IPv4) and IPv6 callers by their `/64`, so rotating addresses inside one subscriber's
+block does not mint new budgets. The limits are configurable within 1..100 requests and
+10..3600 s, with no more requests than seconds (at most 1 request per second on average), so a
+setting cannot switch the limit off. Both the app settings and Terraform enforce these bounds.
 
 **Rejected.**
 - Counters in PostgreSQL: an abusive burst would then hammer the database.
 - Cloud Armor: it adds fixed monthly policy charges.
 
 **Trade-off accepted.** Each instance enforces its own limit, so the effective ceiling rises with
-the number of instances (at most five). Callers behind the same NAT share one budget.
+the number of instances (at most five). Callers behind the same NAT, or in the same IPv6 `/64`,
+share one budget. A dual-stack client gets one budget per address family.
 [R-004 (Phase 2)](../specs/002-multistore-price-comparison/research.md#r-004-per-caller-rate-limiting-on-get-apiv1pricescompare)
 
 ## 8. Alerts freeze their cross-store context

@@ -8,6 +8,9 @@ released exactly when its oldest accepted request leaves the window.
 
 The limiter is in-memory and per instance by design (R-004): it runs before any PostgreSQL or
 collector-go access, and every method is synchronous, so it is atomic on the asyncio event loop.
+
+Callers are keyed by IP address: IPv4 as is, IPv4-mapped IPv6 as IPv4, and other IPv6 by its
+``/64`` network (see ``caller_key``).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from typing import Final
 MAX_CALLER_KEY_LENGTH: Final = 64
 UNKNOWN_CALLER: Final = "unknown"
 DEFAULT_MAX_CALLERS: Final = 10_000
+IPV6_CALLER_PREFIX_LENGTH: Final = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,12 +94,25 @@ class SlidingWindowRateLimiter:
             self._hits.popitem(last=False)
 
 
-def _valid_ip(value: str) -> str | None:
-    candidate = value.strip()
+def _normalized_ip(value: str) -> str | None:
+    """Return the rate-limit key for an IP address, or ``None`` when ``value`` is not one.
+
+    IPv4 keys are canonical addresses. IPv4-mapped IPv6 addresses are unwrapped and keyed as
+    IPv4, so they never share one ``::/64`` bucket. Other IPv6 addresses are keyed by their
+    ``/64`` network, without any zone ID, because one subscriber usually owns a whole ``/64``
+    and could otherwise rotate host bits to mint fresh buckets (R-004).
+    """
     try:
-        return str(ipaddress.ip_address(candidate))
+        address = ipaddress.ip_address(value.strip())
     except ValueError:
         return None
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    # ``int()`` drops the zone ID, which is meaningless outside the receiving host.
+    network = ipaddress.IPv6Network((int(address), IPV6_CALLER_PREFIX_LENGTH), strict=False)
+    return str(network)
 
 
 def caller_key(forwarded_for: str | None, client_host: str | None) -> str:
@@ -104,12 +121,16 @@ def caller_key(forwarded_for: str | None, client_host: str | None) -> str:
     Behind Cloud Run, Google's front end appends the real client address as the **last**
     ``X-Forwarded-For`` entry; earlier entries are client-supplied and spoofable, so only the
     rightmost one is trusted. Falls back to the socket peer, then to a shared ``unknown`` key.
+    IP addresses from either source are normalized by ``_normalized_ip``.
     """
     if forwarded_for:
         rightmost = forwarded_for.rsplit(",", 1)[-1]
-        address = _valid_ip(rightmost)
+        address = _normalized_ip(rightmost)
         if address is not None:
             return address
     if client_host:
+        address = _normalized_ip(client_host)
+        if address is not None:
+            return address
         return client_host.strip()[:MAX_CALLER_KEY_LENGTH] or UNKNOWN_CALLER
     return UNKNOWN_CALLER
