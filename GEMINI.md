@@ -11,7 +11,8 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 - **Stage:**
   - **Phase 1 (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks):** Merged into `main` (`PR #1`) + post-smoke hardening (`PR #2`).
-  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **100% complete, merged into `main` (`PR #3`, `d6ecbe2`), and LIVE in production** (`collector-go` + `analytics-py` on Cloud Run via `deploy.yml`, Terraform IAM/ingress/scaling applied, Alembic `0002` applied on Neon, n8n workflows active, and end-to-end OIDC multi-store comparison smoke-verified).
+  - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T047`, 47/47 tasks):** **Merged into `main` (`PR #3`, `d6ecbe2`) and LIVE in production** (`collector-go` + `analytics-py` on Cloud Run via `deploy.yml`, Terraform IAM/ingress/scaling applied, Alembic `0002` applied on Neon, n8n workflows active, and end-to-end OIDC multi-store comparison smoke-verified).
+  - **Post-Release Refinements (`002-multistore-price-comparison` Phase 8, `T048`–`T056`, 0/9 tasks — Ready for Builder):** Specified relevance-then-price compare ranking + GOG/Epic non-game filtering (`data-model.md` §4.C), mathematically unified `is_historical_low` semantics across `/deals`, `/history`, and alerts (`data-model.md` §4.D), and removal of Nuuvem from the active storefront scope (`steam`, `gog`, `epic` only; `research.md` R-002).
   - **Post-Phase 2 Polish, FinOps IaC & Docs (`PR #4`–`PR #13`):**
     - **FinOps Billing Budget as IaC (`PR #13`):** Monthly GCP billing budget (`google_billing_budget.monthly`, 50%/90%/100% thresholds, `prevent_destroy = true`) declared in `infra/terraform/environments/prod/budget.tf` (applied via operator ADC; `sa-github-deploy` intentionally has no billing IAM).
     - **Supply-Chain & Release Hygiene (`PR #4`, `PR #6`–`#9`):** Added `SECURITY.md`, post-deploy `/health` smoke check in `deploy.yml`, OpenAPI `2.0.0` metadata sync with zero-drift `test_openapi_contract.py`, and `.github/dependabot.yml` (weekly grouped updates for `github-actions`, `gomod`, `uv`, `docker`, and `terraform`, with Python Docker image pinned to `3.12`).
@@ -37,7 +38,7 @@ Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/m
 Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTION_TIMEOUT+30s)
   └─► POST /internal/collect ──► collector-go (Go 1.26+, Cloud Run min=0, max=2, concurrency=8, ingress=ALL + IAM)
                                     │ reads active-listings.json from GCS (R-001)
-                                    │ rate-limited HTTP (Steam 0.5/s, GOG 2/s, Epic 1/s, Nuuvem 1/s [NUUVEM_ENABLED=false default])
+                                    │ rate-limited HTTP (Steam 0.5/s, GOG 2/s, Epic 1/s; Nuuvem removed from active scope)
                                     ▼ publishes PriceCollectedEvent
                          Pub/Sub: raw-game-prices (DLQ: raw-game-prices-dlq, max 5 attempts)
                                     │ OIDC Push (POST /internal/pubsub/price-collected)

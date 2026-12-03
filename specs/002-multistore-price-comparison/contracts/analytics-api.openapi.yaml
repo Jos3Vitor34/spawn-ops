@@ -33,7 +33,7 @@ components:
       enum: ["BRL", "USD"]
     StorefrontSlug:
       type: string
-      enum: ["steam", "gog", "nuuvem", "epic"]
+      enum: ["steam", "gog", "epic"]
     ListingStatus:
       type: string
       enum: ["active", "paused"]
@@ -89,7 +89,7 @@ components:
           description: >
             MUST use HTTPS and match the exact allowlisted host for `storefront`:
             `steam` -> `store.steampowered.com`, `gog` -> `www.gog.com`,
-            `nuuvem` -> `www.nuuvem.com`, `epic` -> `store.epicgames.com`.
+            `epic` -> `store.epicgames.com`.
         currency:
           $ref: "#/components/schemas/CurrencyCode"
         target_price_cents:
@@ -302,7 +302,7 @@ components:
           type: boolean
         offers_by_currency:
           type: object
-          description: Offers strictly grouped by ISO 4217 currency (`BRL`, `USD`), ranked lowest `final_price_cents` first.
+          description: Offers strictly grouped by ISO 4217 currency (`BRL`, `USD`), ranked by title relevance tier, non-free base price, then lowest `final_price_cents` (`data-model.md` §4.C).
           additionalProperties:
             type: array
             items:
@@ -422,6 +422,7 @@ components:
             $ref: "#/components/schemas/DealRule"
         is_historical_low:
           type: boolean
+          description: True iff the listing has higher prior available price history in the same currency, is actively discounted, and this price equals or beats the historical minimum (`data-model.md` §4.D).
         cross_store_context:
           oneOf:
             - $ref: "#/components/schemas/CrossStoreContextResponse"
@@ -502,7 +503,7 @@ paths:
           description: Optional ISO 4217 currency filter (`BRL` or `USD`).
       responses:
         "200":
-          description: Currency-isolated, price-ranked comparison results
+          description: Currency-isolated, relevance-and-price-ranked comparison results
           content:
             application/json:
               schema:

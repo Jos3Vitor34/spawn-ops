@@ -164,6 +164,27 @@ description: "Dependency-ordered TDD task list for Phase 2: Multi-Store Price Co
 
 ---
 
+## Phase 8: Post-Release Refinements (Compare Ranking, Historical Low Parity & Nuuvem Removal)
+
+**Purpose**: Address three post-release architectural findings per updated `data-model.md` (§4.B–§4.D), `research.md` (`R-002`), and OpenAPI contracts: (1) relevance-then-price compare ranking + GOG/Epic non-game filtering, (2) unified `is_historical_low` semantics across `/deals`, `/history`, and `price_alerts`, and (3) removal of Nuuvem from the active storefront scope.
+
+### Tests First (Mandatory TDD — MUST fail before implementation)
+
+- [ ] T048 [P] Write failing Go unit tests for relevance-then-price compare ranking (`services/collector-go/internal/search/service_test.go`) covering exact match (`Cyberpunk 2077`) vs prefix/all-token match vs unrelated free add-on (`REDmod` R$ 0.00), 100%-off paid giveaway (`base > 0, final == 0`) staying ahead of paid offers in the same tier, and explicit search for a free title; plus adapter tests in `gog_test.go` (`productType=in:game,pack`) and `epic_test.go` (`BASE_GAME`/`EDITION`/`BUNDLE` filter excluding `ADD_ON`/`DLC`/`DIGITAL_EXTRA`)
+- [ ] T049 [P] Write failing Python unit & integration tests for relevance-then-price `rank_offers(offers, query)` in `services/analytics-py/tests/unit/test_compare_service.py` (parity with Go ranking) and unified `is_historical_low` parity in `tests/unit/test_deal_engine.py`, `tests/integration/test_deal_engine_pg.py`, and `tests/integration/test_deals_api.py` covering: (a) 1st snapshot already discounted (`False` in both alert and `/deals`), (b) genuine drop below prior min (`True` in both and stays `True` in `/deals` on subsequent 6h polls), (c) exact tie of prior historical low after a higher price (`True` in both alert and `/deals`, while `all_time_low` stays absent from `triggered_rules`)
+
+### Implementation
+
+- [ ] T050 Implement relevance-then-price ranking (`data-model.md` §4.C) in `services/collector-go/internal/search/service.go`, add `productType=in:game,pack` to `GOG.Search()` in `services/collector-go/internal/adapter/gog.go`, and filter `Epic.Search()` to `BASE_GAME`/`EDITION`/`BUNDLE` in `services/collector-go/internal/adapter/epic.go`
+- [ ] T051 Implement identical relevance-then-price `rank_offers(offers, query)` (`data-model.md` §4.C) in `services/analytics-py/src/spawnops_analytics/services/compare_service.py` (pass normalized query on both cache hit and cache miss)
+- [ ] T052 Unify `is_historical_low` semantics (`data-model.md` §4.D) across `services/analytics-py/src/spawnops_analytics/services/deal_engine.py` (`prior_min_price_cents` + `prior_max_price_cents` check while keeping `all_time_low` rule strictly `<`) and `services/analytics-py/src/spawnops_analytics/services/queries.py` (`MIN` + `MAX` per `(listing_id, currency)` requiring `final == lowest and final < highest`)
+- [ ] T053 Remove Nuuvem from `services/collector-go/`: delete `internal/adapter/nuuvem.go` and `internal/adapter/nuuvem_test.go`; remove `StorefrontNuuvem`, `nuuvem` host/canonical URL, `NUUVEM_ENABLED`, and `NUUVEM_RATE_LIMIT_INTERVAL` from `internal/domain/`, `internal/adapter/`, `internal/config/`, `cmd/collector/main.go`, and associated tests
+- [ ] T054 Remove Nuuvem from `services/analytics-py/`, `workflows/n8n/`, `infra/terraform/`, and `.github/workflows/`: remove `nuuvem` from `StorefrontSlug`, `store_url` allowlist/fallback templates, `telegram-command-bot.json` `/watch` validation, Terraform/deploy env vars (`NUUVEM_ENABLED`, `NUUVEM_RATE_LIMIT_INTERVAL`), and update unit/integration tests (confirm `test_openapi_contract.py` passes with zero drift against `analytics-api.openapi.yaml`)
+- [ ] T055 [P] Update bilingual public documentation (`README.md`, `README.pt-BR.md`, `docs/*.md`, `docs/*.pt-BR.md`) to reflect the 3 active storefronts (`Steam`, `GOG`, `Epic Games Store`), the relevance-then-price compare ranking, and record in `docs/decisions.md` / `docs/decisions.pt-BR.md` why Nuuvem was removed from scope after anti-bot/FinOps evaluation
+- [ ] T056 Run all mandatory quality and security gates across Go (`go vet ./...`, `golangci-lint run`, `go test -race ./...`, `govulncheck ./...`), Python (`ruff check .`, `ruff format --check .`, `mypy --strict src tests`, `pytest --cov --cov-fail-under=85`, `pip-audit`), Terraform (`terraform fmt -check -recursive`, `terraform validate`), and `gitleaks` (note: before deploying, verify `SELECT COUNT(*) FROM storefront_listings WHERE storefront = 'nuuvem'` returns `0` in Neon)
+
+---
+
 ## Dependencies & Execution Order
 
 ### Phase Dependencies
