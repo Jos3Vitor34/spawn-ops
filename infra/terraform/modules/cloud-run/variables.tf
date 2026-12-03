@@ -111,22 +111,40 @@ variable "epic_rate_limit_interval" {
 }
 
 variable "search_storefront_timeout" {
-  # collector-go rejects values outside 100ms..4s at startup (fail closed), so no HCL check here.
   description = "collector-go SEARCH_STOREFRONT_TIMEOUT per storefront (Constitution Principle I bound: <= 4s)."
   type        = string
   default     = "4s"
+
+  validation {
+    # Mirrors collector-go's startup bound (100ms..4s) so a bad value fails at plan, not at
+    # revision start. Only whole values are accepted: 100ms..999ms, 1000ms..3999ms, 4000ms, 1s..4s.
+    condition     = can(regex("^(([1-9][0-9]{2}|[1-3][0-9]{3}|4000)ms|[1-4]s)$", var.search_storefront_timeout))
+    error_message = "search_storefront_timeout must be a whole number of ms or s between 100ms and 4s (e.g. \"4s\", \"2500ms\")."
+  }
 }
 
 variable "compare_rate_limit_requests" {
   description = "analytics-py COMPARE_RATE_LIMIT_REQUESTS per caller and window on /api/v1/prices/compare."
   type        = number
   default     = 10
+
+  validation {
+    # Mirrors analytics-py's settings bound (1..1000) so a bad value fails at plan.
+    condition     = var.compare_rate_limit_requests >= 1 && var.compare_rate_limit_requests <= 1000 && floor(var.compare_rate_limit_requests) == var.compare_rate_limit_requests
+    error_message = "compare_rate_limit_requests must be a whole number between 1 and 1000."
+  }
 }
 
 variable "compare_rate_limit_window_seconds" {
   description = "analytics-py COMPARE_RATE_LIMIT_WINDOW_SECONDS."
   type        = number
   default     = 60
+
+  validation {
+    # Mirrors analytics-py's settings bound (1..3600) so a bad value fails at plan.
+    condition     = var.compare_rate_limit_window_seconds >= 1 && var.compare_rate_limit_window_seconds <= 3600 && floor(var.compare_rate_limit_window_seconds) == var.compare_rate_limit_window_seconds
+    error_message = "compare_rate_limit_window_seconds must be a whole number between 1 and 3600."
+  }
 }
 
 variable "neon_database_url_secret_id" {

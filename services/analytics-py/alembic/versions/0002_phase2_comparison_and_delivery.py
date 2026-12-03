@@ -24,6 +24,8 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 DISPATCHABLE_STATUSES = "status IN ('pending', 'failed')"
+# Highest max_attempts the Phase 1 GET /api/v1/alerts/pending accepted (Query le=10).
+PHASE1_MAX_ATTEMPTS_QUERY_CAP = 10
 
 
 def upgrade() -> None:
@@ -97,9 +99,14 @@ def downgrade() -> None:
         postgresql_where=sa.text(DISPATCHABLE_STATUSES),
     )
     op.drop_constraint(op.f("ck_alert_deliveries_status_enum"), "alert_deliveries", type_="check")
-    # Phase 1 has no terminal status: exhausted deliveries become 'failed', keeping their
-    # attempt_count so the Phase 1 max_attempts poll filter still excludes them.
-    op.execute("UPDATE alert_deliveries SET status = 'failed' WHERE status = 'dead_letter'")
+    # Phase 1 has no terminal status: exhausted deliveries become 'failed' with attempt_count
+    # raised to the Phase 1 poll's max_attempts cap, so no Phase 1 poll can dispatch them again.
+    op.execute(
+        sa.text(
+            "UPDATE alert_deliveries SET status = 'failed', "
+            "attempt_count = GREATEST(attempt_count, :cap) WHERE status = 'dead_letter'"
+        ).bindparams(cap=PHASE1_MAX_ATTEMPTS_QUERY_CAP)
+    )
     op.create_check_constraint(
         op.f("ck_alert_deliveries_status_enum"),
         "alert_deliveries",

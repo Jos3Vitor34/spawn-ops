@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
+from google.auth.credentials import TokenState
 from google.oauth2 import id_token
 
 from spawnops_analytics.services.collector_client import (
@@ -117,33 +120,172 @@ async def test_search_omits_currency_when_comparing_both_currencies() -> None:
     assert "X-Cloud-Trace-Context" not in requests[0].headers
 
 
+class FakeIdTokenCredentials:
+    """google-auth ID token credentials: ``refresh`` mints the next token and marks it fresh.
+
+    ``refresh_error`` makes only the first refresh fail, like a transient metadata outage.
+    """
+
+    def __init__(self, tokens: list[str], *, refresh_error: Exception | None = None) -> None:
+        self._tokens = iter(tokens)
+        self._refresh_error = refresh_error
+        self.token: str | None = None
+        self.token_state = TokenState.INVALID
+        self.refreshes = 0
+        self.refresh_seconds = 0.0
+
+    def refresh(self, _request: object) -> None:
+        self.refreshes += 1
+        if self._refresh_error is not None:
+            error, self._refresh_error = self._refresh_error, None
+            raise error
+        time.sleep(self.refresh_seconds)
+        self.token = next(self._tokens)
+        self.token_state = TokenState.FRESH
+
+
+def install_credentials(
+    monkeypatch: pytest.MonkeyPatch, credentials: FakeIdTokenCredentials
+) -> list[str]:
+    audiences: list[str] = []
+
+    def fake_fetch_id_token_credentials(
+        audience: str, request: object = None
+    ) -> FakeIdTokenCredentials:
+        audiences.append(audience)
+        return credentials
+
+    monkeypatch.setattr(id_token, "fetch_id_token_credentials", fake_fetch_id_token_credentials)
+    return audiences
+
+
 async def test_oidc_id_token_is_minted_for_the_collector_audience(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    audiences: list[str] = []
-
-    def fake_fetch_id_token(_request: object, audience: str) -> str:
-        audiences.append(audience)
-        return "header.payload.signature"
-
-    monkeypatch.setattr(id_token, "fetch_id_token", fake_fetch_id_token)
+    audiences = install_credentials(monkeypatch, FakeIdTokenCredentials(["header.payload.sig"]))
     requests: list[httpx.Request] = []
     client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
 
     await client.search("hades", "USD", trace_id=TRACE_ID)
 
     assert audiences == [BASE_URL]
-    assert requests[0].headers["Authorization"] == "Bearer header.payload.signature"
+    assert requests[0].headers["Authorization"] == "Bearer header.payload.sig"
 
 
-async def test_oidc_token_failure_is_a_sanitized_collector_error(
+async def test_oidc_id_token_is_reused_while_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    credentials = FakeIdTokenCredentials(["token-1", "token-2"])
+    audiences = install_credentials(monkeypatch, credentials)
+    requests: list[httpx.Request] = []
+    client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
+
+    await client.search("hades", "USD", trace_id=TRACE_ID)
+    await client.search("celeste", "BRL", trace_id=TRACE_ID)
+
+    assert audiences == [BASE_URL]
+    assert credentials.refreshes == 1
+    assert [r.headers["Authorization"] for r in requests] == ["Bearer token-1", "Bearer token-1"]
+
+
+@pytest.mark.parametrize("state", [TokenState.STALE, TokenState.INVALID])
+async def test_oidc_id_token_is_reminted_once_no_longer_fresh(
+    monkeypatch: pytest.MonkeyPatch, state: TokenState
+) -> None:
+    credentials = FakeIdTokenCredentials(["token-1", "token-2"])
+    install_credentials(monkeypatch, credentials)
+    requests: list[httpx.Request] = []
+    client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
+
+    await client.search("hades", "USD", trace_id=TRACE_ID)
+    credentials.token_state = state
+    await client.search("hades", "USD", trace_id=TRACE_ID)
+
+    assert credentials.refreshes == 2
+    assert requests[1].headers["Authorization"] == "Bearer token-2"
+
+
+async def test_oidc_concurrent_cache_misses_share_one_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def broken(_request: object, _audience: str) -> str:
+    credentials = FakeIdTokenCredentials(["token-1", "token-2"])
+    credentials.refresh_seconds = 0.05  # keeps the first refresh in flight while the second waits
+    install_credentials(monkeypatch, credentials)
+    requests: list[httpx.Request] = []
+    client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
+
+    await asyncio.gather(
+        client.search("hades", "USD", trace_id=TRACE_ID),
+        client.search("celeste", "USD", trace_id=TRACE_ID),
+    )
+
+    assert credentials.refreshes == 1
+    assert {r.headers["Authorization"] for r in requests} == {"Bearer token-1"}
+
+
+async def test_oidc_token_is_retried_after_a_failed_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = RuntimeError("metadata server unavailable")
+    credentials = FakeIdTokenCredentials(["token-1"], refresh_error=error)
+    install_credentials(monkeypatch, credentials)
+    requests: list[httpx.Request] = []
+    client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
+
+    with pytest.raises(CollectorSearchError):
+        await client.search("hades", "USD", trace_id=TRACE_ID)
+    await client.search("hades", "USD", trace_id=TRACE_ID)
+
+    assert credentials.refreshes == 2
+    assert [r.headers["Authorization"] for r in requests] == ["Bearer token-1"]
+
+
+async def test_oidc_credentials_are_retried_after_a_failed_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    credentials = FakeIdTokenCredentials(["token-1"])
+    calls = 0
+
+    def flaky(audience: str, request: object = None) -> FakeIdTokenCredentials:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            msg = "metadata server unavailable"
+            raise RuntimeError(msg)
+        return credentials
+
+    monkeypatch.setattr(id_token, "fetch_id_token_credentials", flaky)
+    requests: list[httpx.Request] = []
+    client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
+
+    with pytest.raises(CollectorSearchError):
+        await client.search("hades", "USD", trace_id=TRACE_ID)
+    await client.search("hades", "USD", trace_id=TRACE_ID)
+
+    assert calls == 2
+    assert [r.headers["Authorization"] for r in requests] == ["Bearer token-1"]
+
+
+async def test_oidc_credentials_failure_is_a_sanitized_collector_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(_audience: str, request: object = None) -> FakeIdTokenCredentials:
         msg = "metadata server said secret-detail"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr(id_token, "fetch_id_token", broken)
+    monkeypatch.setattr(id_token, "fetch_id_token_credentials", broken)
+    requests: list[httpx.Request] = []
+    client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
+
+    with pytest.raises(CollectorSearchError) as raised:
+        await client.search("hades", "BRL", trace_id=TRACE_ID)
+    assert "secret-detail" not in str(raised.value)
+    assert requests == []
+
+
+async def test_oidc_token_refresh_failure_is_a_sanitized_collector_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = RuntimeError("metadata server said secret-detail")
+    install_credentials(monkeypatch, FakeIdTokenCredentials([], refresh_error=error))
     requests: list[httpx.Request] = []
     client = make_client(ok(search_body()), oidc_enabled=True, requests=requests)
 

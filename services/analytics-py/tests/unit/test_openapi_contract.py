@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-import yaml  # type: ignore[import-untyped]  # PyYAML ships with uvicorn[standard]
+import yaml
 from pydantic import SecretStr
 
 from spawnops_analytics.core.config import Settings

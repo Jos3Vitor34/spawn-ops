@@ -352,6 +352,17 @@ def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: st
     assert CreateListingRequest.model_validate(_listing(store_url=url)).store_url == url
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("https://store.steampowered.com/app/1/Half.Life/", id="dot-in-segment"),
+        pytest.param("https://store.steampowered.com/app/1/...", id="three-dots"),
+    ],
+)
+def test_create_listing_accepts_dots_that_are_not_dot_segments(url: str) -> None:
+    assert CreateListingRequest.model_validate(_listing(store_url=url)).store_url == url
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(
     ("storefront", "url"),
@@ -390,6 +401,15 @@ def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: st
         pytest.param("steam", "https://store.steampowered.com/app/1\x7f", id="del"),
         pytest.param("steam", "https://store.steampowered.com/app/\u202e1", id="rtl-override"),
         pytest.param("steam", "https://store.steampowered.com/app/\u00e91", id="non-ascii"),
+        # Dot segments would resolve to a path outside the product page once normalized.
+        pytest.param("steam", "https://store.steampowered.com/..", id="dot-dot-root"),
+        pytest.param("steam", "https://store.steampowered.com/app/../../x", id="dot-dot-segments"),
+        pytest.param("steam", "https://store.steampowered.com/app/1/..", id="dot-dot-trailing"),
+        pytest.param("gog", "https://www.gog.com/./en/game/x", id="single-dot-segment"),
+        pytest.param("epic", "https://store.epicgames.com/%2e%2e/p/x", id="encoded-dot-dot"),
+        pytest.param("epic", "https://store.epicgames.com/p/%2E%2e", id="encoded-mixed-case"),
+        pytest.param("epic", "https://store.epicgames.com/p/.%2e/x", id="half-encoded"),
+        pytest.param("steam", "https://store.steampowered.com/app\\..\\x", id="backslash-dots"),
     ],
 )
 def test_create_listing_rejects_non_allowlisted_store_url(
