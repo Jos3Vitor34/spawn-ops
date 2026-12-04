@@ -22,3 +22,20 @@ output "artifact_registry_repository" {
   description = "Artifact Registry repository ID."
   value       = google_artifact_registry_repository.images.repository_id
 }
+
+output "n8n_service_name" {
+  description = "n8n Cloud Run service name."
+  value       = google_cloud_run_v2_service.n8n.name
+}
+
+output "n8n_uri" {
+  # Deliberately the deterministic URL, not google_cloud_run_v2_service.n8n.uri (which can be the
+  # legacy hash URL): it is the WEBHOOK_URL base and must equal the Scheduler OIDC audience.
+  description = "Deterministic n8n URL (WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
+  value       = var.n8n_url
+}
+
+output "n8n_request_timeout_seconds" {
+  description = "n8n Cloud Run request timeout; the scheduler module checks it covers the dispatch attempt deadline."
+  value       = var.n8n_request_timeout_seconds
+}

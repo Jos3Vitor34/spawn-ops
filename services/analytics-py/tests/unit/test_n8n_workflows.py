@@ -1,10 +1,12 @@
 """Structure and logic validation for the n8n workflows under ``workflows/n8n/`` (T031, T038).
 
 ``telegram-command-bot.json`` (research.md R-008) answers the owner's ``/price``, ``/preco`` and
-``/watch`` Telegram commands. ``deal-alert-dispatcher.json`` (research.md R-006) sends pending
-alerts to Discord and Telegram and acks each channel. These tests check the declarative JSON (no
-secrets, strict owner gate in front of every side effect, routing, HTTP wiring) and run the
-workflows' JavaScript (Code nodes and expressions) under Node.js with stubbed n8n globals.
+``/watch`` Telegram commands behind a Header Auth webhook. ``deal-alert-dispatcher.json``
+(research.md R-006) sends pending alerts to Discord and Telegram and acks each channel when Cloud
+Scheduler calls its OIDC-verified webhook (003 contracts/n8n-webhooks.md). These tests check the
+declarative JSON (no secrets, strict owner gate in front of every side effect, routing, HTTP
+wiring, a webhook response on every path) and run the workflows' JavaScript (Code nodes and
+expressions) under Node.js with stubbed n8n globals.
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[4]
 BOT_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "telegram-command-bot.json"
 DISPATCHER_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "deal-alert-dispatcher.json"
 
-TRIGGER: Final = "Telegram command trigger"
+TRIGGER: Final = "Telegram webhook"
+RESPOND: Final = "Respond 200 OK"
 CONFIG: Final = "Workflow configuration"
 GATE: Final = "Owner chat only"
 PARSE: Final = "Parse command"
@@ -125,6 +128,43 @@ def _expression(value: str) -> str:
     return match.group(1).strip()
 
 
+def _update(message: dict[str, Any]) -> dict[str, Any]:
+    """A Telegram update as the n8n Webhook node emits it: the JSON body sits under ``body``."""
+    return {
+        "headers": {"content-type": "application/json"},
+        "params": {},
+        "query": {},
+        "body": {"update_id": 1, "message": message},
+    }
+
+
+def _respond_body(workflow: dict[str, Any], name: str) -> tuple[int, Any]:
+    node = _node(workflow, name)
+    assert node["type"] == "n8n-nodes-base.respondToWebhook"
+    assert node["parameters"]["respondWith"] == "json"
+    return node["parameters"]["options"]["responseCode"], json.loads(
+        node["parameters"]["responseBody"]
+    )
+
+
+def _reachable(
+    workflow: dict[str, Any], start: str, *, skip: tuple[str, int] | None = None
+) -> set[str]:
+    """Nodes reachable from ``start``, skipping output ``skip[1]`` of node ``skip[0]`` if given."""
+    seen: set[str] = set()
+    queue = deque([start])
+    while queue:
+        name = queue.popleft()
+        if name in seen:
+            continue
+        seen.add(name)
+        for index, branch in enumerate(_outputs(workflow, name)):
+            if (name, index) == skip:
+                continue
+            queue.extend(branch)
+    return seen
+
+
 # --------------------------------------------------------------------------- structure & secrets
 
 
@@ -150,7 +190,7 @@ def test_bot_workflow_has_no_hardcoded_secrets(bot: dict[str, Any]) -> None:
         for kind, ref in node.get("credentials", {}).items()
     }
     assert credentials == {
-        (TRIGGER, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
+        (TRIGGER, "httpHeaderAuth", '{"name": "SpawnOps Telegram webhook secret"}'),
         (REPLY, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
         (WATCH, "httpHeaderAuth", '{"name": "SpawnOps operator API token"}'),
     }
@@ -162,35 +202,84 @@ def test_bot_workflow_has_no_hardcoded_secrets(bot: dict[str, Any]) -> None:
     assert all("REPLACE" in value for value in config.values())
 
 
-def test_trigger_listens_to_messages_only(bot: dict[str, Any]) -> None:
-    triggers = [node for node in bot["nodes"] if node["type"] == "n8n-nodes-base.telegramTrigger"]
-    assert [node["name"] for node in triggers] == [TRIGGER]
-    assert triggers[0]["parameters"]["updates"] == ["message"]
+# 003 contracts/n8n-webhooks.md §2: Telegram POSTs updates to a Header Auth webhook; the workflow
+# answers HTTP 200 on every path, holding the response until the reply is sent (cpu_idle = true).
+
+
+def test_bot_is_triggered_by_a_header_auth_post_webhook(bot: dict[str, Any]) -> None:
+    types = {node["type"] for node in bot["nodes"]}
+    assert "n8n-nodes-base.telegramTrigger" not in types
+    webhooks = [node for node in bot["nodes"] if node["type"] == "n8n-nodes-base.webhook"]
+    assert [node["name"] for node in webhooks] == [TRIGGER]
+    parameters = webhooks[0]["parameters"]
+    assert parameters["httpMethod"] == "POST"
+    assert parameters["path"] == "spawnops-telegram-bot"
+    assert parameters["authentication"] == "headerAuth"
+    assert parameters["responseMode"] == "responseNode"
+    assert webhooks[0]["credentials"] == {
+        "httpHeaderAuth": {"name": "SpawnOps Telegram webhook secret"}
+    }
+    assert webhooks[0]["webhookId"]
+    # The wiring and parameter assertions below assume these node versions.
+    versions = {node["name"]: node["typeVersion"] for node in bot["nodes"]}
+    assert versions[TRIGGER] == 2
+    assert versions[GATE] == 2.2
+    assert versions[RESPOND] == 1.1
     assert _outputs(bot, TRIGGER) == [[CONFIG]]
     assert _outputs(bot, CONFIG) == [[GATE]]
 
 
 def test_owner_gate_guards_every_side_effect(bot: dict[str, Any]) -> None:
-    gate_outputs = _outputs(bot, GATE)
-    assert gate_outputs[0] == [PARSE]
-    assert all(branch == [] for branch in gate_outputs[1:]), "unauthorized branch must be empty"
+    assert _outputs(bot, GATE) == [[PARSE], [RESPOND]]
 
     # Everything reachable from the trigger without passing the gate's "true" output.
-    seen: set[str] = set()
-    queue = deque([TRIGGER])
-    while queue:
-        name = queue.popleft()
-        if name in seen:
-            continue
-        seen.add(name)
-        for index, branch in enumerate(_outputs(bot, name)):
-            if name == GATE and index == 0:
-                continue
-            queue.extend(branch)
+    seen = _reachable(bot, TRIGGER, skip=(GATE, 0))
     side_effects = {
         node["name"] for node in bot["nodes"] if node["type"] in SIDE_EFFECT_TYPES
     } & seen
     assert side_effects == set()
+    assert RESPOND in seen, "non-owner updates must still get HTTP 200 (no Telegram retries)"
+
+
+def test_every_bot_path_answers_200(bot: dict[str, Any]) -> None:
+    status, body = _respond_body(bot, RESPOND)
+    assert status == 200
+    assert body == {"ok": True}
+    respond_nodes = {
+        node["name"] for node in bot["nodes"] if node["type"] == "n8n-nodes-base.respondToWebhook"
+    }
+    assert respond_nodes == {RESPOND}
+    assert _outputs(bot, REPLY) == [[RESPOND]]
+    # A failed Telegram send still continues to the response, so Telegram does not redeliver.
+    assert _node(bot, REPLY)["onError"] == "continueRegularOutput"
+
+    # No dead ends: every node reachable from the trigger wires every output, except the response.
+    for name in _reachable(bot, TRIGGER):
+        outputs = _outputs(bot, name)
+        if name == RESPOND:
+            assert all(branch == [] for branch in outputs)
+        else:
+            assert outputs, f"{name} has no outgoing connection"
+            assert all(outputs), f"{name} has an unwired output"
+
+
+def test_setup_notes_describe_the_webhook_setup(bot: dict[str, Any]) -> None:
+    notes = _node(bot, "Setup notes")["parameters"]["content"]
+    for fragment in (
+        "SpawnOps Telegram webhook secret",
+        "X-Telegram-Bot-Api-Secret-Token",
+        "setWebhook",
+        "secret_token",
+        "/webhook/spawnops-telegram-bot",
+        "getWebhookInfo",
+        # The old telegramTrigger re-registers or deletes the webhook when (de)activated.
+        "Deactivate any older copy",
+        # Rotating the credential without setWebhook would 403 every update.
+        "Rotate",
+    ):
+        assert fragment in notes
+    assert "Restrict to Chat IDs" not in notes
+    assert "workflow ID" not in notes
 
 
 @requires_node
@@ -207,22 +296,55 @@ def test_owner_gate_guards_every_side_effect(bot: dict[str, Any]) -> None:
         (int(OWNER_CHAT_ID), f" {OWNER_CHAT_ID}", False),
     ],
 )
+@pytest.mark.parametrize("wrapped", [True, False], ids=["webhook-body", "top-level"])
 def test_owner_gate_expression_is_strict(
-    bot: dict[str, Any], chat_id: Any, owner: str, expected: bool
+    bot: dict[str, Any], chat_id: Any, owner: str, expected: bool, wrapped: bool
 ) -> None:
+    message: dict[str, Any] = {"text": "/price hades"}
+    if chat_id is not None:
+        message["chat"] = {"id": chat_id}
+
+    result = _run_js(
+        f"return ({_gate_expression(bot)});",
+        json_input=_update(message) if wrapped else {"message": message},
+        config={"owner_chat_id": owner, "api_base_url": "https://x"},
+    )
+
+    assert result is expected
+
+
+def _gate_expression(bot: dict[str, Any]) -> str:
     conditions = _node(bot, GATE)["parameters"]["conditions"]
     assert conditions["combinator"] == "and"
     (condition,) = conditions["conditions"]
     assert condition["operator"] == {"type": "boolean", "operation": "true", "singleValue": True}
-    message: dict[str, Any] = {"text": "/price hades"}
-    if chat_id is not None:
-        message["chat"] = {"id": chat_id}
-    result = _run_js(
-        f"return ({_expression(condition['leftValue'])});",
-        json_input={"message": message},
-        config={"owner_chat_id": owner, "api_base_url": "https://x"},
-    )
-    assert result is expected
+    return _expression(condition["leftValue"])
+
+
+@requires_node
+@pytest.mark.parametrize("kind", ["edited_message", "channel_post", "callback_query"])
+def test_owner_gate_rejects_updates_without_a_message(bot: dict[str, Any], kind: str) -> None:
+    """Fail closed even if ``allowed_updates`` (set outside the repo) lets other updates through."""
+    update = _update({})
+    update["body"] = {
+        "update_id": 1,
+        kind: {"chat": {"id": int(OWNER_CHAT_ID)}, "text": "/price x"},
+    }
+
+    result = _run_js(f"return ({_gate_expression(bot)});", json_input=update)
+
+    assert result is False
+
+
+@requires_node
+def test_owner_gate_prefers_the_webhook_body(bot: dict[str, Any]) -> None:
+    """A top-level ``message`` never overrides the Telegram update in the request body."""
+    update = _update({"chat": {"id": 987654321}, "text": "/price hades"})
+    update["message"] = {"chat": {"id": int(OWNER_CHAT_ID)}, "text": "/price hades"}
+
+    result = _run_js(f"return ({_gate_expression(bot)});", json_input=update)
+
+    assert result is False
 
 
 # --------------------------------------------------------------------------- command parsing
@@ -240,7 +362,7 @@ def test_owner_gate_expression_is_strict(
     ],
 )
 def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
 
     assert result == {"json": {"command": "price", "query": query}}
 
@@ -279,7 +401,7 @@ def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> Non
     ],
 )
 def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
 
     assert result == {"json": {"command": "watch", "body": body}}
     assert isinstance(result["json"]["body"]["target_price_cents"], int)
@@ -311,7 +433,7 @@ def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, An
     ],
 )
 def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
 
     assert result["json"]["command"] == "usage"
     hint = result["json"]["reply_text"]
@@ -323,9 +445,26 @@ def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) 
 
 @requires_node
 def test_non_text_messages_get_usage_hint(bot: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"sticker": {"file_id": "x"}}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"sticker": {"file_id": "x"}}))
 
     assert result["json"]["command"] == "usage"
+
+
+@requires_node
+def test_parse_command_reads_the_webhook_body_first(bot: dict[str, Any]) -> None:
+    update = _update({"text": "/price hades"})
+    update["message"] = {"text": "/watch steam 1091500 BRL 100"}
+
+    result = _run_js(_code(bot, PARSE), json_input=update)
+
+    assert result == {"json": {"command": "price", "query": "hades"}}
+
+
+@requires_node
+def test_parse_command_accepts_a_top_level_message(bot: dict[str, Any]) -> None:
+    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": "/preco hades"}})
+
+    assert result == {"json": {"command": "price", "query": "hades"}}
 
 
 def test_router_sends_each_command_to_its_handler(bot: dict[str, Any]) -> None:
@@ -556,6 +695,21 @@ D_TELEGRAM_FAILED: Final = "Telegram failed"
 D_DISCORD_DELIVERED: Final = "Discord delivered"
 D_DISCORD_FAILED: Final = "Discord failed"
 D_REPORT: Final = "Report delivery status"
+D_WEBHOOK: Final = "Dispatcher webhook"
+D_EXTRACT_TOKEN: Final = "Extract bearer token"
+D_VERIFY_OIDC: Final = "Verify Google OIDC token"
+D_VALIDATE_CLAIMS: Final = "Validate OIDC claims"
+D_AUTHORIZED: Final = "Authorized scheduler?"
+D_RESPOND_401: Final = "Respond 401 Unauthorized"
+D_RESPOND_200: Final = "Respond 200 OK"
+D_FETCH: Final = "Fetch pending alerts"
+D_ANY_DELIVERIES: Final = "Any deliveries?"
+D_LOOP: Final = "Loop over deliveries"
+D_ROUTE: Final = "Route by channel"
+OIDC_AUDIENCE: Final = "https://n8n-123456789012.us-central1.run.app"
+SCHEDULER_SA_EMAIL: Final = "sa-scheduler@spawnops-prod.iam.gserviceaccount.com"
+# Shape-only stand-in for a Google ID token (three base64url segments); never a real token.
+FAKE_JWT: Final = "header-segment.payload_segment.signature-segment"
 ALERT_ID: Final = "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b"
 BOT_TOKEN: Final = "123456789:AAH-abcdefghijklmnopqrstuvwxyz_0123456"
 
@@ -661,7 +815,12 @@ def test_dispatcher_workflow_has_no_hardcoded_secrets(dispatcher: dict[str, Any]
         item["name"]: item["value"]
         for item in _node(dispatcher, D_CONFIG)["parameters"]["assignments"]["assignments"]
     }
-    assert set(config) == {"api_base_url", "telegram_chat_id"}
+    assert set(config) == {
+        "api_base_url",
+        "telegram_chat_id",
+        "expected_oidc_audience",
+        "expected_scheduler_sa_email",
+    }
     assert all("REPLACE" in value for value in config.values())
 
 
@@ -695,6 +854,329 @@ def test_dispatcher_code_nodes_use_integer_arithmetic_only(
     code = _dispatcher_code(dispatcher, name)
     for forbidden in ("parseFloat", "toFixed", "/ 100", "/100", "Math.round", "toLocaleString"):
         assert forbidden not in code
+
+
+# --------------------------------------------------------------------------- webhook trigger & OIDC
+# 003 contracts/n8n-webhooks.md §1: Cloud Scheduler POSTs with a Google OIDC ID token; the
+# workflow verifies it before any analytics-py, Discord or Telegram call and answers on every path.
+
+
+def _dispatcher_config(**overrides: str) -> dict[str, str]:
+    return {
+        "api_base_url": "https://x",
+        "telegram_chat_id": "42",
+        "expected_oidc_audience": OIDC_AUDIENCE,
+        "expected_scheduler_sa_email": SCHEDULER_SA_EMAIL,
+        **overrides,
+    }
+
+
+def test_dispatcher_is_triggered_by_a_post_webhook(dispatcher: dict[str, Any]) -> None:
+    types = {node["type"] for node in dispatcher["nodes"]}
+    assert "n8n-nodes-base.scheduleTrigger" not in types
+    webhooks = [node for node in dispatcher["nodes"] if node["type"] == "n8n-nodes-base.webhook"]
+    assert [node["name"] for node in webhooks] == [D_WEBHOOK]
+    parameters = webhooks[0]["parameters"]
+    assert parameters["httpMethod"] == "POST"
+    assert parameters["path"] == "spawnops-dispatch-alerts"
+    assert parameters["responseMode"] == "responseNode"
+    assert parameters.get("authentication", "none") == "none", "OIDC is verified in-workflow"
+    assert webhooks[0]["webhookId"]
+    # The wiring and parameter assertions below assume these node versions.
+    versions = {node["name"]: node["typeVersion"] for node in dispatcher["nodes"]}
+    assert versions[D_WEBHOOK] == 2
+    assert versions[D_AUTHORIZED] == versions[D_ANY_DELIVERIES] == 2.2
+    assert versions[D_RESPOND_401] == versions[D_RESPOND_200] == 1.1
+    assert versions[D_VERIFY_OIDC] == versions[D_FETCH] == 4.2
+    assert versions[D_LOOP] == 3
+    # Cloud Scheduler's attempt_deadline is n8n_dispatch_timeout_seconds (300) + 30s (R-002).
+    assert dispatcher["settings"]["executionTimeout"] == 300
+
+
+def test_oidc_verification_runs_before_the_alert_fetch(dispatcher: dict[str, Any]) -> None:
+    assert _outputs(dispatcher, D_WEBHOOK) == [[D_CONFIG]]
+    assert _outputs(dispatcher, D_CONFIG) == [[D_EXTRACT_TOKEN]]
+    assert _outputs(dispatcher, D_EXTRACT_TOKEN) == [[D_VERIFY_OIDC]]
+    assert _outputs(dispatcher, D_VERIFY_OIDC) == [[D_VALIDATE_CLAIMS]]
+    assert _outputs(dispatcher, D_VALIDATE_CLAIMS) == [[D_AUTHORIZED]]
+    assert _outputs(dispatcher, D_AUTHORIZED) == [[D_FETCH], [D_RESPOND_401]]
+
+
+def test_unauthorized_requests_get_401_and_reach_no_side_effect(
+    dispatcher: dict[str, Any],
+) -> None:
+    status, body = _respond_body(dispatcher, D_RESPOND_401)
+    assert status == 401
+    assert body == {"error": "unauthorized"}
+    assert all(branch == [] for branch in _outputs(dispatcher, D_RESPOND_401))
+
+    reachable = _reachable(dispatcher, D_WEBHOOK, skip=(D_AUTHORIZED, 0))
+    assert D_RESPOND_401 in reachable
+    assert reachable & {D_FETCH, D_EXPAND, D_SEND_DISCORD, D_SEND_TELEGRAM, D_REPORT} == set()
+    assert D_RESPOND_200 not in reachable
+
+
+def test_tokeninfo_request_is_bounded_and_never_throws(dispatcher: dict[str, Any]) -> None:
+    verify = _node(dispatcher, D_VERIFY_OIDC)
+    assert verify["type"] == "n8n-nodes-base.httpRequest"
+    assert verify["parameters"].get("method", "GET") == "GET"
+    assert verify["parameters"]["url"] == "https://oauth2.googleapis.com/tokeninfo"
+    assert "credentials" not in verify
+    # A tokeninfo timeout or network error must become a 401, not a workflow error (HTTP 500).
+    assert verify["onError"] == "continueRegularOutput"
+    query = {
+        item["name"]: item["value"]
+        for item in verify["parameters"]["queryParameters"]["parameters"]
+    }
+    assert set(query) == {"id_token"}
+    options = verify["parameters"]["options"]
+    assert options["timeout"] == 5000
+    response = options["response"]["response"]
+    assert response["fullResponse"] is True
+    assert response["neverError"] is True
+    assert response["responseFormat"] == "json"
+
+
+@requires_node
+def test_tokeninfo_request_sends_the_extracted_token(dispatcher: dict[str, Any]) -> None:
+    query = _node(dispatcher, D_VERIFY_OIDC)["parameters"]["queryParameters"]["parameters"]
+    (id_token,) = [item["value"] for item in query if item["name"] == "id_token"]
+
+    result = _run_js(f"return ({_expression(id_token)});", json_input={"bearer_token": FAKE_JWT})
+
+    assert result == FAKE_JWT
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("headers", "token"),
+    [
+        pytest.param({"authorization": f"Bearer {FAKE_JWT}"}, FAKE_JWT, id="bearer"),
+        pytest.param({"Authorization": f"Bearer {FAKE_JWT}"}, FAKE_JWT, id="header-key-case"),
+        pytest.param({"authorization": f"bearer {FAKE_JWT}"}, FAKE_JWT, id="scheme-case"),
+        pytest.param({"authorization": f"  Bearer   {FAKE_JWT}  "}, FAKE_JWT, id="whitespace"),
+        pytest.param({}, "", id="missing"),
+        pytest.param({"authorization": ""}, "", id="empty"),
+        pytest.param({"authorization": "Bearer"}, "", id="scheme-only"),
+        pytest.param({"authorization": "Basic dXNlcjpwYXNz"}, "", id="basic"),
+        pytest.param({"authorization": FAKE_JWT}, "", id="no-scheme"),
+        pytest.param({"authorization": "Bearer not-a-jwt"}, "", id="one-segment"),
+        pytest.param({"authorization": "Bearer a.b.c.d"}, "", id="four-segments"),
+        pytest.param({"authorization": "Bearer a..c"}, "", id="empty-segment"),
+        pytest.param({"authorization": f"Bearer {FAKE_JWT} extra"}, "", id="trailing-junk"),
+        pytest.param({"authorization": "Bearer a.b+c/d=.e"}, "", id="non-base64url"),
+        pytest.param({"authorization": "Bearer " + "a" * 4096 + ".b.c"}, "", id="oversized"),
+    ],
+)
+def test_extract_bearer_token(
+    dispatcher: dict[str, Any], headers: dict[str, str], token: str
+) -> None:
+    result = _run_js(
+        _code(dispatcher, D_EXTRACT_TOKEN),
+        json_input=_dispatcher_config(),
+        config=_dispatcher_config(),
+        nodes={D_WEBHOOK: {"headers": headers, "params": {}, "query": {}, "body": {}}},
+    )
+
+    assert result == {"json": {"bearer_token": token}}
+
+
+def _tokeninfo(status: int = 200, **claims: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "iss": "https://accounts.google.com",
+        "aud": OIDC_AUDIENCE,
+        "azp": "112233445566778899000",
+        "sub": "112233445566778899000",
+        "email": SCHEDULER_SA_EMAIL,
+        "email_verified": "true",
+        "exp": "4102444800",
+        "iat": "4102441200",
+        "alg": "RS256",
+        "typ": "JWT",
+    }
+    for key, value in claims.items():
+        if value is None:
+            body.pop(key, None)
+        else:
+            body[key] = value
+    return {"statusCode": status, "headers": {}, "body": body}
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("response", "config", "authorized"),
+    [
+        pytest.param(_tokeninfo(), {}, True, id="valid"),
+        pytest.param(_tokeninfo(iss="accounts.google.com"), {}, True, id="bare-issuer"),
+        pytest.param(_tokeninfo(email_verified=True), {}, True, id="verified-boolean"),
+        pytest.param(
+            _tokeninfo(),
+            {"expected_oidc_audience": OIDC_AUDIENCE + "/"},
+            True,
+            id="configured-audience-trailing-slash",
+        ),
+        pytest.param(_tokeninfo(400), {}, False, id="tokeninfo-400"),
+        pytest.param(_tokeninfo(500), {}, False, id="tokeninfo-500"),
+        pytest.param(_tokeninfo(iss="https://evil.example"), {}, False, id="wrong-issuer"),
+        pytest.param(_tokeninfo(iss=None), {}, False, id="no-issuer"),
+        pytest.param(
+            _tokeninfo(aud="https://analytics-py-123456789012.us-central1.run.app"),
+            {},
+            False,
+            id="wrong-audience",
+        ),
+        pytest.param(_tokeninfo(aud=None), {}, False, id="no-audience"),
+        pytest.param(
+            _tokeninfo(email="attacker@evil-project.iam.gserviceaccount.com"),
+            {},
+            False,
+            id="wrong-email",
+        ),
+        pytest.param(
+            _tokeninfo(email=SCHEDULER_SA_EMAIL.upper()), {}, False, id="email-case-differs"
+        ),
+        pytest.param(_tokeninfo(email=None), {}, False, id="no-email"),
+        pytest.param(_tokeninfo(email_verified="false"), {}, False, id="unverified-email"),
+        pytest.param(_tokeninfo(email_verified=None), {}, False, id="no-email-verified"),
+        pytest.param(
+            {"statusCode": 200, "headers": {}, "body": "<html>error</html>"},
+            {},
+            False,
+            id="non-json-body",
+        ),
+        pytest.param({"statusCode": 200, "headers": {}}, {}, False, id="no-body"),
+        pytest.param({"error": "ECONNRESET"}, {}, False, id="request-error-item"),
+        pytest.param(
+            _tokeninfo(aud="https://REPLACE-WITH-N8N-CLOUD-RUN-URL.run.app"),
+            {"expected_oidc_audience": "https://REPLACE-WITH-N8N-CLOUD-RUN-URL.run.app"},
+            False,
+            id="placeholder-audience",
+        ),
+        pytest.param(
+            _tokeninfo(email="REPLACE_WITH_SCHEDULER_SA_EMAIL"),
+            {"expected_scheduler_sa_email": "REPLACE_WITH_SCHEDULER_SA_EMAIL"},
+            False,
+            id="placeholder-email",
+        ),
+        pytest.param(
+            _tokeninfo(aud=""), {"expected_oidc_audience": ""}, False, id="empty-audience"
+        ),
+        pytest.param(
+            _tokeninfo(email=""), {"expected_scheduler_sa_email": ""}, False, id="empty-email"
+        ),
+    ],
+)
+def test_validate_oidc_claims_fails_closed(
+    dispatcher: dict[str, Any],
+    response: dict[str, Any],
+    config: dict[str, str],
+    authorized: bool,
+) -> None:
+    result = _run_js(
+        _code(dispatcher, D_VALIDATE_CLAIMS),
+        json_input=response,
+        config=_dispatcher_config(**config),
+    )
+
+    assert result == {"json": {"authorized": authorized}}
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ({"authorized": True}, True),
+        ({"authorized": "true"}, False),
+        ({"authorized": 1}, False),
+        ({"authorized": False}, False),
+        ({}, False),
+    ],
+)
+def test_authorized_gate_requires_a_strict_boolean(
+    dispatcher: dict[str, Any], item: dict[str, Any], expected: bool
+) -> None:
+    conditions = _node(dispatcher, D_AUTHORIZED)["parameters"]["conditions"]
+    assert conditions["combinator"] == "and"
+    (condition,) = conditions["conditions"]
+    assert condition["operator"] == {"type": "boolean", "operation": "true", "singleValue": True}
+
+    result = _run_js(f"return ({_expression(condition['leftValue'])});", json_input=item)
+
+    assert result is expected
+
+
+# --------------------------------------------------------------------------- 200 response paths
+
+
+def test_fetch_reads_the_api_base_url_from_the_configuration(dispatcher: dict[str, Any]) -> None:
+    """After the OIDC gate ``$json`` holds the claims verdict, not the configuration."""
+    fetch = _node(dispatcher, D_FETCH)
+    assert fetch["parameters"]["url"] == (
+        "={{ $('Workflow configuration').first().json.api_base_url }}/api/v1/alerts/pending"
+    )
+    assert fetch["alwaysOutputData"] is True, "an empty [] batch must still reach Respond 200 OK"
+
+
+def test_every_authorized_path_answers_200(dispatcher: dict[str, Any]) -> None:
+    status, body = _respond_body(dispatcher, D_RESPOND_200)
+    assert status == 200
+    assert body == {"status": "ok"}
+    assert all(branch == [] for branch in _outputs(dispatcher, D_RESPOND_200))
+    respond_nodes = {
+        node["name"]
+        for node in dispatcher["nodes"]
+        if node["type"] == "n8n-nodes-base.respondToWebhook"
+    }
+    assert respond_nodes == {D_RESPOND_200, D_RESPOND_401}
+
+    assert _outputs(dispatcher, D_FETCH) == [[D_EXPAND]]
+    assert _outputs(dispatcher, D_EXPAND) == [[D_ANY_DELIVERIES]]
+    assert _outputs(dispatcher, D_ANY_DELIVERIES) == [[D_LOOP], [D_RESPOND_200]]
+    # splitInBatches v3: output 0 is "done", output 1 is "loop".
+    assert _outputs(dispatcher, D_LOOP) == [[D_RESPOND_200], [D_ROUTE]]
+
+
+@requires_node
+@pytest.mark.parametrize(
+    "fetched",
+    [
+        pytest.param({}, id="empty-batch-placeholder-item"),
+        pytest.param({"id": "not-a-uuid"}, id="only-invalid-alerts"),
+        pytest.param(_alert(deliveries=[]), id="no-dispatchable-deliveries"),
+    ],
+)
+def test_batches_without_deliveries_yield_one_sentinel(
+    dispatcher: dict[str, Any], fetched: dict[str, Any]
+) -> None:
+    items = _run_js(
+        _dispatcher_code(dispatcher, D_EXPAND),
+        json_input=fetched,
+        nodes={D_CONFIG: _dispatcher_config()},
+    )
+
+    assert items == [{"json": {"no_deliveries": True}}]
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ({"no_deliveries": True}, False),
+        ({"alert_id": ALERT_ID, "channel": "discord", "attempt_count": 0}, True),
+        ({"alert_id": ALERT_ID, "channel": "telegram", "attempt_count": 2}, True),
+    ],
+)
+def test_any_deliveries_gate_routes_the_sentinel_to_respond(
+    dispatcher: dict[str, Any], item: dict[str, Any], expected: bool
+) -> None:
+    conditions = _node(dispatcher, D_ANY_DELIVERIES)["parameters"]["conditions"]
+    assert conditions["combinator"] == "and"
+    (condition,) = conditions["conditions"]
+    assert condition["operator"] == {"type": "boolean", "operation": "true", "singleValue": True}
+
+    result = _run_js(f"return ({_expression(condition['leftValue'])});", json_input=item)
+
+    assert result is expected
 
 
 # --------------------------------------------------------------------------- Telegram verification

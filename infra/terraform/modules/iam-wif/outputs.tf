@@ -32,3 +32,8 @@ output "workload_identity_provider" {
   description = "Full provider resource name (GitHub variable GCP_WORKLOAD_IDENTITY_PROVIDER)."
   value       = google_iam_workload_identity_pool_provider.github.name
 }
+
+output "n8n_sa_email" {
+  description = "n8n runtime service account."
+  value       = google_service_account.this["n8n"].email
+}

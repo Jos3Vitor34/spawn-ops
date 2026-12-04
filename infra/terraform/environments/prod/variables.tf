@@ -134,3 +134,39 @@ variable "budget_credit_types_treatment" {
     error_message = "budget_credit_types_treatment must be INCLUDE_ALL_CREDITS or EXCLUDE_ALL_CREDITS."
   }
 }
+
+# --- n8n (003) ---
+
+variable "n8n_image" {
+  description = "Pinned upstream n8n image; null keeps the cloud-run module default (validated there)."
+  type        = string
+  default     = null
+}
+
+variable "n8n_db_host" {
+  description = "Neon host of the dedicated n8n database. Set it in a gitignored *.auto.tfvars file."
+  type        = string
+}
+
+variable "n8n_db_user" {
+  description = "Neon role that owns the n8n database. Set it in a gitignored *.auto.tfvars file."
+  type        = string
+}
+
+variable "n8n_db_name" {
+  description = "Dedicated n8n database name; null keeps the module default (n8n)."
+  type        = string
+  default     = null
+}
+
+variable "n8n_request_timeout_seconds" {
+  description = "n8n Cloud Run request timeout in seconds; null keeps the module default (360)."
+  type        = number
+  default     = null
+}
+
+variable "n8n_dispatch_schedule" {
+  description = "Cron schedule of the n8n alert dispatch job; null keeps the scheduler module default (every 30 minutes)."
+  type        = string
+  default     = null
+}

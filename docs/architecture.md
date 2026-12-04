@@ -18,9 +18,17 @@ Cloud Scheduler (0 */6 * * *, OIDC)
                          analytics-py (Cloud Run, min=0)
                                     ├─► Neon serverless PostgreSQL 16
                                     ├─► GCS active-listings.json (exported after catalog writes)
-                                    ├─◄ n8n polls pending alerts every 30 min ──► Discord & Telegram
+                                    ├─◄ n8n polls pending alerts ──► Discord & Telegram
                                     ├─◄ n8n Telegram bot: /price, /preco, /watch (owner chat only)
                                     └─► GET /internal/v1/search on collector-go (cache miss only, OIDC)
+
+Cloud Scheduler (*/30 * * * *, OIDC)
+  └─► POST /webhook/spawnops-dispatch-alerts ──┐
+Telegram Bot API (secret-token header)         │
+  └─► POST /webhook/spawnops-telegram-bot ─────┤
+                                               ▼
+                                              n8n (Cloud Run, min=0, max=1, cpu_idle=true)
+                                                └─► Neon serverless PostgreSQL 16 (`n8n` database)
 ```
 
 ## Polyglot boundaries
@@ -30,13 +38,24 @@ Cloud Scheduler (0 */6 * * *, OIDC)
 | `collector-go` | `services/collector-go/` | All storefront HTTP I/O: scheduled collection (a bounded worker pool per storefront, per-domain rate limiters, exponential backoff with full jitter) and the read-only on-demand search `GET /internal/v1/search` (4 s per storefront, partial results on timeout or throttling). It reads the catalog from the GCS manifest and publishes to Pub/Sub. |
 | `analytics-py` | `services/analytics-py/` | Domain logic, persistence, and REST APIs: FastAPI, Pydantic v2 (strict), async SQLAlchemy 2.0, Alembic. It runs the deal engine, ingests events idempotently, exports the catalog manifest, caches comparisons for 20 minutes, and serves the operator and public APIs. |
 | Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` | The **only** channel for price ingestion and alerts between the two services. Push deliveries carry Google-signed OIDC tokens. |
-| Cloud Scheduler | `infra/terraform/modules/scheduler` | Triggers a collection every 6 hours. |
-| n8n | `workflows/n8n/` | Alert orchestration, outbound Discord/Telegram notifications, and the owner-only Telegram command bot. |
+| Cloud Scheduler | `infra/terraform/modules/scheduler` | Triggers a collection every 6 hours and the n8n alert dispatch every 30 minutes. |
+| n8n | `workflows/n8n/` (workflows), `infra/terraform/modules/cloud-run` (service) | Alert orchestration, outbound Discord/Telegram notifications, and the owner-only Telegram command bot. It runs on Cloud Run and keeps its state in its own Neon database. |
 | Terraform | `infra/terraform/` | All GCP resources, IAM, and Workload Identity Federation. No click-ops. |
 
 **Zero synchronous coupling for ingestion (R-001):** `collector-go` never calls `analytics-py`
 over HTTP. When the catalog changes, `analytics-py` exports `active-listings.json` to GCS, and the
 collector reads that manifest at the start of each cycle.
+
+**n8n scales to zero too (003).** The `n8n` Cloud Run service runs the pinned upstream image with
+`min=0`, `max=1` (n8n keeps in-process state and has no queue broker, so one instance avoids
+split brain) and request-based billing (`cpu_idle = true`). Because an idle instance gets no CPU,
+nothing inside n8n runs on a timer. Cloud Scheduler calls the dispatcher webhook every 30 minutes
+with an OIDC token, and Telegram calls the bot webhook. Both workflows answer from a Respond to
+Webhook node only after their work is done, so Cloud Run keeps the CPU allocated for the whole
+run. A startup probe on `/healthz/readiness` holds the first request after a cold start until n8n
+has connected to Neon and run its migrations. n8n's owner account, workflows, encrypted
+credentials and failed executions (kept 7 days) live in a dedicated `n8n` database on the same
+Neon project, reached over TLS on the direct endpoint, apart from the `analytics-py` schema.
 
 **One bounded read-only exception (Constitution v1.2.0, Principle I):** on a comparison cache miss,
 `analytics-py` calls `GET /internal/v1/search` on `collector-go` with a Google-signed OIDC ID token
@@ -73,28 +92,35 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | --- | --- | --- | --- |
 | Cloud Run `collector-go` | min 0, max 2, concurrency 8, timeout 630s, 256Mi, 1 vCPU | 120 runs/month × ~30s + on-demand searches on cache misses | $0.00 (free tier) |
 | Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU | ~2,500–5,000 requests/month (includes 30-min n8n polling and `/price` commands) | $0.00 (free tier) |
-| Cloud Scheduler | 1 job (`0 */6 * * *`) | 1 job | $0.00 (3 free jobs) |
+| Cloud Run `n8n` | min 0, max 1, `cpu_idle = true`, 1Gi, 1 vCPU, timeout 360s | 1,440 dispatch runs/month plus Telegram commands, ~25,000–45,000 vCPU-s | $0.00 (free tier) |
+| Cloud Scheduler | 2 jobs (`0 */6 * * *` collection, `*/30 * * * *` n8n dispatch) | 2 jobs | $0.00 (3 free jobs) |
 | Pub/Sub | topic + DLQ + DLQ pull subscription | < 100 MB/month | $0.00 (10 GB free) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0.00 |
-| Secret Manager | 3 active secret versions | < 1,000 accesses/month | $0.00 (6 free versions) |
+| Secret Manager | 5 active secret versions | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
 | Artifact Registry | 2 images, keep the 3 latest versions | < 0.4 GB | $0.00 (0.5 GB free) |
-| Neon PostgreSQL 16 | free tier, `-pooler` endpoint | ~35 MB plus a small `price_search_cache`, ~30–35 CU-h/month | $0.00 (0.5 GB / 190 CU-h free) |
+| Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~30–35 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
 | **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
 
-Guardrails: every Cloud Run service runs with `min-instances=0`, and `deploy.yml` fails a
-deployment that leaves a non-zero minimum. There is no Cloud SQL, no always-on compute and no
+Guardrails: every Cloud Run service runs with `min-instances=0`. `deploy.yml` fails a deployment
+that leaves `collector-go` or `analytics-py` with a non-zero minimum, and Terraform pins `n8n` to
+0. There is no Cloud SQL, no always-on compute and no
 VPC connector: `collector-go` accepts all ingress but only the scheduler and `analytics-py`
 service accounts hold `roles/run.invoker` on it (the deploy service account can also invoke it
-through `roles/run.developer`). The n8n poll runs every 30 minutes with `limit=20` so Neon can
-auto-suspend between polls. Artifact Registry keeps the 3 latest versions of each image
+through `roles/run.developer`). `n8n` is the only public Cloud Run service besides
+`analytics-py`, because Telegram cannot send IAM tokens; both of its webhooks authenticate every
+request themselves (see the security model). The deploy service account has no role on `n8n`:
+Terraform owns its pinned image. The n8n dispatch runs every 30 minutes with `limit=20`, so Neon
+can auto-suspend between runs. Artifact Registry keeps the 3 latest versions of each image
 (`keep-latest-3`, `cleanup_policy_dry_run = false`).
 
 ## Security model
 
 - **No static credentials.** There are no service account keys, and CI/CD uses GitHub OIDC with
   Workload Identity Federation, restricted to this repository's `main` branch. Runtime secrets
-  live only in Secret Manager, each readable only by the identity that needs it.
+  live only in Secret Manager, each readable only by the identity that needs it (`sa-n8n` reads
+  only `N8N_DB_PASSWORD` and `N8N_ENCRYPTION_KEY`). Discord, Telegram and operator credentials
+  live in n8n, encrypted with `N8N_ENCRYPTION_KEY`.
 - **Authenticated boundaries.**
   - `/internal/collect` and `/internal/v1/search`: Cloud Run IAM (`roles/run.invoker` for the
     scheduler and `analytics-py` service accounts only; the deploy service account's
@@ -102,6 +128,13 @@ auto-suspend between polls. Artifact Registry keeps the 3 latest versions of eac
   - `/internal/pubsub/price-collected`: Google OIDC JWT verification of signature, issuer,
     audience and service account email.
   - Operator writes and delivery acks: a Bearer token compared in constant time.
+  - n8n dispatcher webhook: the workflow verifies the Cloud Scheduler OIDC token through Google's
+    `tokeninfo` (issuer, audience, `sa-scheduler` email, verified email) and answers HTTP 401
+    before any other call.
+  - n8n Telegram webhook: n8n Header Auth checks `X-Telegram-Bot-Api-Secret-Token` and answers
+    HTTP 403 before the workflow runs; then the owner chat gate drops every other chat.
+  - The n8n editor is public but needs the owner account, which is created through an
+    authenticated `gcloud run services proxy` before the public invoker binding exists.
 - **Strict validation.** Every payload is schema-validated (Pydantic strict mode, JSON Schema
   contracts) before any state change, including the per-storefront HTTPS `store_url` allowlist.
 - **Abuse protection.** The public comparison endpoint is rate limited per caller and cached for

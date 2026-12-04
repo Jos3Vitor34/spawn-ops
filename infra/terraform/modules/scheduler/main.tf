@@ -1,5 +1,6 @@
 # 6-hourly collection trigger (Constitution Principle I): Cloud Scheduler calls collector-go
 # POST /internal/collect with an OIDC token for the dedicated invoker service account.
+# 003 adds the 30-minute n8n alert dispatch trigger (POST to the dispatcher webhook, same identity).
 
 terraform {
   required_version = ">= 1.9"
@@ -46,4 +47,39 @@ resource "google_cloud_scheduler_job" "collect" {
   }
 
   depends_on = [google_cloud_run_v2_service_iam_member.scheduler_invoker]
+}
+
+# n8n alert dispatch (003, R-002): with request-based CPU, n8n runs only inside a request, so Cloud
+# Scheduler POSTs the dispatcher webhook and the workflow answers once the batch is done. n8n is
+# public (Telegram cannot mint ID tokens), so no invoker binding: the workflow itself verifies this
+# OIDC token's issuer, audience and service account email before any other call.
+locals {
+  # Single source of the dispatch attempt deadline: the job uses it, and the
+  # n8n_request_timeout_seconds validation checks the Cloud Run timeout covers it.
+  n8n_dispatch_attempt_deadline_seconds = var.n8n_dispatch_timeout_seconds + 30
+}
+
+resource "google_cloud_scheduler_job" "n8n_dispatch_alerts" {
+  project     = var.project_id
+  region      = var.region
+  name        = "n8n-dispatch-alerts"
+  description = "Runs the n8n deal alert dispatcher (Discord and Telegram)."
+  schedule    = var.n8n_dispatch_schedule
+  time_zone   = var.time_zone
+
+  # The attempt must outlive the workflow's execution timeout.
+  attempt_deadline = "${local.n8n_dispatch_attempt_deadline_seconds}s"
+
+  # Zero retries (the default, so no retry_config block; see the collect job): pending deliveries
+  # are picked up by the next run 30 minutes later.
+
+  http_target {
+    http_method = "POST"
+    uri         = "${var.n8n_uri}/webhook/spawnops-dispatch-alerts"
+
+    oidc_token {
+      service_account_email = var.scheduler_sa_email
+      audience              = var.n8n_uri
+    }
+  }
 }

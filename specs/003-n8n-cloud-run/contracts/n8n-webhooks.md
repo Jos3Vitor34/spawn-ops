@@ -1,0 +1,40 @@
+# Webhook Contracts: Serverless n8n on Cloud Run
+
+**Feature**: `003-n8n-cloud-run` | **Date**: 2026-12-04
+
+Both webhooks run on `https://n8n-<project_number>.<region>.run.app` (`N8N_PROXY_HOPS=1`, `cpu_idle=true`) and MUST use `responseMode: "responseNode"` with explicit `Respond to Webhook` nodes on every execution path so Cloud Run keeps CPU allocated until execution completes.
+
+---
+
+## 1. Alert Dispatcher Webhook (`deal-alert-dispatcher.json`)
+
+- **Method & Path**: `POST /webhook/spawnops-dispatch-alerts`
+- **Caller**: GCP Cloud Scheduler job `n8n-dispatch-alerts` (`*/30 * * * *`, `Etc/UTC`, `retry_count = 0`, `attempt_deadline = 330s`).
+- **Authentication**: `Authorization: Bearer <google-oidc-id-token>` minted by `sa-scheduler@<project_id>.iam.gserviceaccount.com` with `audience = https://n8n-<project_number>.<region>.run.app`.
+- **Verification Flow**:
+  1. **Extract bearer token** (`Code` node): parses `headers.authorization` (case-insensitive header key), requires `Bearer <jwt>` where `<jwt>` matches `/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/`.
+  2. **Verify Google OIDC token** (`HTTP Request` node): calls `GET https://oauth2.googleapis.com/tokeninfo?id_token=<token>` (`timeout: 5000`, `fullResponse: true`, `neverError: true`, `responseFormat: "json"`).
+  3. **Validate OIDC claims** (`Code` or `IF` node): fails closed unless ALL hold:
+     - HTTP status is `200`
+     - `body.iss === "https://accounts.google.com"` (or `"accounts.google.com"`)
+     - `body.aud === expected_oidc_audience` (configured in `Workflow configuration`, trimmed of trailing `/`, matching `n8n_uri`)
+     - `body.email === expected_scheduler_sa_email` (configured in `Workflow configuration`, matching `sa-scheduler@<project_id>.iam.gserviceaccount.com`)
+     - `body.email_verified === "true" || body.email_verified === true`
+     - Placeholder values (`REPLACE` in `expected_oidc_audience` or `expected_scheduler_sa_email`) NEVER match.
+  4. **Unauthorized branch**: `Respond to Webhook` returns HTTP `401` with body `{"error": "unauthorized"}` and stops (zero calls to `analytics-py`, Discord, or Telegram).
+  5. **Authorized branch**: runs `Fetch pending alerts` (`limit=20&max_attempts=5`) → `Expand deliveries` → `Loop over deliveries` (1-second pacing, Discord embed + Telegram verified `ok === true` & `message_id`, sanitized error acks) → from `Loop over deliveries` **done** output (`index 0`), `Respond to Webhook` returns HTTP `200` with body `{"status": "ok"}`.
+  - *Note on empty alert batch*: When `Fetch pending alerts` returns an empty list `[]` (or when every returned alert is invalid and skipped), `Expand deliveries` emits a single sentinel item and an `Any deliveries?` (`IF`) node routes that sentinel directly to `Respond 200 OK` (HTTP `200`, `{"status": "ok"}`), preventing the HTTP request from hanging until timeout. Valid delivery items take the true branch into `Loop over deliveries`, whose `done` output (`index 0`) also routes to `Respond 200 OK`.
+
+---
+
+## 2. Telegram Command Bot Webhook (`telegram-command-bot.json`)
+
+- **Method & Path**: `POST /webhook/spawnops-telegram-bot`
+- **Caller**: Telegram Bot API servers (configured via one-time `setWebhook` with `url`, `secret_token`, and `allowed_updates=["message"]`).
+- **Authentication (Defense in Depth)**:
+  1. **Layer 1 — Webhook Header Auth**: n8n `Webhook` node uses `authentication: "headerAuth"` referencing credential `SpawnOps Telegram webhook secret` (header name `X-Telegram-Bot-Api-Secret-Token`, value `<32+ char random secret>`). Missing/mismatched header is rejected by n8n with HTTP `403` before any node executes.
+  2. **Layer 2 — Owner Chat Gate**: `Owner chat only` checks strict numeric regex `/^-?[0-9]{1,20}$/` on `owner_chat_id` and exact string equality with `String(($json.body?.message ?? $json.message)?.chat?.id ?? '')`.
+- **Response Wiring**:
+  - **Non-owner branch** (`Owner chat only` false output): `Respond to Webhook` returns HTTP `200` with `{"ok": true}` immediately (zero analytics API calls, zero Telegram replies, prevents Telegram retry storm).
+  - **Owner branch**: `Parse command` → `Route command` (`price` / `watch` / `usage`) → `Compare prices` / `Register watch` → `Format price reply` / `Format watch reply` → `Send reply` → `Respond to Webhook` returns HTTP `200` with `{"ok": true}`.
+- **Payload Compatibility**: Because a `Webhook` node nests the JSON body under `$json.body` (unlike `telegramTrigger` which puts update fields at top-level `$json`), `Owner chat only` and `Parse command` read `($json.body?.message ?? $json.message)` so both Webhook payloads and direct unit-test inputs work cleanly.

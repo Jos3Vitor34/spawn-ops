@@ -51,3 +51,13 @@ variable "operator_api_token_secret_id" {
   description = "Secret Manager ID of OPERATOR_API_TOKEN."
   type        = string
 }
+
+variable "n8n_db_password_secret_id" {
+  description = "Secret Manager ID of N8N_DB_PASSWORD (read only by the n8n runtime identity)."
+  type        = string
+}
+
+variable "n8n_encryption_key_secret_id" {
+  description = "Secret Manager ID of N8N_ENCRYPTION_KEY (read only by the n8n runtime identity)."
+  type        = string
+}

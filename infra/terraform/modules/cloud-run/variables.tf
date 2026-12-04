@@ -172,3 +172,115 @@ variable "pubsub_push_sa_email" {
   description = "analytics-py PUBSUB_PUSH_SA_EMAIL (expected signer of push tokens)."
   type        = string
 }
+
+# --- n8n (003): scale-to-zero orchestration service backed by Neon and Secret Manager ---
+
+variable "n8n_sa_email" {
+  description = "n8n runtime service account (reads only N8N_DB_PASSWORD and N8N_ENCRYPTION_KEY)."
+  type        = string
+}
+
+variable "n8n_image" {
+  description = "Pinned upstream n8n image owned by Terraform (research.md R-006). Floating tags such as latest are rejected."
+  type        = string
+  default     = "docker.io/n8nio/n8n:1.123.103"
+  nullable    = false
+
+  validation {
+    # A pinned MAJOR.MINOR.PATCH tag (optionally with a suffix such as -debian): untagged images,
+    # latest, stable, beta and next would make revisions non-reproducible.
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)+:[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.]+)?$", var.n8n_image))
+    error_message = "n8n_image must be pinned to a MAJOR.MINOR.PATCH tag (e.g. docker.io/n8nio/n8n:1.123.103); untagged and floating tags such as :latest are rejected."
+  }
+}
+
+variable "n8n_url" {
+  description = "Deterministic public HTTPS URL of the n8n service (WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^https://[a-z0-9.-]+$", var.n8n_url))
+    error_message = "n8n_url must be an https:// origin without a path or trailing slash."
+  }
+}
+
+variable "n8n_host" {
+  description = "Host name of n8n_url (N8N_HOST)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]*[a-z0-9]$", var.n8n_host))
+    error_message = "n8n_host must be a bare host name."
+  }
+
+  validation {
+    condition     = var.n8n_url == "https://${var.n8n_host}"
+    error_message = "n8n_url must equal https://<n8n_host>."
+  }
+}
+
+variable "n8n_db_host" {
+  description = "Neon host of the dedicated n8n database (quickstart.md Scenario B)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]*[a-z0-9]$", var.n8n_db_host))
+    error_message = "n8n_db_host must be a bare host name."
+  }
+}
+
+variable "n8n_db_port" {
+  description = "PostgreSQL port of the n8n database."
+  type        = number
+  default     = 5432
+  nullable    = false
+
+  validation {
+    condition     = var.n8n_db_port >= 1 && var.n8n_db_port <= 65535 && floor(var.n8n_db_port) == var.n8n_db_port
+    error_message = "n8n_db_port must be a whole number between 1 and 65535."
+  }
+}
+
+variable "n8n_db_name" {
+  description = "Dedicated n8n database, isolated from the analytics-py Alembic-managed database."
+  type        = string
+  default     = "n8n"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z_][A-Za-z0-9_-]{0,62}$", var.n8n_db_name))
+    error_message = "n8n_db_name must be a valid PostgreSQL database name."
+  }
+}
+
+variable "n8n_db_user" {
+  description = "Neon role that owns the n8n database (its password lives only in N8N_DB_PASSWORD)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z_][A-Za-z0-9_-]{0,62}$", var.n8n_db_user))
+    error_message = "n8n_db_user must be a valid PostgreSQL role name."
+  }
+}
+
+variable "n8n_db_password_secret_id" {
+  description = "Secret Manager ID mounted as n8n DB_POSTGRESDB_PASSWORD."
+  type        = string
+}
+
+variable "n8n_encryption_key_secret_id" {
+  description = "Secret Manager ID mounted as n8n N8N_ENCRYPTION_KEY."
+  type        = string
+}
+
+variable "n8n_request_timeout_seconds" {
+  description = "Cloud Run request timeout of n8n; covers the dispatcher's 300s execution timeout plus the Scheduler 330s attempt deadline (R-002, R-005)."
+  type        = number
+  default     = 360
+  nullable    = false
+
+  validation {
+    condition     = var.n8n_request_timeout_seconds >= 60 && var.n8n_request_timeout_seconds <= 1800 && floor(var.n8n_request_timeout_seconds) == var.n8n_request_timeout_seconds
+    error_message = "n8n_request_timeout_seconds must be a whole number between 60 and 1800."
+  }
+}
