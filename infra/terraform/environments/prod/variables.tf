@@ -164,3 +164,9 @@ variable "n8n_request_timeout_seconds" {
   type        = number
   default     = null
 }
+
+variable "n8n_dispatch_schedule" {
+  description = "Cron schedule of the n8n alert dispatch job; null keeps the scheduler module default (every 30 minutes)."
+  type        = string
+  default     = null
+}

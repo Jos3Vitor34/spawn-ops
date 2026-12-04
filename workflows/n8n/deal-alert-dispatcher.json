@@ -3,9 +3,13 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## SpawnOps deal alert dispatcher\n\nPolls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=20`; deliveries in retry backoff `5m -> 30m -> 2h -> 6h` or `dead_letter` are skipped server-side) every 30 minutes and sends each\ndispatchable delivery, one at a time with a 1-second pause (Discord/Telegram rate limits), to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019).\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `telegram_chat_id`.\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nTelegram is acked `delivered` only after **Verify Telegram response** sees a 2xx body with `ok === true` and a `message_id`; anything else is a failure.\nAlerts carrying `cross_store_context` show the cheapest same-currency competing store.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502` or\n`Telegram Bot API HTTP 403 (error_code=403)`, because\n`last_error` is public on `GET /api/v1/alerts`.",
-        "height": 400,
-        "width": 520
+        "content": "## SpawnOps deal alert dispatcher\n\nRuns when Cloud Scheduler (`n8n-dispatch-alerts`, every 30 minutes) calls `POST /webhook/spawnops-dispatch-alerts` with a Google OIDC ID token. **Extract bearer token** → **Verify Google OIDC token** (Google `tokeninfo`) → **Validate OIDC claims** fail closed unless `iss` is Google, `aud` equals `expected_oidc_audience`, `email` equals `expected_scheduler_sa_email` and the email is verified; any other caller gets HTTP 401 with no downstream call.\n\nAn authorized run polls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=20`; deliveries in retry backoff `5m -> 30m -> 2h -> 6h` or `dead_letter` are skipped server-side) and sends each dispatchable delivery, one at a time with a 1-second pause (Discord/Telegram rate limits), to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019). Every path ends in a Respond to Webhook node (HTTP 200 once the batch is done or empty), which keeps Cloud Run CPU allocated until the run completes.\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL), `telegram_chat_id`, `expected_oidc_audience` (Terraform output `n8n_uri`) and `expected_scheduler_sa_email` (`sa-scheduler@<project_id>.iam.gserviceaccount.com`).\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nTelegram is acked `delivered` only after **Verify Telegram response** sees a 2xx body with `ok === true` and a `message_id`; anything else is a failure.\nAlerts carrying `cross_store_context` show the cheapest same-currency competing store.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502` or\n`Telegram Bot API HTTP 403 (error_code=403)`, because\n`last_error` is public on `GET /api/v1/alerts`.",
+        "height": 560,
+        "width": 520,
+        "position": [
+          -380,
+          -520
+        ]
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d01",
       "name": "Setup notes",
@@ -18,22 +22,182 @@
     },
     {
       "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "minutes",
-              "minutesInterval": 30
-            }
-          ]
-        }
+        "httpMethod": "POST",
+        "path": "spawnops-dispatch-alerts",
+        "responseMode": "responseNode",
+        "options": {}
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d02",
-      "name": "Every 30 minutes",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
+      "name": "Dispatcher webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
       "position": [
         -380,
         100
+      ],
+      "webhookId": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d17"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Extracts the Cloud Scheduler OIDC ID token from the Authorization header (header names are\n// case-insensitive). Anything but `Bearer <jwt>` (a JWT is three base64url segments) yields\n// an empty token, which Validate OIDC claims rejects (contracts/n8n-webhooks.md §1).\nconst MAX_TOKEN_LENGTH = 4096;\nconst headers = $('Dispatcher webhook').item.json.headers ?? {};\nconst key = Object.keys(headers).find((name) => name.toLowerCase() === 'authorization');\nconst value = key === undefined ? '' : String(headers[key] ?? '');\nconst match = /^\\s*bearer\\s+([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)\\s*$/i.exec(value);\nconst token = match !== null && match[1].length <= MAX_TOKEN_LENGTH ? match[1] : '';\nreturn { json: { bearer_token: token } };"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d18",
+      "name": "Extract bearer token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        60,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://oauth2.googleapis.com/tokeninfo",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "id_token",
+              "value": "={{ $json.bearer_token }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d19",
+      "name": "Verify Google OIDC token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Fails closed unless Google's tokeninfo vouches for an ID token minted for this n8n service\n// (aud = expected_oidc_audience) by the Cloud Scheduler service account (email =\n// expected_scheduler_sa_email). Empty or REPLACE placeholder settings never match\n// (contracts/n8n-webhooks.md §1).\nconst config = $('Workflow configuration').first().json;\nconst setting = (value) => {\n  const text = typeof value === 'string' ? value.trim() : '';\n  return text !== '' && !text.includes('REPLACE') ? text : null;\n};\nconst expectedAudience = (setting(config.expected_oidc_audience) ?? '').replace(/\\/+$/, '');\nconst expectedEmail = setting(config.expected_scheduler_sa_email) ?? '';\nconst response = $json ?? {};\nconst claims = response.body !== null && typeof response.body === 'object' ? response.body : {};\nconst authorized = expectedAudience !== ''\n  && expectedEmail !== ''\n  && response.statusCode === 200\n  && (claims.iss === 'https://accounts.google.com' || claims.iss === 'accounts.google.com')\n  && claims.aud === expectedAudience\n  && claims.email === expectedEmail\n  && (claims.email_verified === true || claims.email_verified === 'true');\nif (!authorized) {\n  console.warn('Rejected dispatcher webhook call: Google OIDC token verification failed');\n}\nreturn { json: { authorized } };"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d20",
+      "name": "Validate OIDC claims",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "authorized-scheduler",
+              "leftValue": "={{ $json.authorized === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d21",
+      "name": "Authorized scheduler?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\n  \"error\": \"unauthorized\"\n}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d22",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        940,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "any-deliveries",
+              "leftValue": "={{ $json.no_deliveries !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d23",
+      "name": "Any deliveries?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1380,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\n  \"status\": \"ok\"\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d24",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1820,
+        -160
       ]
     },
     {
@@ -52,6 +216,18 @@
               "name": "telegram_chat_id",
               "value": "REPLACE_WITH_TELEGRAM_CHAT_ID",
               "type": "string"
+            },
+            {
+              "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7da3",
+              "name": "expected_oidc_audience",
+              "value": "https://REPLACE-WITH-N8N-CLOUD-RUN-URL.run.app",
+              "type": "string"
+            },
+            {
+              "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7da4",
+              "name": "expected_scheduler_sa_email",
+              "value": "REPLACE_WITH_SCHEDULER_SA_EMAIL",
+              "type": "string"
             }
           ]
         },
@@ -68,7 +244,7 @@
     },
     {
       "parameters": {
-        "url": "={{ $json.api_base_url }}/api/v1/alerts/pending",
+        "url": "={{ $('Workflow configuration').first().json.api_base_url }}/api/v1/alerts/pending",
         "sendQuery": true,
         "queryParameters": {
           "parameters": [
@@ -91,23 +267,24 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        60,
+        940,
         100
       ],
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 2000
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
     },
     {
       "parameters": {
-        "jsCode": "// Expands each pending alert (GET /api/v1/alerts/pending embeds only the deliveries that are\n// still dispatchable: not backing off and not dead_letter) into one item per Discord/Telegram\n// delivery. The optional same-currency cross_store_context (FR-011) adds a comparison line.\n// Prices are integer cents formatted with string arithmetic only: no floats (Principle II).\nconst config = $('Workflow configuration').first().json;\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nconst CURRENCIES = {\n  BRL: { symbol: 'R$', thousands: '.', decimal: ',' },\n  USD: { symbol: 'US$', thousands: ',', decimal: '.' },\n};\nconst STOREFRONTS = { steam: 'Steam', gog: 'GOG', epic: 'Epic Games Store' };\nconst RULES = {\n  all_time_low: 'All-time historical low',\n  target_price_reached: 'Target price reached',\n  major_discount_drop: 'Major discount drop',\n};\nconst CHANNELS = new Set(['discord', 'telegram']);\n\nconst isCents = (value) => Number.isSafeInteger(value) && value >= 0;\n\nfunction formatCents(cents, currency) {\n  const format = CURRENCIES[currency];\n  const digits = String(cents).padStart(3, '0');\n  const units = digits.slice(0, -2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, format.thousands);\n  return format.symbol + ' ' + units + format.decimal + digits.slice(-2);\n}\n\n// Telegram legacy Markdown: escape the entity markers in user-controlled text.\nconst escapeMarkdown = (text) => String(text).replace(/([_*\\x60\\[])/g, '\\\\$1');\n\nfunction isValidAlert(alert) {\n  return Boolean(alert)\n    && UUID.test(String(alert.id ?? ''))\n    && typeof alert.game_title === 'string' && alert.game_title.length > 0\n    && Object.prototype.hasOwnProperty.call(CURRENCIES, alert.currency)\n    && isCents(alert.base_price_cents) && isCents(alert.final_price_cents)\n    && Number.isInteger(alert.discount_percent) && alert.discount_percent >= 0 && alert.discount_percent <= 100\n    && typeof alert.store_url === 'string' && /^https?:\\/\\/[^\\s]+$/i.test(alert.store_url)\n    && Array.isArray(alert.triggered_rules) && Array.isArray(alert.deliveries);\n}\n\n// Same-currency competing best price frozen at alert time (data-model.md §2). A malformed\n// context is dropped (the alert itself is still sent); prices stay integer cents.\nfunction crossStore(alert) {\n  const context = alert.cross_store_context;\n  if (context === null || typeof context !== 'object' || Array.isArray(context)) return null;\n  if (typeof context.is_best_tracked_price !== 'boolean'\n    || !Object.prototype.hasOwnProperty.call(STOREFRONTS, context.cheapest_competing_storefront)\n    || !isCents(context.cheapest_competing_price_cents)\n    || typeof context.cheapest_competing_store_url !== 'string'\n    || !/^https:\\/\\/[^\\s]+$/i.test(context.cheapest_competing_store_url)) {\n    return null;\n  }\n  const store = STOREFRONTS[context.cheapest_competing_storefront];\n  const price = formatCents(context.cheapest_competing_price_cents, alert.currency);\n  return {\n    label: context.is_best_tracked_price\n      ? 'Best tracked price in ' + alert.currency + ' (next: ' + store + ' ' + price + ')'\n      : 'Cheaper at ' + store + ': ' + price,\n    url: context.cheapest_competing_store_url,\n  };\n}\n\nfunction describe(alert) {\n  return {\n    storefront: STOREFRONTS[alert.storefront] ?? String(alert.storefront),\n    base: formatCents(alert.base_price_cents, alert.currency),\n    final: formatCents(alert.final_price_cents, alert.currency),\n    discounted: alert.final_price_cents < alert.base_price_cents,\n    rules: alert.triggered_rules.map((rule) => RULES[rule] ?? String(rule)),\n    crossStore: crossStore(alert),\n  };\n}\n\nfunction discordEmbed(alert) {\n  const d = describe(alert);\n  const price = d.discounted\n    ? '~~' + d.base + '~~ → **' + d.final + '** (-' + alert.discount_percent + '%)'\n    : '**' + d.final + '** (-' + alert.discount_percent + '%)';\n  return {\n    title: alert.game_title.slice(0, 256),\n    url: alert.store_url,\n    color: alert.is_historical_low ? 0x2ecc71 : 0x3498db,\n    description: [\n      '**Storefront:** ' + d.storefront,\n      '**Price (' + alert.currency + '):** ' + price,\n      '**Historical low:** ' + (alert.is_historical_low ? 'Yes 🏆' : 'No'),\n    ].join('\\n'),\n    fields: [\n      { name: 'Triggered rules', value: d.rules.join(', ').slice(0, 1024) },\n      ...(d.crossStore === null ? [] : [{\n        name: 'Cross-store (' + alert.currency + ')',\n        value: (d.crossStore.label + '\\n' + d.crossStore.url).length <= 1024\n          ? d.crossStore.label + '\\n' + d.crossStore.url\n          : d.crossStore.label,\n      }]),\n    ],\n    footer: { text: 'SpawnOps alert ' + alert.id },\n    timestamp: alert.created_at,\n  };\n}\n\nfunction telegramText(alert) {\n  const d = describe(alert);\n  const price = d.discounted\n    ? 'Was ' + d.base + ' → now *' + d.final + '* (-' + alert.discount_percent + '%)'\n    : 'Now *' + d.final + '* (-' + alert.discount_percent + '%)';\n  return [\n    '🎮 *' + escapeMarkdown(alert.game_title) + '*',\n    'Storefront: ' + escapeMarkdown(d.storefront),\n    'Price (' + alert.currency + '): ' + price,\n    'Historical low: ' + (alert.is_historical_low ? 'Yes 🏆' : 'No'),\n    'Triggered rules: ' + escapeMarkdown(d.rules.join(', ')),\n    escapeMarkdown(alert.store_url),\n    ...(d.crossStore === null ? [] : [\n      '🏷️ ' + escapeMarkdown(d.crossStore.label),\n      escapeMarkdown(d.crossStore.url),\n    ]),\n  ].join('\\n');\n}\n\nconst items = [];\n$input.all().forEach((item, index) => {\n  const alert = item.json;\n  if (!isValidAlert(alert)) {\n    console.warn('Skipping alert that violates the PriceAlertResponse contract', String(alert && alert.id));\n    return;\n  }\n  for (const delivery of alert.deliveries) {\n    if (!delivery || !CHANNELS.has(delivery.channel)) continue;\n    const base = { alert_id: alert.id, channel: delivery.channel, attempt_count: delivery.attempt_count };\n    const json = delivery.channel === 'discord'\n      ? { ...base, discord_embed: discordEmbed(alert) }\n      : { ...base, telegram_chat_id: String(config.telegram_chat_id), telegram_text: telegramText(alert) };\n    items.push({ json, pairedItem: { item: index } });\n  }\n});\nreturn items;"
+        "jsCode": "// Expands each pending alert (GET /api/v1/alerts/pending embeds only the deliveries that are\n// still dispatchable: not backing off and not dead_letter) into one item per Discord/Telegram\n// delivery. The optional same-currency cross_store_context (FR-011) adds a comparison line.\n// Prices are integer cents formatted with string arithmetic only: no floats (Principle II).\nconst config = $('Workflow configuration').first().json;\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nconst CURRENCIES = {\n  BRL: { symbol: 'R$', thousands: '.', decimal: ',' },\n  USD: { symbol: 'US$', thousands: ',', decimal: '.' },\n};\nconst STOREFRONTS = { steam: 'Steam', gog: 'GOG', epic: 'Epic Games Store' };\nconst RULES = {\n  all_time_low: 'All-time historical low',\n  target_price_reached: 'Target price reached',\n  major_discount_drop: 'Major discount drop',\n};\nconst CHANNELS = new Set(['discord', 'telegram']);\n\nconst isCents = (value) => Number.isSafeInteger(value) && value >= 0;\n\nfunction formatCents(cents, currency) {\n  const format = CURRENCIES[currency];\n  const digits = String(cents).padStart(3, '0');\n  const units = digits.slice(0, -2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, format.thousands);\n  return format.symbol + ' ' + units + format.decimal + digits.slice(-2);\n}\n\n// Telegram legacy Markdown: escape the entity markers in user-controlled text.\nconst escapeMarkdown = (text) => String(text).replace(/([_*\\x60\\[])/g, '\\\\$1');\n\nfunction isValidAlert(alert) {\n  return Boolean(alert)\n    && UUID.test(String(alert.id ?? ''))\n    && typeof alert.game_title === 'string' && alert.game_title.length > 0\n    && Object.prototype.hasOwnProperty.call(CURRENCIES, alert.currency)\n    && isCents(alert.base_price_cents) && isCents(alert.final_price_cents)\n    && Number.isInteger(alert.discount_percent) && alert.discount_percent >= 0 && alert.discount_percent <= 100\n    && typeof alert.store_url === 'string' && /^https?:\\/\\/[^\\s]+$/i.test(alert.store_url)\n    && Array.isArray(alert.triggered_rules) && Array.isArray(alert.deliveries);\n}\n\n// Same-currency competing best price frozen at alert time (data-model.md §2). A malformed\n// context is dropped (the alert itself is still sent); prices stay integer cents.\nfunction crossStore(alert) {\n  const context = alert.cross_store_context;\n  if (context === null || typeof context !== 'object' || Array.isArray(context)) return null;\n  if (typeof context.is_best_tracked_price !== 'boolean'\n    || !Object.prototype.hasOwnProperty.call(STOREFRONTS, context.cheapest_competing_storefront)\n    || !isCents(context.cheapest_competing_price_cents)\n    || typeof context.cheapest_competing_store_url !== 'string'\n    || !/^https:\\/\\/[^\\s]+$/i.test(context.cheapest_competing_store_url)) {\n    return null;\n  }\n  const store = STOREFRONTS[context.cheapest_competing_storefront];\n  const price = formatCents(context.cheapest_competing_price_cents, alert.currency);\n  return {\n    label: context.is_best_tracked_price\n      ? 'Best tracked price in ' + alert.currency + ' (next: ' + store + ' ' + price + ')'\n      : 'Cheaper at ' + store + ': ' + price,\n    url: context.cheapest_competing_store_url,\n  };\n}\n\nfunction describe(alert) {\n  return {\n    storefront: STOREFRONTS[alert.storefront] ?? String(alert.storefront),\n    base: formatCents(alert.base_price_cents, alert.currency),\n    final: formatCents(alert.final_price_cents, alert.currency),\n    discounted: alert.final_price_cents < alert.base_price_cents,\n    rules: alert.triggered_rules.map((rule) => RULES[rule] ?? String(rule)),\n    crossStore: crossStore(alert),\n  };\n}\n\nfunction discordEmbed(alert) {\n  const d = describe(alert);\n  const price = d.discounted\n    ? '~~' + d.base + '~~ → **' + d.final + '** (-' + alert.discount_percent + '%)'\n    : '**' + d.final + '** (-' + alert.discount_percent + '%)';\n  return {\n    title: alert.game_title.slice(0, 256),\n    url: alert.store_url,\n    color: alert.is_historical_low ? 0x2ecc71 : 0x3498db,\n    description: [\n      '**Storefront:** ' + d.storefront,\n      '**Price (' + alert.currency + '):** ' + price,\n      '**Historical low:** ' + (alert.is_historical_low ? 'Yes 🏆' : 'No'),\n    ].join('\\n'),\n    fields: [\n      { name: 'Triggered rules', value: d.rules.join(', ').slice(0, 1024) },\n      ...(d.crossStore === null ? [] : [{\n        name: 'Cross-store (' + alert.currency + ')',\n        value: (d.crossStore.label + '\\n' + d.crossStore.url).length <= 1024\n          ? d.crossStore.label + '\\n' + d.crossStore.url\n          : d.crossStore.label,\n      }]),\n    ],\n    footer: { text: 'SpawnOps alert ' + alert.id },\n    timestamp: alert.created_at,\n  };\n}\n\nfunction telegramText(alert) {\n  const d = describe(alert);\n  const price = d.discounted\n    ? 'Was ' + d.base + ' → now *' + d.final + '* (-' + alert.discount_percent + '%)'\n    : 'Now *' + d.final + '* (-' + alert.discount_percent + '%)';\n  return [\n    '🎮 *' + escapeMarkdown(alert.game_title) + '*',\n    'Storefront: ' + escapeMarkdown(d.storefront),\n    'Price (' + alert.currency + '): ' + price,\n    'Historical low: ' + (alert.is_historical_low ? 'Yes 🏆' : 'No'),\n    'Triggered rules: ' + escapeMarkdown(d.rules.join(', ')),\n    escapeMarkdown(alert.store_url),\n    ...(d.crossStore === null ? [] : [\n      '🏷️ ' + escapeMarkdown(d.crossStore.label),\n      escapeMarkdown(d.crossStore.url),\n    ]),\n  ].join('\\n');\n}\n\nconst items = [];\n$input.all().forEach((item, index) => {\n  const alert = item.json;\n  // Fetch pending alerts always emits an item: an empty object stands for an empty [] batch.\n  if (alert !== null && typeof alert === 'object' && Object.keys(alert).length === 0) return;\n  if (!isValidAlert(alert)) {\n    console.warn('Skipping alert that violates the PriceAlertResponse contract', String(alert && alert.id));\n    return;\n  }\n  for (const delivery of alert.deliveries) {\n    if (!delivery || !CHANNELS.has(delivery.channel)) continue;\n    const base = { alert_id: alert.id, channel: delivery.channel, attempt_count: delivery.attempt_count };\n    const json = delivery.channel === 'discord'\n      ? { ...base, discord_embed: discordEmbed(alert) }\n      : { ...base, telegram_chat_id: String(config.telegram_chat_id), telegram_text: telegramText(alert) };\n    items.push({ json, pairedItem: { item: index } });\n  }\n});\n// Any deliveries? sends this sentinel straight to Respond 200 OK, so the webhook call is\n// answered even when nothing is dispatchable (contracts/n8n-webhooks.md §1).\nreturn items.length > 0 ? items : [{ json: { no_deliveries: true } }];"
       },
       "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d05",
       "name": "Expand deliveries",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        280,
+        1160,
         100
       ]
     },
@@ -121,7 +298,7 @@
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
       "position": [
-        500,
+        1600,
         100
       ]
     },
@@ -188,7 +365,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        720,
+        1820,
         100
       ]
     },
@@ -211,7 +388,7 @@
       "type": "n8n-nodes-base.discord",
       "typeVersion": 2,
       "position": [
-        960,
+        2060,
         -20
       ],
       "credentials": {
@@ -238,7 +415,7 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        960,
+        2060,
         240
       ],
       "credentials": {
@@ -258,7 +435,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1200,
+        2300,
         -100
       ]
     },
@@ -272,7 +449,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1200,
+        2300,
         40
       ]
     },
@@ -286,7 +463,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1200,
+        2300,
         180
       ]
     },
@@ -300,7 +477,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1200,
+        2300,
         320
       ]
     },
@@ -322,7 +499,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1440,
+        2540,
         100
       ],
       "credentials": {
@@ -346,7 +523,7 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        1660,
+        2760,
         100
       ],
       "webhookId": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d16"
@@ -357,7 +534,7 @@
       "main": [
         [
           {
-            "node": "Fetch pending alerts",
+            "node": "Extract bearer token",
             "type": "main",
             "index": 0
           }
@@ -379,7 +556,7 @@
       "main": [
         [
           {
-            "node": "Loop over deliveries",
+            "node": "Any deliveries?",
             "type": "main",
             "index": 0
           }
@@ -388,7 +565,13 @@
     },
     "Loop over deliveries": {
       "main": [
-        [],
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Route by channel",
@@ -492,17 +675,6 @@
         ]
       ]
     },
-    "Every 30 minutes": {
-      "main": [
-        [
-          {
-            "node": "Workflow configuration",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Report delivery status": {
       "main": [
         [
@@ -530,6 +702,86 @@
         [
           {
             "node": "Report delivery status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatcher webhook": {
+      "main": [
+        [
+          {
+            "node": "Workflow configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract bearer token": {
+      "main": [
+        [
+          {
+            "node": "Verify Google OIDC token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Google OIDC token": {
+      "main": [
+        [
+          {
+            "node": "Validate OIDC claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate OIDC claims": {
+      "main": [
+        [
+          {
+            "node": "Authorized scheduler?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorized scheduler?": {
+      "main": [
+        [
+          {
+            "node": "Fetch pending alerts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any deliveries?": {
+      "main": [
+        [
+          {
+            "node": "Loop over deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 OK",
             "type": "main",
             "index": 0
           }

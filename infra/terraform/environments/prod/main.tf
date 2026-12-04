@@ -171,6 +171,9 @@ module "scheduler" {
   collector_uri              = module.cloud_run.collector_uri
   scheduler_sa_email         = module.iam_wif.scheduler_sa_email
   collection_timeout_seconds = var.collection_timeout_seconds
+  # 003: the n8n alert dispatch job (OIDC audience = deterministic n8n URL).
+  n8n_uri               = module.cloud_run.n8n_uri
+  n8n_dispatch_schedule = var.n8n_dispatch_schedule
 
   depends_on = [google_project_service.apis]
 }
