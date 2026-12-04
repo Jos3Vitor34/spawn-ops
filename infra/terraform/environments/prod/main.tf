@@ -11,8 +11,10 @@
 #   3. gcloud secrets versions add NEON_DATABASE_URL / NEON_DIRECT_DATABASE_URL / OPERATOR_API_TOKEN /
 #        N8N_DB_PASSWORD / N8N_ENCRYPTION_KEY (create the dedicated n8n database and role in Neon
 #        first)
-#   4. terraform apply (re-run it if a freshly enabled API or service agent is not ready yet)
-#   5. Set GitHub variables GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER,
+#   4. terraform apply -target=module.cloud_run.google_cloud_run_v2_service.n8n, then create the n8n
+#      owner account through `gcloud run services proxy n8n` before the service becomes public
+#   5. terraform apply (re-run it if a freshly enabled API or service agent is not ready yet)
+#   6. Set GitHub variables GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER,
 #      GCP_DEPLOY_SERVICE_ACCOUNT and ARTIFACT_REGISTRY_REPOSITORY from the outputs, then run
 #      deploy.yml on main.
 
@@ -174,6 +176,8 @@ module "scheduler" {
   # 003: the n8n alert dispatch job (OIDC audience = deterministic n8n URL).
   n8n_uri               = module.cloud_run.n8n_uri
   n8n_dispatch_schedule = var.n8n_dispatch_schedule
+  # Cross-checked there: the request timeout must cover the dispatch attempt deadline (R-005).
+  n8n_request_timeout_seconds = module.cloud_run.n8n_request_timeout_seconds
 
   depends_on = [google_project_service.apis]
 }

@@ -53,6 +53,12 @@ resource "google_cloud_scheduler_job" "collect" {
 # Scheduler POSTs the dispatcher webhook and the workflow answers once the batch is done. n8n is
 # public (Telegram cannot mint ID tokens), so no invoker binding: the workflow itself verifies this
 # OIDC token's issuer, audience and service account email before any other call.
+locals {
+  # Single source of the dispatch attempt deadline: the job uses it, and the
+  # n8n_request_timeout_seconds validation checks the Cloud Run timeout covers it.
+  n8n_dispatch_attempt_deadline_seconds = var.n8n_dispatch_timeout_seconds + 30
+}
+
 resource "google_cloud_scheduler_job" "n8n_dispatch_alerts" {
   project     = var.project_id
   region      = var.region
@@ -62,7 +68,7 @@ resource "google_cloud_scheduler_job" "n8n_dispatch_alerts" {
   time_zone   = var.time_zone
 
   # The attempt must outlive the workflow's execution timeout.
-  attempt_deadline = "${var.n8n_dispatch_timeout_seconds + 30}s"
+  attempt_deadline = "${local.n8n_dispatch_attempt_deadline_seconds}s"
 
   # Zero retries (the default, so no retry_config block; see the collect job): pending deliveries
   # are picked up by the next run 30 minutes later.

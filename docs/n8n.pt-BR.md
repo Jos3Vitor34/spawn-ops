@@ -12,7 +12,9 @@ recebe CPU enquanto atende uma requisição. Ele usa a imagem oficial fixada
 `docker.io/n8nio/n8n:1.123.103`. O estado dele (conta de dono, workflows, credenciais
 criptografadas e execuções com falha) fica em um banco `n8n` dedicado no Neon, via TLS. A senha do
 banco e a `N8N_ENCRYPTION_KEY` vêm do Secret Manager. Um startup probe em `/healthz/readiness`
-segura as requisições até o n8n conectar ao Neon e rodar as migrações. Bootstrap: Etapas 2 a 6 do
+segura as requisições até o n8n conectar ao Neon e rodar as migrações. Code nodes e expressões
+não conseguem ler variáveis de ambiente (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e
+a verificação de versão ficam desligados. Bootstrap: Etapas 2 a 6 do
 [guia de deploy](deployment.pt-BR.md#etapa-2-crie-o-banco-do-n8n-e-as-variáveis-locais).
 
 Não há timers dentro do n8n, porque uma instância escalada a zero nunca os dispararia. Cada

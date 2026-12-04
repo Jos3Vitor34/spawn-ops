@@ -84,3 +84,16 @@ variable "n8n_dispatch_timeout_seconds" {
     error_message = "n8n_dispatch_timeout_seconds must be a whole number between 60 and 1770."
   }
 }
+
+variable "n8n_request_timeout_seconds" {
+  description = "Cloud Run request timeout of the n8n service (cloud-run module output); must cover this job's attempt deadline."
+  type        = number
+  nullable    = false
+
+  validation {
+    # Cloud Run would otherwise cut the held-open dispatcher request before Cloud Scheduler stops
+    # waiting for it (research.md R-005).
+    condition     = var.n8n_request_timeout_seconds >= local.n8n_dispatch_attempt_deadline_seconds
+    error_message = "n8n_request_timeout_seconds must be at least n8n_dispatch_timeout_seconds + 30 (the n8n-dispatch-alerts attempt deadline)."
+  }
+}

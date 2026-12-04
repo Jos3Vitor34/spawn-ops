@@ -115,11 +115,11 @@
 
 **Purpose**: Run every repository CI gate locally and verify full Constitution v1.2.0 compliance before handoff/PR.
 
-- [ ] T023b [US1] Harden `infra/terraform/modules/cloud-run/main.tf` and `infra/terraform/environments/prod/` per `research.md` R-005: add `N8N_BLOCK_ENV_ACCESS_IN_NODE = "true"`, `N8N_DIAGNOSTICS_ENABLED = "false"`, and `N8N_VERSION_NOTIFICATIONS_ENABLED = "false"` to `google_cloud_run_v2_service.n8n`, and add a Terraform cross-check ensuring the n8n Cloud Run request timeout (`n8n_request_timeout_seconds`, effective default `360`) is `>=` the Cloud Scheduler `n8n-dispatch-alerts` `attempt_deadline` (`330s` / `n8n_dispatch_timeout_seconds + 30`)
-- [ ] T024 Run full Terraform formatting and validation (`terraform fmt -check -recursive` and `terraform validate` on all modules and `environments/prod`) in `infra/terraform/`
-- [ ] T025 [P] Run full Python quality and coverage gates (`uv run --frozen ruff check .`, `uv run --frozen ruff format --check .`, `uv run --frozen mypy --strict .`, `uv run --frozen pytest --cov --cov-fail-under=85`) in `services/analytics-py/`
-- [ ] T026 [P] Run repository security scans (`gitleaks` and `Trivy` filesystem scan for `vuln,secret,misconfig` at `HIGH,CRITICAL`, if installed locally) and verify zero hardcoded secrets or IaC misconfigurations across all modified files
-- [ ] T027 Review final `git diff` against SpawnOps Constitution v1.2.0 Principles I–VI and `specs/003-n8n-cloud-run/quickstart.md` Scenarios A–D, ensuring no unintended files or Terraform state artifacts are tracked
+- [X] T023b [US1] Harden `infra/terraform/modules/cloud-run/main.tf` and `infra/terraform/environments/prod/` per `research.md` R-005: add `N8N_BLOCK_ENV_ACCESS_IN_NODE = "true"`, `N8N_DIAGNOSTICS_ENABLED = "false"`, and `N8N_VERSION_NOTIFICATIONS_ENABLED = "false"` to `google_cloud_run_v2_service.n8n`, and add a Terraform cross-check ensuring the n8n Cloud Run request timeout (`n8n_request_timeout_seconds`, effective default `360`) is `>=` the Cloud Scheduler `n8n-dispatch-alerts` `attempt_deadline` (`330s` / `n8n_dispatch_timeout_seconds + 30`)
+- [X] T024 Run full Terraform formatting and validation (`terraform fmt -check -recursive` and `terraform validate` on all modules and `environments/prod`) in `infra/terraform/`
+- [X] T025 [P] Run full Python quality and coverage gates (`uv run --frozen ruff check .`, `uv run --frozen ruff format --check .`, `uv run --frozen mypy --strict .`, `uv run --frozen pytest --cov --cov-fail-under=85`) in `services/analytics-py/`
+- [X] T026 [P] Run repository security scans (`gitleaks` and `Trivy` filesystem scan for `vuln,secret,misconfig` at `HIGH,CRITICAL`, if installed locally) and verify zero hardcoded secrets or IaC misconfigurations across all modified files
+- [X] T027 Review final `git diff` against SpawnOps Constitution v1.2.0 Principles I–VI and `specs/003-n8n-cloud-run/quickstart.md` Scenarios A–D, ensuring no unintended files or Terraform state artifacts are tracked
 
 ---
 

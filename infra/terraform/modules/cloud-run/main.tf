@@ -405,6 +405,20 @@ resource "google_cloud_run_v2_service" "n8n" {
         name  = "N8N_LOG_FORMAT"
         value = "json"
       }
+      # Hardening (R-005): Code nodes and expressions cannot read the database password or the
+      # encryption key from the environment, and no telemetry or version checks leave on cold start.
+      env {
+        name  = "N8N_BLOCK_ENV_ACCESS_IN_NODE"
+        value = "true"
+      }
+      env {
+        name  = "N8N_DIAGNOSTICS_ENABLED"
+        value = "false"
+      }
+      env {
+        name  = "N8N_VERSION_NOTIFICATIONS_ENABLED"
+        value = "false"
+      }
       # Keep Neon storage in the free tier (R-005): save only failed executions, prune after 7 days.
       env {
         name  = "EXECUTIONS_DATA_PRUNE"

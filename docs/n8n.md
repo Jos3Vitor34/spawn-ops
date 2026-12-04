@@ -12,7 +12,9 @@ and gets CPU only while it handles a request. It uses the pinned upstream image
 `docker.io/n8nio/n8n:1.123.103`. Its state (owner account, workflows, encrypted credentials and
 failed executions) lives in a dedicated `n8n` database on Neon over TLS. The database password and
 `N8N_ENCRYPTION_KEY` come from Secret Manager. A startup probe on `/healthz/readiness` holds
-incoming requests until n8n has connected to Neon and run its migrations. Bootstrap: Steps 2 to 6 of the
+incoming requests until n8n has connected to Neon and run its migrations. Code nodes and
+expressions cannot read environment variables (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and
+diagnostics and version checks are off. Bootstrap: Steps 2 to 6 of the
 [deployment guide](deployment.md#step-2-create-the-n8n-database-and-its-local-variables).
 
 There are no timers inside n8n, because a scaled-to-zero instance would never fire them. Each

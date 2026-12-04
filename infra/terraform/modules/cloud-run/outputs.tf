@@ -34,3 +34,8 @@ output "n8n_uri" {
   description = "Deterministic n8n URL (WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
   value       = var.n8n_url
 }
+
+output "n8n_request_timeout_seconds" {
+  description = "n8n Cloud Run request timeout; the scheduler module checks it covers the dispatch attempt deadline."
+  value       = var.n8n_request_timeout_seconds
+}

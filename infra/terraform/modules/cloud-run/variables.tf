@@ -274,7 +274,7 @@ variable "n8n_encryption_key_secret_id" {
 }
 
 variable "n8n_request_timeout_seconds" {
-  description = "Cloud Run request timeout of n8n; covers the dispatcher's 300s execution timeout plus the Scheduler 330s attempt deadline (R-002)."
+  description = "Cloud Run request timeout of n8n; covers the dispatcher's 300s execution timeout plus the Scheduler 330s attempt deadline (R-002, R-005)."
   type        = number
   default     = 360
   nullable    = false
