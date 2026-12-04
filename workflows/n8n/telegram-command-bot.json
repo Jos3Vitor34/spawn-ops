@@ -3,8 +3,8 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## SpawnOps Telegram command bot\n\nOwner-only interactive commands (FR-012 to FR-014, research.md R-008):\n- `/price <game>` or `/preco <game>`: `GET /api/v1/prices/compare` (public, rate limited); replies with the top 5 ranked offers per currency (BRL and USD never mixed), badges, degraded storefronts and direct links.\n- `/watch <storefront> <external_id> <BRL|USD> <target_price_cents>`: `POST /api/v1/catalog/watch` (idempotent create/update).\n- Anything else from the owner gets a short usage hint.\n\n**Owner gate:** every message whose `chat.id` differs from `owner_chat_id` stops at **Owner chat only** with no HTTP call, no reply and no mutation. A placeholder or non-numeric `owner_chat_id` matches nothing.\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `owner_chat_id` (your numeric Telegram chat ID).\n2. Credentials: *Telegram API* named `SpawnOps Telegram bot` (bot token) and *Header Auth* named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n3. Set the trigger's *Restrict to Chat IDs* to the same chat ID (defense in depth).\n\n**Webhook secret:** n8n checks Telegram's `X-Telegram-Bot-Api-Secret-Token`, which it derives from the n8n workflow ID and this trigger's node ID. The node ID is public in this repository, so the workflow ID assigned on import is the only secret part: never share workflow URLs, exports or screenshots that show it.\n\nReplies are plain text (no parse mode). Error bodies from the API are never echoed to the chat.",
-        "height": 520,
+        "content": "## SpawnOps Telegram command bot\n\nOwner-only interactive commands (FR-012 to FR-014, research.md R-008):\n- `/price <game>` or `/preco <game>`: `GET /api/v1/prices/compare` (public, rate limited); replies with the top 5 ranked offers per currency (BRL and USD never mixed), badges, degraded storefronts and direct links.\n- `/watch <storefront> <external_id> <BRL|USD> <target_price_cents>`: `POST /api/v1/catalog/watch` (idempotent create/update).\n- Anything else from the owner gets a short usage hint.\n\n**Trigger:** the Telegram Bot API POSTs each update to `POST /webhook/spawnops-telegram-bot` on the n8n Cloud Run service. The **Telegram webhook** node uses Header Auth (credential `SpawnOps Telegram webhook secret`, header `X-Telegram-Bot-Api-Secret-Token`), so n8n answers HTTP 403 to any request without the exact secret before a single node runs. Every update that passes auth and runs without a workflow error ends in **Respond 200 OK** (`{\"ok\": true}`), which stops Telegram from redelivering; on the owner path it is sent only after the reply, so Cloud Run keeps the CPU allocated until the run completes.\n\n**Owner gate:** every message whose `chat.id` differs from `owner_chat_id` goes from **Owner chat only** straight to **Respond 200 OK**, with no API call, no reply and no mutation. A placeholder or non-numeric `owner_chat_id` matches nothing.\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `owner_chat_id` (your numeric Telegram chat ID).\n2. Credentials: *Telegram API* named `SpawnOps Telegram bot` (bot token); *Header Auth* named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`; *Header Auth* named `SpawnOps Telegram webhook secret` with name `X-Telegram-Bot-Api-Secret-Token` and a random value of 32+ characters from `A-Z`, `a-z`, `0-9`, `_` and `-` (the set Telegram accepts).\n3. Deactivate any older copy of this bot that uses the Telegram Trigger node on every other n8n instance first: that trigger calls `setWebhook` when activated and `deleteWebhook` when deactivated, which would take the webhook away from this workflow.\n4. Activate the workflow, then register the webhook once with the Bot API `setWebhook` method: `url` = `<n8n_uri>/webhook/spawnops-telegram-bot`, `secret_token` = the same secret, `allowed_updates` = `[\"message\"]`. Confirm with `getWebhookInfo` (`url` must be this n8n, with no `last_error_message`).\n\n**Rotate** the secret by updating the credential and calling `setWebhook` with the new `secret_token` right after; until both match, every update gets HTTP 403.\n\nReplies are plain text (no parse mode). Error bodies from the API are never echoed to the chat.",
+        "height": 680,
         "width": 560
       },
       "name": "Setup notes",
@@ -18,25 +18,26 @@
     },
     {
       "parameters": {
-        "updates": [
-          "message"
-        ],
-        "additionalFields": {}
+        "httpMethod": "POST",
+        "path": "spawnops-telegram-bot",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
       },
-      "name": "Telegram command trigger",
-      "type": "n8n-nodes-base.telegramTrigger",
-      "typeVersion": 1.2,
+      "name": "Telegram webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
       "position": [
         -380,
         100
       ],
-      "webhookId": "f7b8c411-e069-59dc-9b49-795f4e08fb8e",
+      "webhookId": "7402b062-9235-5dd2-a523-c90ed1546328",
       "credentials": {
-        "telegramApi": {
-          "name": "SpawnOps Telegram bot"
+        "httpHeaderAuth": {
+          "name": "SpawnOps Telegram webhook secret"
         }
       },
-      "id": "7a36bc87-a2b9-5bb5-8a17-9757d7a7f571"
+      "id": "3db2a23d-9cc8-5a02-b23b-329bba6a1535"
     },
     {
       "parameters": {
@@ -81,7 +82,7 @@
           "conditions": [
             {
               "id": "c299f82d-35cd-5603-9152-b41daf5be742",
-              "leftValue": "={{ (() => { const owner = String($('Workflow configuration').first().json.owner_chat_id ?? ''); const chat = String($json.message?.chat?.id ?? ''); return /^-?[0-9]{1,20}$/.test(owner) && chat === owner; })() }}",
+              "leftValue": "={{ (() => { const owner = String($('Workflow configuration').first().json.owner_chat_id ?? ''); const message = $json.body?.message ?? $json.message; const chat = String(message?.chat?.id ?? ''); return /^-?[0-9]{1,20}$/.test(owner) && chat === owner; })() }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -106,7 +107,7 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// Parses the owner's Telegram command (research.md R-008). Arguments are validated here, so the\n// analytics API only receives well-formed requests; anything else gets a short usage hint and\n// causes no HTTP call. Integers come from digit-only strings: no floats (Principle II).\nconst USAGE = [\n  'Usage:',\n  '/price <game> or /preco <game> - compare live prices (top 5 per currency)',\n  '/watch <storefront> <external_id> <BRL|USD> <target_price_cents>',\n  'Storefronts: steam, gog, epic',\n  'Example: /watch epic cyberpunk-2077 BRL 7500',\n].join('\\n');\nconst MAX_QUERY_LENGTH = 120;\nconst MAX_CENTS = 2147483647;\nconst EXTERNAL_ID_PATTERNS = {\n  steam: /^[1-9][0-9]{0,9}$/,\n  gog: /^[1-9][0-9]{0,11}$/,\n  epic: /^[a-z0-9][a-z0-9-]{0,127}$/,\n};\nconst CURRENCIES = { steam: ['BRL', 'USD'], gog: ['BRL', 'USD'], epic: ['BRL', 'USD'] };\n\nconst usage = () => ({ json: { command: 'usage', reply_text: USAGE } });\n\nconst raw = $json.message?.text;\nconst text = typeof raw === 'string' ? raw.trim() : '';\nconst match = /^\\/(price|preco|preço|watch)(?:@[A-Za-z0-9_]{1,64})?(?:\\s+([\\s\\S]*))?$/iu.exec(text);\nif (!match) {\n  return usage();\n}\nconst command = match[1].toLowerCase();\nconst args = (match[2] ?? '').trim();\n\nif (command !== 'watch') {\n  const query = args.replace(/\\s+/g, ' ');\n  if (query.length === 0 || [...query].length > MAX_QUERY_LENGTH) {\n    return usage();\n  }\n  return { json: { command: 'price', query } };\n}\n\nconst parts = args.split(/\\s+/).filter(Boolean);\nif (parts.length !== 4) {\n  return usage();\n}\nconst storefront = parts[0].toLowerCase();\nconst externalId = parts[1];\nconst currency = parts[2].toUpperCase();\nconst target = parts[3];\nconst known = Object.prototype.hasOwnProperty.call(EXTERNAL_ID_PATTERNS, storefront);\nif (\n  !known\n  || !EXTERNAL_ID_PATTERNS[storefront].test(externalId)\n  || !CURRENCIES[storefront].includes(currency)\n  || !/^[0-9]{1,10}$/.test(target)\n  || Number(target) > MAX_CENTS\n) {\n  return usage();\n}\nreturn {\n  json: {\n    command: 'watch',\n    body: { storefront, external_id: externalId, currency, target_price_cents: Number(target) },\n  },\n};"
+        "jsCode": "// Parses the owner's Telegram command (research.md R-008). Arguments are validated here, so the\n// analytics API only receives well-formed requests; anything else gets a short usage hint and\n// causes no HTTP call. Integers come from digit-only strings: no floats (Principle II).\nconst USAGE = [\n  'Usage:',\n  '/price <game> or /preco <game> - compare live prices (top 5 per currency)',\n  '/watch <storefront> <external_id> <BRL|USD> <target_price_cents>',\n  'Storefronts: steam, gog, epic',\n  'Example: /watch epic cyberpunk-2077 BRL 7500',\n].join('\\n');\nconst MAX_QUERY_LENGTH = 120;\nconst MAX_CENTS = 2147483647;\nconst EXTERNAL_ID_PATTERNS = {\n  steam: /^[1-9][0-9]{0,9}$/,\n  gog: /^[1-9][0-9]{0,11}$/,\n  epic: /^[a-z0-9][a-z0-9-]{0,127}$/,\n};\nconst CURRENCIES = { steam: ['BRL', 'USD'], gog: ['BRL', 'USD'], epic: ['BRL', 'USD'] };\n\nconst usage = () => ({ json: { command: 'usage', reply_text: USAGE } });\n\n// The Webhook node nests Telegram's update under `body`; a top-level `message` is the fallback.\nconst message = $json.body?.message ?? $json.message;\nconst raw = message?.text;\nconst text = typeof raw === 'string' ? raw.trim() : '';\nconst match = /^\\/(price|preco|preço|watch)(?:@[A-Za-z0-9_]{1,64})?(?:\\s+([\\s\\S]*))?$/iu.exec(text);\nif (!match) {\n  return usage();\n}\nconst command = match[1].toLowerCase();\nconst args = (match[2] ?? '').trim();\n\nif (command !== 'watch') {\n  const query = args.replace(/\\s+/g, ' ');\n  if (query.length === 0 || [...query].length > MAX_QUERY_LENGTH) {\n    return usage();\n  }\n  return { json: { command: 'price', query } };\n}\n\nconst parts = args.split(/\\s+/).filter(Boolean);\nif (parts.length !== 4) {\n  return usage();\n}\nconst storefront = parts[0].toLowerCase();\nconst externalId = parts[1];\nconst currency = parts[2].toUpperCase();\nconst target = parts[3];\nconst known = Object.prototype.hasOwnProperty.call(EXTERNAL_ID_PATTERNS, storefront);\nif (\n  !known\n  || !EXTERNAL_ID_PATTERNS[storefront].test(externalId)\n  || !CURRENCIES[storefront].includes(currency)\n  || !/^[0-9]{1,10}$/.test(target)\n  || Number(target) > MAX_CENTS\n) {\n  return usage();\n}\nreturn {\n  json: {\n    command: 'watch',\n    body: { storefront, external_id: externalId, currency, target_price_cents: Number(target) },\n  },\n};"
       },
       "name": "Parse command",
       "type": "n8n-nodes-base.code",
@@ -327,10 +328,27 @@
       },
       "onError": "continueRegularOutput",
       "id": "84ced20f-4a8c-5a38-a6a5-68aeefb88d98"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\n  \"ok\": true\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        100
+      ],
+      "id": "4cfb1b01-9530-58e2-85b0-0be3177dadb8"
     }
   ],
   "connections": {
-    "Telegram command trigger": {
+    "Telegram webhook": {
       "main": [
         [
           {
@@ -361,7 +379,13 @@
             "index": 0
           }
         ],
-        []
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Parse command": {
@@ -438,6 +462,17 @@
         [
           {
             "node": "Send reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reply": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
             "type": "main",
             "index": 0
           }

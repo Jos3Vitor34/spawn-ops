@@ -85,12 +85,12 @@
 
 ### Tests for User Story 3 (TDD — Write First, Confirm Failure) ⚠️
 
-- [ ] T017 [US3] Update `services/analytics-py/tests/unit/test_n8n_workflows.py` to test the new `telegram-command-bot.json` contract (`contracts/n8n-webhooks.md` §2): `Webhook` trigger (`POST`, path `spawnops-telegram-bot`, `authentication: "headerAuth"`, credential `SpawnOps Telegram webhook secret`, `responseMode: "responseNode"`), `Owner chat only` and `Parse command` accepting webhook-wrapped `$json.body.message` payloads, non-owner false branch routing directly to `Respond 200 OK` with zero API/Telegram calls, and `Send reply` routing to `Respond 200 OK`; run `pytest` and confirm new tests FAIL
+- [X] T017 [US3] Update `services/analytics-py/tests/unit/test_n8n_workflows.py` to test the new `telegram-command-bot.json` contract (`contracts/n8n-webhooks.md` §2): `Webhook` trigger (`POST`, path `spawnops-telegram-bot`, `authentication: "headerAuth"`, credential `SpawnOps Telegram webhook secret`, `responseMode: "responseNode"`), `Owner chat only` and `Parse command` accepting webhook-wrapped `$json.body.message` payloads, non-owner false branch routing directly to `Respond 200 OK` with zero API/Telegram calls, and `Send reply` routing to `Respond 200 OK`; run `pytest` and confirm new tests FAIL
 
 ### Implementation for User Story 3
 
-- [ ] T018 [US3] Update `workflows/n8n/telegram-command-bot.json` per `contracts/n8n-webhooks.md` §2: replace `Telegram command trigger` (`telegramTrigger`) with `Telegram webhook` (`n8n-nodes-base.webhook`, `POST`, path `spawnops-telegram-bot`, `authentication: "headerAuth"`, credential `SpawnOps Telegram webhook secret`, `responseMode: "responseNode"`), update `Owner chat only` and `Parse command` to read `($json.body?.message ?? $json.message)`, connect both `Owner chat only` false output and `Send reply` output to `Respond 200 OK` (`n8n-nodes-base.respondToWebhook`, HTTP `200`, `{"ok": true}`), and update `Setup notes` sticky note
-- [ ] T019 [US3] Run `uv run --frozen pytest tests/unit/test_n8n_workflows.py` in `services/analytics-py/` to confirm all Telegram bot and dispatcher tests pass
+- [X] T018 [US3] Update `workflows/n8n/telegram-command-bot.json` per `contracts/n8n-webhooks.md` §2: replace `Telegram command trigger` (`telegramTrigger`) with `Telegram webhook` (`n8n-nodes-base.webhook`, `POST`, path `spawnops-telegram-bot`, `authentication: "headerAuth"`, credential `SpawnOps Telegram webhook secret`, `responseMode: "responseNode"`), update `Owner chat only` and `Parse command` to read `($json.body?.message ?? $json.message)`, connect both `Owner chat only` false output and `Send reply` output to `Respond 200 OK` (`n8n-nodes-base.respondToWebhook`, HTTP `200`, `{"ok": true}`), and update `Setup notes` sticky note
+- [X] T019 [US3] Run `uv run --frozen pytest tests/unit/test_n8n_workflows.py` in `services/analytics-py/` to confirm all Telegram bot and dispatcher tests pass
 
 **Checkpoint**: User Story 3 is complete and verified.
 

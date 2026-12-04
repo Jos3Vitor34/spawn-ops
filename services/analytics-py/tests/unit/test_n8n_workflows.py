@@ -1,10 +1,12 @@
 """Structure and logic validation for the n8n workflows under ``workflows/n8n/`` (T031, T038).
 
 ``telegram-command-bot.json`` (research.md R-008) answers the owner's ``/price``, ``/preco`` and
-``/watch`` Telegram commands. ``deal-alert-dispatcher.json`` (research.md R-006) sends pending
-alerts to Discord and Telegram and acks each channel. These tests check the declarative JSON (no
-secrets, strict owner gate in front of every side effect, routing, HTTP wiring) and run the
-workflows' JavaScript (Code nodes and expressions) under Node.js with stubbed n8n globals.
+``/watch`` Telegram commands behind a Header Auth webhook. ``deal-alert-dispatcher.json``
+(research.md R-006) sends pending alerts to Discord and Telegram and acks each channel when Cloud
+Scheduler calls its OIDC-verified webhook (003 contracts/n8n-webhooks.md). These tests check the
+declarative JSON (no secrets, strict owner gate in front of every side effect, routing, HTTP
+wiring, a webhook response on every path) and run the workflows' JavaScript (Code nodes and
+expressions) under Node.js with stubbed n8n globals.
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[4]
 BOT_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "telegram-command-bot.json"
 DISPATCHER_PATH: Final = REPO_ROOT / "workflows" / "n8n" / "deal-alert-dispatcher.json"
 
-TRIGGER: Final = "Telegram command trigger"
+TRIGGER: Final = "Telegram webhook"
+RESPOND: Final = "Respond 200 OK"
 CONFIG: Final = "Workflow configuration"
 GATE: Final = "Owner chat only"
 PARSE: Final = "Parse command"
@@ -125,6 +128,43 @@ def _expression(value: str) -> str:
     return match.group(1).strip()
 
 
+def _update(message: dict[str, Any]) -> dict[str, Any]:
+    """A Telegram update as the n8n Webhook node emits it: the JSON body sits under ``body``."""
+    return {
+        "headers": {"content-type": "application/json"},
+        "params": {},
+        "query": {},
+        "body": {"update_id": 1, "message": message},
+    }
+
+
+def _respond_body(workflow: dict[str, Any], name: str) -> tuple[int, Any]:
+    node = _node(workflow, name)
+    assert node["type"] == "n8n-nodes-base.respondToWebhook"
+    assert node["parameters"]["respondWith"] == "json"
+    return node["parameters"]["options"]["responseCode"], json.loads(
+        node["parameters"]["responseBody"]
+    )
+
+
+def _reachable(
+    workflow: dict[str, Any], start: str, *, skip: tuple[str, int] | None = None
+) -> set[str]:
+    """Nodes reachable from ``start``, skipping output ``skip[1]`` of node ``skip[0]`` if given."""
+    seen: set[str] = set()
+    queue = deque([start])
+    while queue:
+        name = queue.popleft()
+        if name in seen:
+            continue
+        seen.add(name)
+        for index, branch in enumerate(_outputs(workflow, name)):
+            if (name, index) == skip:
+                continue
+            queue.extend(branch)
+    return seen
+
+
 # --------------------------------------------------------------------------- structure & secrets
 
 
@@ -150,7 +190,7 @@ def test_bot_workflow_has_no_hardcoded_secrets(bot: dict[str, Any]) -> None:
         for kind, ref in node.get("credentials", {}).items()
     }
     assert credentials == {
-        (TRIGGER, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
+        (TRIGGER, "httpHeaderAuth", '{"name": "SpawnOps Telegram webhook secret"}'),
         (REPLY, "telegramApi", '{"name": "SpawnOps Telegram bot"}'),
         (WATCH, "httpHeaderAuth", '{"name": "SpawnOps operator API token"}'),
     }
@@ -162,35 +202,84 @@ def test_bot_workflow_has_no_hardcoded_secrets(bot: dict[str, Any]) -> None:
     assert all("REPLACE" in value for value in config.values())
 
 
-def test_trigger_listens_to_messages_only(bot: dict[str, Any]) -> None:
-    triggers = [node for node in bot["nodes"] if node["type"] == "n8n-nodes-base.telegramTrigger"]
-    assert [node["name"] for node in triggers] == [TRIGGER]
-    assert triggers[0]["parameters"]["updates"] == ["message"]
+# 003 contracts/n8n-webhooks.md §2: Telegram POSTs updates to a Header Auth webhook; the workflow
+# answers HTTP 200 on every path, holding the response until the reply is sent (cpu_idle = true).
+
+
+def test_bot_is_triggered_by_a_header_auth_post_webhook(bot: dict[str, Any]) -> None:
+    types = {node["type"] for node in bot["nodes"]}
+    assert "n8n-nodes-base.telegramTrigger" not in types
+    webhooks = [node for node in bot["nodes"] if node["type"] == "n8n-nodes-base.webhook"]
+    assert [node["name"] for node in webhooks] == [TRIGGER]
+    parameters = webhooks[0]["parameters"]
+    assert parameters["httpMethod"] == "POST"
+    assert parameters["path"] == "spawnops-telegram-bot"
+    assert parameters["authentication"] == "headerAuth"
+    assert parameters["responseMode"] == "responseNode"
+    assert webhooks[0]["credentials"] == {
+        "httpHeaderAuth": {"name": "SpawnOps Telegram webhook secret"}
+    }
+    assert webhooks[0]["webhookId"]
+    # The wiring and parameter assertions below assume these node versions.
+    versions = {node["name"]: node["typeVersion"] for node in bot["nodes"]}
+    assert versions[TRIGGER] == 2
+    assert versions[GATE] == 2.2
+    assert versions[RESPOND] == 1.1
     assert _outputs(bot, TRIGGER) == [[CONFIG]]
     assert _outputs(bot, CONFIG) == [[GATE]]
 
 
 def test_owner_gate_guards_every_side_effect(bot: dict[str, Any]) -> None:
-    gate_outputs = _outputs(bot, GATE)
-    assert gate_outputs[0] == [PARSE]
-    assert all(branch == [] for branch in gate_outputs[1:]), "unauthorized branch must be empty"
+    assert _outputs(bot, GATE) == [[PARSE], [RESPOND]]
 
     # Everything reachable from the trigger without passing the gate's "true" output.
-    seen: set[str] = set()
-    queue = deque([TRIGGER])
-    while queue:
-        name = queue.popleft()
-        if name in seen:
-            continue
-        seen.add(name)
-        for index, branch in enumerate(_outputs(bot, name)):
-            if name == GATE and index == 0:
-                continue
-            queue.extend(branch)
+    seen = _reachable(bot, TRIGGER, skip=(GATE, 0))
     side_effects = {
         node["name"] for node in bot["nodes"] if node["type"] in SIDE_EFFECT_TYPES
     } & seen
     assert side_effects == set()
+    assert RESPOND in seen, "non-owner updates must still get HTTP 200 (no Telegram retries)"
+
+
+def test_every_bot_path_answers_200(bot: dict[str, Any]) -> None:
+    status, body = _respond_body(bot, RESPOND)
+    assert status == 200
+    assert body == {"ok": True}
+    respond_nodes = {
+        node["name"] for node in bot["nodes"] if node["type"] == "n8n-nodes-base.respondToWebhook"
+    }
+    assert respond_nodes == {RESPOND}
+    assert _outputs(bot, REPLY) == [[RESPOND]]
+    # A failed Telegram send still continues to the response, so Telegram does not redeliver.
+    assert _node(bot, REPLY)["onError"] == "continueRegularOutput"
+
+    # No dead ends: every node reachable from the trigger wires every output, except the response.
+    for name in _reachable(bot, TRIGGER):
+        outputs = _outputs(bot, name)
+        if name == RESPOND:
+            assert all(branch == [] for branch in outputs)
+        else:
+            assert outputs, f"{name} has no outgoing connection"
+            assert all(outputs), f"{name} has an unwired output"
+
+
+def test_setup_notes_describe_the_webhook_setup(bot: dict[str, Any]) -> None:
+    notes = _node(bot, "Setup notes")["parameters"]["content"]
+    for fragment in (
+        "SpawnOps Telegram webhook secret",
+        "X-Telegram-Bot-Api-Secret-Token",
+        "setWebhook",
+        "secret_token",
+        "/webhook/spawnops-telegram-bot",
+        "getWebhookInfo",
+        # The old telegramTrigger re-registers or deletes the webhook when (de)activated.
+        "Deactivate any older copy",
+        # Rotating the credential without setWebhook would 403 every update.
+        "Rotate",
+    ):
+        assert fragment in notes
+    assert "Restrict to Chat IDs" not in notes
+    assert "workflow ID" not in notes
 
 
 @requires_node
@@ -207,22 +296,55 @@ def test_owner_gate_guards_every_side_effect(bot: dict[str, Any]) -> None:
         (int(OWNER_CHAT_ID), f" {OWNER_CHAT_ID}", False),
     ],
 )
+@pytest.mark.parametrize("wrapped", [True, False], ids=["webhook-body", "top-level"])
 def test_owner_gate_expression_is_strict(
-    bot: dict[str, Any], chat_id: Any, owner: str, expected: bool
+    bot: dict[str, Any], chat_id: Any, owner: str, expected: bool, wrapped: bool
 ) -> None:
+    message: dict[str, Any] = {"text": "/price hades"}
+    if chat_id is not None:
+        message["chat"] = {"id": chat_id}
+
+    result = _run_js(
+        f"return ({_gate_expression(bot)});",
+        json_input=_update(message) if wrapped else {"message": message},
+        config={"owner_chat_id": owner, "api_base_url": "https://x"},
+    )
+
+    assert result is expected
+
+
+def _gate_expression(bot: dict[str, Any]) -> str:
     conditions = _node(bot, GATE)["parameters"]["conditions"]
     assert conditions["combinator"] == "and"
     (condition,) = conditions["conditions"]
     assert condition["operator"] == {"type": "boolean", "operation": "true", "singleValue": True}
-    message: dict[str, Any] = {"text": "/price hades"}
-    if chat_id is not None:
-        message["chat"] = {"id": chat_id}
-    result = _run_js(
-        f"return ({_expression(condition['leftValue'])});",
-        json_input={"message": message},
-        config={"owner_chat_id": owner, "api_base_url": "https://x"},
-    )
-    assert result is expected
+    return _expression(condition["leftValue"])
+
+
+@requires_node
+@pytest.mark.parametrize("kind", ["edited_message", "channel_post", "callback_query"])
+def test_owner_gate_rejects_updates_without_a_message(bot: dict[str, Any], kind: str) -> None:
+    """Fail closed even if ``allowed_updates`` (set outside the repo) lets other updates through."""
+    update = _update({})
+    update["body"] = {
+        "update_id": 1,
+        kind: {"chat": {"id": int(OWNER_CHAT_ID)}, "text": "/price x"},
+    }
+
+    result = _run_js(f"return ({_gate_expression(bot)});", json_input=update)
+
+    assert result is False
+
+
+@requires_node
+def test_owner_gate_prefers_the_webhook_body(bot: dict[str, Any]) -> None:
+    """A top-level ``message`` never overrides the Telegram update in the request body."""
+    update = _update({"chat": {"id": 987654321}, "text": "/price hades"})
+    update["message"] = {"chat": {"id": int(OWNER_CHAT_ID)}, "text": "/price hades"}
+
+    result = _run_js(f"return ({_gate_expression(bot)});", json_input=update)
+
+    assert result is False
 
 
 # --------------------------------------------------------------------------- command parsing
@@ -240,7 +362,7 @@ def test_owner_gate_expression_is_strict(
     ],
 )
 def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
 
     assert result == {"json": {"command": "price", "query": query}}
 
@@ -279,7 +401,7 @@ def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> Non
     ],
 )
 def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
 
     assert result == {"json": {"command": "watch", "body": body}}
     assert isinstance(result["json"]["body"]["target_price_cents"], int)
@@ -311,7 +433,7 @@ def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, An
     ],
 )
 def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": text}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
 
     assert result["json"]["command"] == "usage"
     hint = result["json"]["reply_text"]
@@ -323,9 +445,26 @@ def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) 
 
 @requires_node
 def test_non_text_messages_get_usage_hint(bot: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"sticker": {"file_id": "x"}}})
+    result = _run_js(_code(bot, PARSE), json_input=_update({"sticker": {"file_id": "x"}}))
 
     assert result["json"]["command"] == "usage"
+
+
+@requires_node
+def test_parse_command_reads_the_webhook_body_first(bot: dict[str, Any]) -> None:
+    update = _update({"text": "/price hades"})
+    update["message"] = {"text": "/watch steam 1091500 BRL 100"}
+
+    result = _run_js(_code(bot, PARSE), json_input=update)
+
+    assert result == {"json": {"command": "price", "query": "hades"}}
+
+
+@requires_node
+def test_parse_command_accepts_a_top_level_message(bot: dict[str, Any]) -> None:
+    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": "/preco hades"}})
+
+    assert result == {"json": {"command": "price", "query": "hades"}}
 
 
 def test_router_sends_each_command_to_its_handler(bot: dict[str, Any]) -> None:
@@ -730,31 +869,6 @@ def _dispatcher_config(**overrides: str) -> dict[str, str]:
         "expected_scheduler_sa_email": SCHEDULER_SA_EMAIL,
         **overrides,
     }
-
-
-def _respond_body(workflow: dict[str, Any], name: str) -> tuple[int, Any]:
-    node = _node(workflow, name)
-    assert node["type"] == "n8n-nodes-base.respondToWebhook"
-    assert node["parameters"]["respondWith"] == "json"
-    return node["parameters"]["options"]["responseCode"], json.loads(
-        node["parameters"]["responseBody"]
-    )
-
-
-def _reachable(workflow: dict[str, Any], start: str, *, skip: tuple[str, int]) -> set[str]:
-    """Nodes reachable from ``start`` without following output ``skip[1]`` of node ``skip[0]``."""
-    seen: set[str] = set()
-    queue = deque([start])
-    while queue:
-        name = queue.popleft()
-        if name in seen:
-            continue
-        seen.add(name)
-        for index, branch in enumerate(_outputs(workflow, name)):
-            if (name, index) == skip:
-                continue
-            queue.extend(branch)
-    return seen
 
 
 def test_dispatcher_is_triggered_by_a_post_webhook(dispatcher: dict[str, Any]) -> None:
