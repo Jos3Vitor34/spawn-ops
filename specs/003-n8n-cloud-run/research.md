@@ -46,6 +46,7 @@
 - **Rationale**:
   - `X-Telegram-Bot-Api-Secret-Token` is Telegram's native webhook authentication header; n8n rejects missing/wrong tokens with HTTP `403` before the workflow executes.
   - The secret token is stored encrypted inside n8n's Neon PostgreSQL database (encrypted with `N8N_ENCRYPTION_KEY`), never in git or Terraform.
+  - **Accepted residual risk (failed execution logs)**: Because `EXECUTIONS_DATA_SAVE_ON_ERROR=all` is enabled for 7 days (`EXECUTIONS_DATA_MAX_AGE=168`) to preserve production debuggability, a failed bot execution persists the `Webhook` trigger input (including request headers such as `X-Telegram-Bot-Api-Secret-Token`) inside the `n8n` Neon database until pruned. Successful runs (including rejected non-owner messages) are never saved (`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`), invalid tokens fail with HTTP `403` before workflow execution, and access to Neon or the n8n owner account already implies full control of the service; operators MUST treat n8n execution data as secret.
   - Defense in depth: even if the secret header passes, every non-owner `chat.id` stops at `Owner chat only` with zero HTTP calls and zero Telegram replies, returning `200 OK` so Telegram does not infinitely retry.
 - **Alternatives Considered**:
   - Unauthenticated webhook relying only on `owner_chat_id`: Weaker defense in depth; allows arbitrary internet callers to trigger Cloud Run cold starts and forge `chat.id` JSON payloads.

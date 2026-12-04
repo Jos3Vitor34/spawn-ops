@@ -33,7 +33,7 @@ Both webhooks run on `https://n8n-<project_number>.<region>.run.app` (`N8N_PROXY
 - **Caller**: Telegram Bot API servers (configured via one-time `setWebhook` with `url`, `secret_token`, and `allowed_updates=["message"]`).
 - **Authentication (Defense in Depth)**:
   1. **Layer 1 — Webhook Header Auth**: n8n `Webhook` node uses `authentication: "headerAuth"` referencing credential `SpawnOps Telegram webhook secret` (header name `X-Telegram-Bot-Api-Secret-Token`, value `<32+ char random secret>`). Missing/mismatched header is rejected by n8n with HTTP `403` before any node executes.
-  2. **Layer 2 — Owner Chat Gate**: `Owner chat only` checks strict numeric regex `/^-?[0-9]{1,20}$/` on `owner_chat_id` and exact string equality with `String($json.body?.message?.chat?.id ?? $json.message?.chat?.id ?? '')`.
+  2. **Layer 2 — Owner Chat Gate**: `Owner chat only` checks strict numeric regex `/^-?[0-9]{1,20}$/` on `owner_chat_id` and exact string equality with `String(($json.body?.message ?? $json.message)?.chat?.id ?? '')`.
 - **Response Wiring**:
   - **Non-owner branch** (`Owner chat only` false output): `Respond to Webhook` returns HTTP `200` with `{"ok": true}` immediately (zero analytics API calls, zero Telegram replies, prevents Telegram retry storm).
   - **Owner branch**: `Parse command` → `Route command` (`price` / `watch` / `usage`) → `Compare prices` / `Register watch` → `Format price reply` / `Format watch reply` → `Send reply` → `Respond to Webhook` returns HTTP `200` with `{"ok": true}`.

@@ -98,7 +98,7 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | Cloud Storage | `active-listings.json` | < 1 MB | $0.00 |
 | Secret Manager | 5 active secret versions | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
 | Artifact Registry | 2 images, keep the 3 latest versions | < 0.4 GB | $0.00 (0.5 GB free) |
-| Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~30–35 CU-h/month | $0.00 (0.5 GB / 190 CU-h free) |
+| Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~30–35 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
 | **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
 
