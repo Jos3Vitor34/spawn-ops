@@ -52,3 +52,13 @@ output "monthly_budget_name" {
   description = "Resource name of the monthly GCP billing budget, or null when not managed."
   value       = try(google_billing_budget.monthly[0].name, null)
 }
+
+output "n8n_uri" {
+  description = "Deterministic n8n URL (WEBHOOK_URL base, editor UI, Cloud Scheduler OIDC audience = workflow expected_oidc_audience)."
+  value       = local.n8n_url
+}
+
+output "n8n_dispatcher_webhook_url" {
+  description = "Webhook the n8n-dispatch-alerts Cloud Scheduler job calls."
+  value       = "${local.n8n_url}/webhook/spawnops-dispatch-alerts"
+}

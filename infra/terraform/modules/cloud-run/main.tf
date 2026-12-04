@@ -1,9 +1,10 @@
 # Scale-to-zero Cloud Run services (Constitution Principle III) and the Artifact Registry
 # repository that deploy.yml pushes to.
 #
-# Terraform-first bootstrap / anti-drift contract with deploy.yml (T007/T062): services start on a
-# public placeholder image and Terraform ignores later image changes, so `terraform apply` never
-# reverts the revisions that `gcloud run deploy` rolls out.
+# Terraform-first bootstrap / anti-drift contract with deploy.yml (T007/T062): collector-go and
+# analytics-py start on a public placeholder image and Terraform ignores later image changes, so
+# `terraform apply` never reverts the revisions that `gcloud run deploy` rolls out. n8n is the
+# exception: Terraform owns its pinned upstream image (003 research.md R-006).
 
 terraform {
   required_version = ">= 1.9"
@@ -275,4 +276,168 @@ resource "google_cloud_run_v2_service_iam_member" "github_deploy_developer" {
   name     = each.value
   role     = "roles/run.developer"
   member   = "serviceAccount:${var.github_deploy_sa_email}"
+}
+
+# n8n orchestration (003, research.md R-001/R-002/R-005/R-006): scale-to-zero with request-based
+# CPU, so every workflow runs inside a held-open webhook request (responseMode "responseNode").
+# State lives in a dedicated Neon database; the credential encryption key and the database password
+# come from Secret Manager. Terraform owns the pinned upstream image (no deploy.yml rollout), and
+# sa-github-deploy holds no role on this service.
+resource "google_cloud_run_v2_service" "n8n" {
+  project             = var.project_id
+  name                = "n8n"
+  location            = var.region
+  deletion_protection = var.deletion_protection
+  # Telegram's Bot API cannot mint Google ID tokens, so the service is public; each webhook
+  # authenticates in-workflow (Google OIDC token, Telegram secret-token header + owner chat gate).
+  ingress = "INGRESS_TRAFFIC_ALL"
+
+  template {
+    service_account = var.n8n_sa_email
+    timeout         = "${var.n8n_request_timeout_seconds}s"
+
+    scaling {
+      min_instance_count = 0
+      # n8n keeps in-process state without a queue broker, so a single instance avoids split brain.
+      max_instance_count = 1
+    }
+
+    containers {
+      image = var.n8n_image
+
+      ports {
+        container_port = 5678
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "1Gi"
+        }
+        cpu_idle          = true # request-based billing: CPU only while a request is held open
+        startup_cpu_boost = true
+      }
+
+      # Holds incoming requests until n8n reports the database connected and migrated
+      # (/healthz/readiness), covering the Neon wake-up on a cold start. Up to 10s + 24 x 5s.
+      startup_probe {
+        initial_delay_seconds = 10
+        period_seconds        = 5
+        timeout_seconds       = 5
+        failure_threshold     = 24
+
+        http_get {
+          path = "/healthz/readiness"
+          port = 5678
+        }
+      }
+
+      env {
+        name  = "DB_TYPE"
+        value = "postgresdb"
+      }
+      env {
+        name  = "DB_POSTGRESDB_HOST"
+        value = var.n8n_db_host
+      }
+      env {
+        name  = "DB_POSTGRESDB_PORT"
+        value = tostring(var.n8n_db_port)
+      }
+      env {
+        name  = "DB_POSTGRESDB_DATABASE"
+        value = var.n8n_db_name
+      }
+      env {
+        name  = "DB_POSTGRESDB_USER"
+        value = var.n8n_db_user
+      }
+      env {
+        name = "DB_POSTGRESDB_PASSWORD"
+        value_source {
+          secret_key_ref {
+            secret  = var.n8n_db_password_secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name  = "DB_POSTGRESDB_SSL_ENABLED"
+        value = "true"
+      }
+      env {
+        name  = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED"
+        value = "true"
+      }
+      env {
+        # Never add a new version to rotate this key: env secrets resolve at instance start, and
+        # n8n could no longer decrypt the credentials it already stored in Neon.
+        name = "N8N_ENCRYPTION_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = var.n8n_encryption_key_secret_id # gitleaks:allow (a secret ID, not a value)
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name  = "WEBHOOK_URL"
+        value = "${var.n8n_url}/"
+      }
+      env {
+        name  = "N8N_HOST"
+        value = var.n8n_host
+      }
+      env {
+        name  = "N8N_PROTOCOL"
+        value = "https"
+      }
+      env {
+        # Cloud Run's front end is the single proxy hop in front of n8n.
+        name  = "N8N_PROXY_HOPS"
+        value = "1"
+      }
+      env {
+        name  = "GENERIC_TIMEZONE"
+        value = "Etc/UTC"
+      }
+      env {
+        name  = "N8N_LOG_FORMAT"
+        value = "json"
+      }
+      # Keep Neon storage in the free tier (R-005): save only failed executions, prune after 7 days.
+      env {
+        name  = "EXECUTIONS_DATA_PRUNE"
+        value = "true"
+      }
+      env {
+        name  = "EXECUTIONS_DATA_MAX_AGE"
+        value = "168"
+      }
+      env {
+        name  = "EXECUTIONS_DATA_SAVE_ON_SUCCESS"
+        value = "none"
+      }
+      env {
+        name  = "EXECUTIONS_DATA_SAVE_ON_ERROR"
+        value = "all"
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      client,
+      client_version,
+    ]
+  }
+}
+
+# Public by necessity (Telegram webhooks); see the ingress note on the service.
+resource "google_cloud_run_v2_service_iam_member" "n8n_public" {
+  project  = var.project_id
+  location = google_cloud_run_v2_service.n8n.location
+  name     = google_cloud_run_v2_service.n8n.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
 }

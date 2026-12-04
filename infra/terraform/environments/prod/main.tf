@@ -2,12 +2,15 @@
 # budget < US$ 10/month, projected US$ 0.00-1.50).
 #
 # Bootstrap order (Terraform first, then deploy.yml; see tasks.md "Production Bootstrap Order"):
-#   1. terraform init -backend-config="bucket=<state-bucket>"
+#   1. terraform init -backend-config="bucket=<state-bucket>"; set n8n_db_host / n8n_db_user (no
+#      defaults, needed by every plan) in a gitignored *.auto.tfvars file
 #   2. terraform apply -target=google_project_service.apis -target=module.storage_secrets \
 #        -target=module.iam_wif
 #      Cloud Run cannot create a revision whose secret env vars have no version yet, and the
 #      analytics-py secret accessor bindings need time to propagate before its first revision.
-#   3. gcloud secrets versions add NEON_DATABASE_URL / NEON_DIRECT_DATABASE_URL / OPERATOR_API_TOKEN
+#   3. gcloud secrets versions add NEON_DATABASE_URL / NEON_DIRECT_DATABASE_URL / OPERATOR_API_TOKEN /
+#        N8N_DB_PASSWORD / N8N_ENCRYPTION_KEY (create the dedicated n8n database and role in Neon
+#        first)
 #   4. terraform apply (re-run it if a freshly enabled API or service agent is not ready yet)
 #   5. Set GitHub variables GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER,
 #      GCP_DEPLOY_SERVICE_ACCOUNT and ARTIFACT_REGISTRY_REPOSITORY from the outputs, then run
@@ -73,6 +76,10 @@ locals {
   # Deterministic Cloud Run URL of analytics-py, used as the Pub/Sub push OIDC audience. It is known
   # before the service exists, so analytics-py can receive it as PUBSUB_OIDC_AUDIENCE.
   analytics_oidc_audience = "https://analytics-py-${data.google_project.this.number}.${var.region}.run.app"
+  # Deterministic Cloud Run URL of n8n (003): its WEBHOOK_URL base and the audience of the Cloud
+  # Scheduler OIDC token that the dispatcher workflow verifies, known before the service exists.
+  n8n_host = "n8n-${data.google_project.this.number}.${var.region}.run.app"
+  n8n_url  = "https://${local.n8n_host}"
 }
 
 module "iam_wif" {
@@ -125,8 +132,19 @@ module "cloud_run" {
   operator_api_token_secret_id      = module.storage_secrets.operator_api_token_secret_id
   pubsub_oidc_audience              = local.analytics_oidc_audience
   pubsub_push_sa_email              = module.iam_wif.pubsub_push_sa_email
+  # 003: scale-to-zero n8n on Neon + Secret Manager.
+  n8n_sa_email                 = module.iam_wif.n8n_sa_email
+  n8n_image                    = var.n8n_image
+  n8n_url                      = local.n8n_url
+  n8n_host                     = local.n8n_host
+  n8n_db_host                  = var.n8n_db_host
+  n8n_db_name                  = var.n8n_db_name
+  n8n_db_user                  = var.n8n_db_user
+  n8n_db_password_secret_id    = module.storage_secrets.n8n_db_password_secret_id
+  n8n_encryption_key_secret_id = module.storage_secrets.n8n_encryption_key_secret_id
+  n8n_request_timeout_seconds  = var.n8n_request_timeout_seconds
 
-  # analytics-py must be able to read its secrets when its first revision starts.
+  # analytics-py and n8n must be able to read their secrets when their first revisions start.
   depends_on = [google_project_service.apis, module.iam_wif]
 }
 
