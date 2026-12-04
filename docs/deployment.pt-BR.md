@@ -1,4 +1,4 @@
-# Deploy em produção (bootstrap do Terraform em duas etapas)
+# Deploy em produção (bootstrap do Terraform em etapas)
 
 > English: [deployment.md](deployment.md)
 
@@ -12,7 +12,7 @@ deploy precisa estar na `main` primeiro.
 Pré-requisitos: um projeto GCP com faturamento ativo, `gcloud` autenticado como owner do projeto
 (`gcloud auth login` e `gcloud auth application-default login`), Terraform 1.9+, `openssl`, o
 GitHub CLI `gh` autenticado com permissão de admin no repositório (para o `gh variable set`) e um
-projeto Neon com um banco PostgreSQL 16.
+projeto Neon com um banco PostgreSQL 16 para o `analytics-py`.
 
 ```bash
 export PROJECT_ID=<id-do-projeto-gcp>
@@ -32,7 +32,27 @@ cd infra/terraform/environments/prod
 terraform init -backend-config="bucket=${STATE_BUCKET}"
 ```
 
-### Etapa 2: apply parcial (APIs, secrets vazios, service accounts, WIF)
+### Etapa 2: crie o banco do n8n e as variáveis locais
+
+O n8n guarda a conta de dono, os workflows e as credenciais criptografadas em um banco próprio no
+mesmo projeto Neon, isolado do schema do `analytics-py` e das migrações do Alembic.
+
+1. No Neon Console, crie um banco chamado `n8n` pertencente a uma role dedicada (por exemplo,
+   `n8n_user`) com uma senha forte. Guarde a senha para a Etapa 4.
+2. Anote o host **direto** (`ep-….<region>.aws.neon.tech`, sem `-pooler`). O n8n roda as
+   migrações do banco na inicialização, e elas precisam de uma sessão de verdade, que o modo
+   transaction do PgBouncer não oferece. Com no máximo uma instância do n8n, o endpoint direto
+   usa pouquíssimas conexões.
+3. Todo plan precisa das duas variáveis raiz que não têm padrão, então coloque-as num arquivo
+   local ignorado pelo Git (`*.auto.tfvars` está no `.gitignore`) antes do primeiro apply:
+
+   ```hcl
+   # infra/terraform/environments/prod/n8n.auto.tfvars
+   n8n_db_host = "ep-xxxx-xxxx.<region>.aws.neon.tech"
+   n8n_db_user = "n8n_user"
+   ```
+
+### Etapa 3: apply parcial (APIs, secrets vazios, service accounts, WIF)
 
 ```bash
 terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}" \
@@ -42,10 +62,11 @@ terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}" \
 ```
 
 Esse apply habilita as APIs e cria os secrets do Secret Manager (sem versões), o bucket do
-catálogo, as cinco service accounts e o pool e provider do WIF. O Terraform avisa que `-target`
+catálogo, as seis service accounts (incluindo a `sa-n8n`, que só lê os dois secrets do n8n) e
+o pool e provider do WIF. O Terraform avisa que `-target`
 é para uso excepcional; aqui isso é esperado.
 
-### Etapa 3: adicione as três versões de secret
+### Etapa 4: adicione as cinco versões de secret
 
 O Cloud Run se recusa a criar uma revisão que referencia um secret sem versão, então preencha os
 secrets antes do apply completo. Leia cada valor do prompt, para que nunca vá parar no histórico
@@ -57,7 +78,10 @@ printf '%s' "$NEON_POOLED_URL" | tr -d '\r\n' | gcloud secrets versions add NEON
 read -rsp 'URL direta do Neon: ' NEON_DIRECT_URL; echo
 printf '%s' "$NEON_DIRECT_URL" | tr -d '\r\n' | gcloud secrets versions add NEON_DIRECT_DATABASE_URL --data-file=-
 openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add OPERATOR_API_TOKEN --data-file=-
-unset NEON_POOLED_URL NEON_DIRECT_URL
+read -rsp 'Senha da role n8n no Neon: ' N8N_DB_PASSWORD; echo
+printf '%s' "$N8N_DB_PASSWORD" | tr -d '\r\n' | gcloud secrets versions add N8N_DB_PASSWORD --data-file=-
+openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add N8N_ENCRYPTION_KEY --data-file=-
+unset NEON_POOLED_URL NEON_DIRECT_URL N8N_DB_PASSWORD
 ```
 
 - `NEON_DATABASE_URL`: a connection string **pooled** (`-pooler`) do Neon, usada em runtime.
@@ -71,10 +95,31 @@ unset NEON_POOLED_URL NEON_DIRECT_URL
   valor gravado sem exibi-lo, rode
   `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN | tr -cd '\r\n' | wc -c`;
   o resultado deve ser `0`.
+- `N8N_DB_PASSWORD`: a senha da role do n8n criada na Etapa 2. `N8N_ENCRYPTION_KEY`: a chave
+  com que o n8n criptografa as credenciais que guarda.
+- **Nunca adicione uma versão nova à `N8N_ENCRYPTION_KEY`** depois que o n8n tiver guardado
+  credenciais: ele não conseguiria mais descriptografá-las, e todas teriam de ser criadas de novo.
+  Em vez disso, faça backup da chave no seu gerenciador de senhas
+  (`gcloud secrets versions access latest --secret=N8N_ENCRYPTION_KEY`).
 - Guarde o token de operador no seu gerenciador de senhas. O n8n e os operadores precisam dele, e
   você pode lê-lo de volta com `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN`.
 
-### Etapa 4: apply completo
+### Etapa 5: serviço n8n privado e conta de dono
+
+Na primeira inicialização, o n8n serve uma página de setup em que o primeiro visitante cria a
+conta de dono. Crie o serviço primeiro sem o binding público de invoker para `allUsers`, para que
+ninguém mais alcance essa página, e reivindique a conta de dono por um proxy autenticado:
+
+```bash
+terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}" \
+  -target=module.cloud_run.google_cloud_run_v2_service.n8n
+gcloud run services proxy n8n --region="$REGION" --port=5678
+```
+
+Abra `http://127.0.0.1:5678`, crie a conta de dono (ela fica no Neon) e pare o proxy com
+`Ctrl+C`. A primeira inicialização pode levar cerca de um minuto enquanto o n8n migra o banco.
+
+### Etapa 6: apply completo
 
 ```bash
 terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}"
@@ -83,11 +128,14 @@ terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}"
 Esse apply cria:
 
 - o Artifact Registry;
-- os dois serviços Cloud Run, com uma imagem placeholder pública cujos campos de imagem e de
-  client o Terraform passa a ignorar;
+- os serviços Cloud Run `collector-go` e `analytics-py`, com uma imagem placeholder pública
+  cujos campos de imagem e de client o Terraform passa a ignorar;
+- o invoker público `allUsers` no `n8n` (o Telegram não envia tokens IAM, então os workflows
+  autenticam cada webhook por conta própria) e o job `n8n-dispatch-alerts` do Cloud Scheduler,
+  que chama o webhook do dispatcher a cada 30 minutos com um token OIDC da `sa-scheduler`;
 - o Pub/Sub: o tópico, a DLQ, a assinatura pull da DLQ, a assinatura push com OIDC e a
   `roles/iam.serviceAccountTokenCreator` para o service agent do Pub/Sub na `sa-pubsub-push`;
-- o job do Cloud Scheduler;
+- o job de coleta do Cloud Scheduler;
 - a `roles/run.invoker` no `collector-go` para a service account do `analytics-py`, e as
   configurações da Fase 2 (`COLLECTOR_SEARCH_URL` ligada à URL do coletor, o intervalo de rate
   limit da Epic, `SEARCH_STOREFRONT_TIMEOUT`, `COMPARE_RATE_LIMIT_*`), todas ajustáveis por
@@ -113,7 +161,7 @@ Revise o primeiro plan: ele leva o orçamento para as configurações acima. O r
 `budget.auto.tfvars` falha em vez de apagar o orçamento. O orçamento é gerenciado com a sua
 própria identidade ADC; a service account de deploy do GitHub não tem permissão de faturamento.
 
-### Etapa 5: configure o GitHub e faça o deploy
+### Etapa 7: configure o GitHub e faça o deploy
 
 Defina as **variables** do repositório (não secrets) a partir dos outputs do Terraform:
 
@@ -130,9 +178,10 @@ pode dispará-lo manualmente com `gh workflow run deploy.yml --ref main`. Ele se
 faz o build das duas imagens, barra vulnerabilidades com `trivy image` (HIGH/CRITICAL), faz o push, roda
 `alembic upgrade head` na URL direta do Neon, faz o deploy das revisões com `min-instances=0`
 (`collector-go`: no máximo 2 instâncias, concurrency 8, igual ao Terraform) e verifica a proteção
-de scale-to-zero.
+de scale-to-zero. Ele não mexe no `n8n`: o Terraform é dono da imagem fixada dele, então atualizar
+o n8n é mudar `n8n_image` e rodar `terraform apply`.
 
-### Etapa 6: verifique a produção
+### Etapa 8: verifique a produção
 
 Cadastre pelo menos um jogo antes da primeira coleta; até lá o coletor não tem manifesto e o ciclo
 falha. O token é passado por um descritor de arquivo, então nunca aparece na lista de processos:
@@ -154,11 +203,47 @@ gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=5        # dev
 curl -fsS "$ANALYTICS_URL/api/v1/prices/compare?q=hollow%20knight" | jq '{cache_hit, partial_failure, storefront_statuses}'
 ```
 
+Confira se o n8n está no ar via HTTPS. A primeira requisição depois de um período parado sobe
+uma instância, então pode levar cerca de 15 segundos:
+
+```bash
+N8N_URI=$(terraform output -raw n8n_uri)
+curl -fsS "$N8N_URI/healthz/readiness"    # {"status":"ok"}
+```
+
 Depois importe os workflows do n8n e faça os smoke tests descritos em
 [Workflow de alertas no n8n](n8n.pt-BR.md#workflow-de-alertas-no-n8n) e
 [Bot de comandos do Telegram no n8n](n8n.pt-BR.md#bot-de-comandos-do-telegram-no-n8n).
 
-Um deploy saudável fica assim no console do Cloud Run: os dois serviços em `us-central1`,
-escalando entre os picos de uso nos últimos 7 dias.
+Um deploy saudável fica assim no console do Cloud Run: os serviços `collector-go` e
+`analytics-py` em `us-central1`, escalando entre os picos de uso nos últimos 7 dias (captura de
+antes de o n8n ir para o Cloud Run).
 
 ![Visão geral do Cloud Run com analytics-py e collector-go saudáveis em us-central1](assets/cloud-run-services.png)
+
+### Adicionando o n8n a um deploy existente
+
+Um deploy feito antes de o n8n ir para o Cloud Run só precisa das partes do n8n:
+
+1. A Etapa 2 (banco no Neon e `n8n.auto.tfvars`).
+2. Um apply parcial dos novos secrets vazios e da `sa-n8n`:
+
+   ```bash
+   terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}" \
+     -target=module.storage_secrets -target=module.iam_wif
+   ```
+
+3. Só as duas versões de secret do n8n (rodar a Etapa 4 inteira de novo adicionaria versões novas
+   aos outros secrets e trocaria o token de operador):
+
+   ```bash
+   read -rsp 'Senha da role n8n no Neon: ' N8N_DB_PASSWORD; echo
+   printf '%s' "$N8N_DB_PASSWORD" | tr -d '\r\n' | gcloud secrets versions add N8N_DB_PASSWORD --data-file=-
+   openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add N8N_ENCRYPTION_KEY --data-file=-
+   unset N8N_DB_PASSWORD
+   ```
+
+4. A Etapa 5 (serviço privado e conta de dono) e depois a Etapa 6 (apply completo).
+5. A verificação de readiness da Etapa 8 e depois a importação dos workflows. Desative os dois
+   workflows na instância antiga do n8n antes de ativá-los no Cloud Run: senão os alertas são
+   despachados duas vezes, e o Telegram Trigger antigo pode tomar de volta o webhook do bot.

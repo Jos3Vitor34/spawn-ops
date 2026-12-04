@@ -54,7 +54,7 @@ soundtracks and editions, ranked after the exact title matches (see
 - Current deals by currency: [`/api/v1/deals`](https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/deals)
 - Tracked games: [`/api/v1/games`](https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/games)
 
-Both services scale to zero, so the first request after a quiet period can take 10–20 s (cold
+Every service scales to zero, so the first request after a quiet period can take 10–20 s (cold
 start). The comparison endpoint is rate limited to 10 requests per minute per caller and cached
 for 20 minutes.
 
@@ -76,8 +76,10 @@ for 20 minutes.
 - **Keyless security.** GitHub Actions deploys through Workload Identity Federation (no service
   account keys). Internal endpoints require Cloud Run IAM or verified OIDC, secrets live in Secret
   Manager, and store URLs pass a strict host allowlist.
-- **FinOps by design.** Everything scales to zero (projected US$ 0.00–1.50/month), and the deploy
-  pipeline fails if any service is left with a non-zero minimum instance count.
+- **FinOps by design.** Everything scales to zero (projected US$ 0.00–1.50/month), n8n included:
+  it runs on Cloud Run with request-based billing, woken by a Cloud Scheduler OIDC call or a
+  Telegram webhook. The deploy pipeline fails if `collector-go` or `analytics-py` is left with a
+  non-zero minimum instance count, and Terraform pins n8n to 0.
 - **Quality gates.** The project was built test-first, with about 14k lines of tests for about
   7.6k lines of service code. CI runs `go test -race`, `mypy --strict`, an 85% coverage gate, an
   OpenAPI contract test that fails on any drift, and the govulncheck, pip-audit, gitleaks and
@@ -95,12 +97,15 @@ flowchart TD
     TOPIC -.->|after 5 failed attempts| DLQ[["raw-game-prices-dlq"]]
     ANA --> NEON[("Neon serverless<br/>PostgreSQL 16")]
     ANA -->|exports after catalog writes| GCS
-    N8N["n8n<br/>deal-alert-dispatcher"] -->|"GET /api/v1/alerts/pending (every 30 min)"| ANA
+    DSCHED["Cloud Scheduler<br/>*/30 * * * * (OIDC)"] -->|POST /webhook/spawnops-dispatch-alerts| N8N
+    N8N["n8n on Cloud Run (min=0, max=1)<br/>deal-alert-dispatcher"] -->|"GET /api/v1/alerts/pending"| ANA
     N8N -->|"1 delivery/s"| DISCORD["Discord"]
     N8N -->|"1 delivery/s"| TELEGRAM["Telegram"]
     N8N -->|per-channel ack| ANA
     ANA -->|"GET /internal/v1/search on cache miss (OIDC, run.invoker)"| COL
-    BOT["n8n<br/>telegram-command-bot"] -->|"/price, /watch"| ANA
+    TELEGRAM -->|"POST /webhook/spawnops-telegram-bot (secret token)"| BOT
+    BOT["n8n on Cloud Run<br/>telegram-command-bot"] -->|"/price, /watch"| ANA
+    N8N --> N8NDB[("Neon<br/>n8n database")]
 ```
 
 How the boundaries, invariants, costs and security model fit together:
@@ -116,7 +121,10 @@ one per second to Discord and Telegram and acknowledged per channel, in 1 min 12
 The production bill for 1–2 December 2026 came to R$ 0,04 gross. That covers both services
 deployed, the scheduled collection every 6 hours, on-demand comparisons and the n8n smoke test.
 The account's free-trial credit covered it, so the net cost was R$ 0,00. A monthly budget of
-R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Credits are excluded, so the free-trial
+R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Moving n8n to Cloud Run adds no fixed
+cost: 1,440 dispatch runs a month plus Telegram commands stay within the Cloud Run free tier, and
+its database shares the existing Neon free tier (per-component estimate in
+[docs/architecture.md](docs/architecture.md#finops-serverless-under-us-10month)). Credits are excluded, so the free-trial
 credit cannot hide real usage. Terraform manages the budget as `google_billing_budget` in
 [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 
@@ -137,7 +145,7 @@ credit cannot hide real usage. Terraform manages the budget as `google_billing_b
 | Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |
 | Messaging | Google Cloud Pub/Sub (OIDC push subscription, dead-letter topic) |
 | Cloud (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
-| Automation and notifications | n8n workflows, Discord, Telegram Bot API |
+| Automation and notifications | n8n on Cloud Run (pinned upstream image, webhook-triggered workflows), Discord, Telegram Bot API |
 | Infrastructure as Code | Terraform ≥ 1.9 (`google` provider `~> 8.12`), reusable modules |
 | Containers | Docker multi-stage builds (distroless non-root image for Go, `python:3.12-slim` for Python), Docker Compose for local development (PostgreSQL + Pub/Sub emulator) |
 | CI/CD | GitHub Actions (keyless deploy through WIF), uv (Python dependency management) |
@@ -160,6 +168,7 @@ infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,sch
 .github/workflows/         ci.yml (all gates + scanners), deploy.yml (keyless WIF deploy)
 specs/001-game-price-radar/ Phase 1 spec, plan, research, data model, contracts, tasks, quickstart
 specs/002-multistore-price-comparison/ Phase 2 design artifacts (same structure)
+specs/003-n8n-cloud-run/   Serverless n8n on Cloud Run design artifacts (no data model)
 docs/                      Architecture, API, local development, n8n and deployment guides (EN + PT-BR)
 docker-compose.yml         PostgreSQL 16 + Pub/Sub emulator for local development and integration tests
 ```
@@ -181,8 +190,8 @@ the migrations, start both services, trigger a collection and run the quality ga
 | [Engineering decisions](docs/decisions.md) | Ten trade-offs (context, decision, rejected options, cost accepted) with links to the research records |
 | [API](docs/api.md) | Endpoints and auth, store URL allowlist, delivery retries, multi-store comparison |
 | [Local development](docs/local-development.md) | Environment, running both services, quality gates |
-| [n8n workflows](docs/n8n.md) | Alert dispatcher, Telegram command bot, import and pre-activation smoke test |
-| [Deployment](docs/deployment.md) | Two-stage Terraform bootstrap, secrets, GitHub variables, production verification |
+| [n8n workflows](docs/n8n.md) | n8n on Cloud Run, alert dispatcher, Telegram command bot, webhook registration and smoke tests |
+| [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification |
 | [Security policy](SECURITY.md) | How to report a vulnerability |
 
 ## Known limitations
@@ -197,18 +206,21 @@ the migrations, start both services, trigger a collection and run the quality ga
   `cyberpunk` a cheaper DLC can rank above the base game.
 - **Catalog prices can be up to 6 hours old.** Scheduled collection runs every 6 hours; only the
   comparison endpoint queries the storefronts live.
-- **Cold starts.** Scale-to-zero trades the latency of the first request for cost.
-- **n8n runs outside Terraform.** The workflows are versioned here as JSON, but this repository
-  does not provision the n8n instance itself.
+- **Cold starts.** Scale-to-zero trades the latency of the first request for cost. A Telegram
+  command that wakes n8n, `analytics-py` and `collector-go` in turn can take up to about 30 s.
+- **n8n runs as a single instance.** Without a queue broker, n8n keeps in-process state, so the
+  service is capped at one instance. Terraform provisions the service, but the workflows and
+  their credentials are imported and configured in the n8n editor.
 - **The per-caller rate limit is keyed by client IP.** Callers behind the same NAT share one
   budget.
 
 ## Spec-driven development
 
 This repository follows [Spec Kit](https://github.com/github/spec-kit). The design artifacts for
-Phase 1 are in [`specs/001-game-price-radar/`](specs/001-game-price-radar/) and for Phase 2 in
-[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/): spec, plan,
-research decisions, data model, contracts, tasks and quickstart. The governing rules are in the
+Phase 1 are in [`specs/001-game-price-radar/`](specs/001-game-price-radar/), for Phase 2 in
+[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/) and for
+serverless n8n in [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/): spec, plan, research
+decisions, data model (where there is one), contracts, tasks and quickstart. The governing rules are in the
 project constitution, [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 
 ## License

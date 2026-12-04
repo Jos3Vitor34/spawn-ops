@@ -54,7 +54,7 @@ trilhas sonoras e edições, ordenadas depois dos títulos exatos (veja
 - Promoções atuais por moeda: [`/api/v1/deals`](https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/deals)
 - Jogos monitorados: [`/api/v1/games`](https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/games)
 
-Os dois serviços escalam a zero, então a primeira requisição depois de um período ocioso pode
+Todos os serviços escalam a zero, então a primeira requisição depois de um período ocioso pode
 levar 10–20 s (cold start). O endpoint de comparação tem rate limit de 10 requisições por minuto
 por chamador e cache de 20 minutos.
 
@@ -77,8 +77,10 @@ por chamador e cache de 20 minutos.
 - **Segurança sem chaves.** O GitHub Actions faz o deploy via Workload Identity Federation (sem
   chaves de service account). Os endpoints internos exigem IAM do Cloud Run ou OIDC verificado, os
   secrets ficam no Secret Manager e as URLs das lojas passam por uma allowlist estrita de hosts.
-- **FinOps desde o design.** Tudo escala a zero (projeção de US$ 0,00–1,50/mês), e o pipeline de
-  deploy falha se algum serviço ficar com mínimo de instâncias diferente de zero.
+- **FinOps desde o design.** Tudo escala a zero (projeção de US$ 0,00–1,50/mês), inclusive o
+  n8n: ele roda no Cloud Run com cobrança por requisição, acordado por uma chamada OIDC do Cloud
+  Scheduler ou por um webhook do Telegram. O pipeline de deploy falha se o `collector-go` ou o
+  `analytics-py` ficar com mínimo de instâncias diferente de zero, e o Terraform fixa o n8n em 0.
 - **Quality gates.** O projeto foi feito com testes primeiro, com cerca de 14 mil linhas de teste
   para cerca de 7,6 mil linhas de código dos serviços. O CI roda `go test -race`, `mypy --strict`,
   um gate de cobertura de 85%, um teste de contrato OpenAPI que falha em qualquer divergência e os
@@ -96,12 +98,15 @@ flowchart TD
     TOPIC -.->|após 5 tentativas com falha| DLQ[["raw-game-prices-dlq"]]
     ANA --> NEON[("Neon serverless<br/>PostgreSQL 16")]
     ANA -->|exporta após escritas no catálogo| GCS
-    N8N["n8n<br/>deal-alert-dispatcher"] -->|"GET /api/v1/alerts/pending (a cada 30 min)"| ANA
+    DSCHED["Cloud Scheduler<br/>*/30 * * * * (OIDC)"] -->|POST /webhook/spawnops-dispatch-alerts| N8N
+    N8N["n8n no Cloud Run (min=0, max=1)<br/>deal-alert-dispatcher"] -->|"GET /api/v1/alerts/pending"| ANA
     N8N -->|"1 entrega/s"| DISCORD["Discord"]
     N8N -->|"1 entrega/s"| TELEGRAM["Telegram"]
     N8N -->|ack por canal| ANA
     ANA -->|"GET /internal/v1/search em cache miss (OIDC, run.invoker)"| COL
-    BOT["n8n<br/>telegram-command-bot"] -->|"/price, /watch"| ANA
+    TELEGRAM -->|"POST /webhook/spawnops-telegram-bot (secret token)"| BOT
+    BOT["n8n no Cloud Run<br/>telegram-command-bot"] -->|"/price, /watch"| ANA
+    N8N --> N8NDB[("Neon<br/>banco n8n")]
 ```
 
 Como as fronteiras, os invariantes, os custos e o modelo de segurança se encaixam:
@@ -117,7 +122,11 @@ entregas, enviadas uma por segundo ao Discord e ao Telegram e confirmadas por ca
 A fatura de produção de 1–2 de dezembro de 2026 ficou em R$ 0,04 bruto. Isso inclui os dois
 serviços no ar, a coleta agendada a cada 6 horas, as comparações sob demanda e o smoke test do n8n.
 O crédito de teste gratuito da conta cobriu esse valor, então o custo líquido foi R$ 0,00. Um
-orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto bruto. Os créditos ficam de
+orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto bruto. Levar o n8n para o
+Cloud Run não acrescenta custo fixo: 1.440 execuções de despacho por mês mais os comandos do
+Telegram cabem no free tier do Cloud Run, e o banco dele divide o free tier do Neon que já existia
+(estimativa por componente em
+[docs/architecture.pt-BR.md](docs/architecture.pt-BR.md#finops-serverless-abaixo-de-us-10mês)). Os créditos ficam de
 fora, então o crédito de teste gratuito não esconde o uso real. O Terraform gerencia o orçamento
 como `google_billing_budget` em
 [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
@@ -139,7 +148,7 @@ como `google_billing_budget` em
 | Dados | PostgreSQL 16 (Neon serverless em produção), Google Cloud Storage (manifesto do catálogo) |
 | Mensageria | Google Cloud Pub/Sub (assinatura push com OIDC, tópico de dead-letter) |
 | Nuvem (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
-| Automação e notificações | Workflows do n8n, Discord, Telegram Bot API |
+| Automação e notificações | n8n no Cloud Run (imagem oficial fixada, workflows disparados por webhook), Discord, Telegram Bot API |
 | Infraestrutura como código | Terraform ≥ 1.9 (provider `google` `~> 8.12`), módulos reutilizáveis |
 | Contêineres | Builds Docker multi-stage (imagem distroless não-root para Go, `python:3.12-slim` para Python), Docker Compose para desenvolvimento local (PostgreSQL + emulador do Pub/Sub) |
 | CI/CD | GitHub Actions (deploy sem chaves via WIF), uv (gerenciamento de dependências Python) |
@@ -161,6 +170,7 @@ infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,sch
 .github/workflows/         ci.yml (todos os gates + scanners), deploy.yml (deploy sem chaves via WIF)
 specs/001-game-price-radar/ spec, plan, research, modelo de dados, contratos, tasks e quickstart da Fase 1
 specs/002-multistore-price-comparison/ artefatos de design da Fase 2 (mesma estrutura)
+specs/003-n8n-cloud-run/   artefatos de design do n8n serverless no Cloud Run (sem modelo de dados)
 docs/                      Guias de arquitetura, API, desenvolvimento local, n8n e deploy (EN + PT-BR)
 docker-compose.yml         PostgreSQL 16 + emulador do Pub/Sub para desenvolvimento local e testes de integração
 ```
@@ -183,8 +193,8 @@ gates.
 | [Decisões de engenharia](docs/decisions.pt-BR.md) | Dez trade-offs (contexto, decisão, opções rejeitadas, custo aceito) com links para os registros de pesquisa |
 | [API](docs/api.pt-BR.md) | Endpoints e autenticação, allowlist de URLs das lojas, novas tentativas de entrega, comparação entre lojas |
 | [Desenvolvimento local](docs/local-development.pt-BR.md) | Ambiente, como rodar os dois serviços, quality gates |
-| [Workflows do n8n](docs/n8n.pt-BR.md) | Dispatcher de alertas, bot de comandos do Telegram, importação e smoke test antes da ativação |
-| [Deploy](docs/deployment.pt-BR.md) | Bootstrap do Terraform em duas etapas, secrets, variables do GitHub, verificação da produção |
+| [Workflows do n8n](docs/n8n.pt-BR.md) | n8n no Cloud Run, dispatcher de alertas, bot de comandos do Telegram, registro do webhook e smoke tests |
+| [Deploy](docs/deployment.pt-BR.md) | Bootstrap do Terraform em etapas (incluindo o n8n e a conta de dono), secrets, variables do GitHub, verificação da produção |
 | [Política de segurança](SECURITY.md) | Como reportar uma vulnerabilidade |
 
 ## Limitações conhecidas
@@ -199,18 +209,22 @@ gates.
   busca parcial como `cyberpunk` uma DLC mais barata pode ficar acima do jogo base.
 - **Os preços do catálogo podem ter até 6 horas.** A coleta agendada roda a cada 6 horas; só o
   endpoint de comparação consulta as lojas ao vivo.
-- **Cold starts.** O scale-to-zero troca a latência da primeira requisição por custo.
-- **O n8n roda fora do Terraform.** Os workflows são versionados aqui como JSON, mas este
-  repositório não provisiona a instância do n8n em si.
+- **Cold starts.** O scale-to-zero troca a latência da primeira requisição por custo. Um comando
+  do Telegram que acorda o n8n, o `analytics-py` e o `collector-go` em sequência pode levar até
+  cerca de 30 s.
+- **O n8n roda em uma única instância.** Sem um broker de fila, o n8n guarda estado em processo,
+  então o serviço fica limitado a uma instância. O Terraform provisiona o serviço, mas os
+  workflows e as credenciais deles são importados e configurados no editor do n8n.
 - **O rate limit por chamador usa o IP do cliente.** Quem está atrás do mesmo NAT divide o mesmo
   limite.
 
 ## Desenvolvimento orientado a especificação
 
 Este repositório segue o [Spec Kit](https://github.com/github/spec-kit). Os artefatos de design da
-Fase 1 estão em [`specs/001-game-price-radar/`](specs/001-game-price-radar/) e os da Fase 2 em
-[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/): spec, plan,
-decisões de pesquisa, modelo de dados, contratos, tasks e quickstart. As regras de governança
+Fase 1 estão em [`specs/001-game-price-radar/`](specs/001-game-price-radar/), os da Fase 2 em
+[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/) e os do n8n
+serverless em [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/): spec, plan, decisões de
+pesquisa, modelo de dados (quando há um), contratos, tasks e quickstart. As regras de governança
 estão na constituição do projeto,
 [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 

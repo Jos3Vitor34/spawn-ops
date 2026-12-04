@@ -102,10 +102,10 @@
 
 **Independent Test**: All updated EN and PT-BR documentation pairs have full content parity, accurate links, and zero hardcoded secrets.
 
-- [ ] T020 [P] [US4] Update `docs/n8n.md` and `docs/n8n.pt-BR.md` in parity to document Cloud Run hosting, `SpawnOps Telegram webhook secret` credential, `expected_oidc_audience` / `expected_scheduler_sa_email` config fields, one-time Telegram `setWebhook` registration, and cold-start / unauthorized smoke tests
-- [ ] T021 [P] [US4] Update `docs/deployment.md` and `docs/deployment.pt-BR.md` in parity to document creating the dedicated `n8n` database in Neon (direct host, gitignored `n8n.auto.tfvars`), populating `N8N_DB_PASSWORD` and `N8N_ENCRYPTION_KEY` in Secret Manager (warning never to rotate `N8N_ENCRYPTION_KEY`), bootstrapping the owner account privately via `gcloud run services proxy` before enabling `n8n_public`, and verifying `GET <n8n_uri>/healthz/readiness`
-- [ ] T022 [P] [US4] Update `docs/architecture.md` and `docs/architecture.pt-BR.md` in parity to include the scale-to-zero `n8n` Cloud Run service (`min=0, max=1`, `cpu_idle=true`, Neon `n8n` DB) and the `n8n-dispatch-alerts` OIDC Cloud Scheduler job
-- [ ] T023 [P] [US4] Update `README.md` and `README.pt-BR.md` in parity to reflect serverless n8n on Cloud Run in the architecture overview and monthly FinOps cost breakdown
+- [X] T020 [P] [US4] Update `docs/n8n.md` and `docs/n8n.pt-BR.md` in parity to document Cloud Run hosting, `SpawnOps Telegram webhook secret` credential, `expected_oidc_audience` / `expected_scheduler_sa_email` config fields, one-time Telegram `setWebhook` registration, and cold-start / unauthorized smoke tests
+- [X] T021 [P] [US4] Update `docs/deployment.md` and `docs/deployment.pt-BR.md` in parity to document creating the dedicated `n8n` database in Neon (direct host, gitignored `n8n.auto.tfvars`), populating `N8N_DB_PASSWORD` and `N8N_ENCRYPTION_KEY` in Secret Manager (warning never to rotate `N8N_ENCRYPTION_KEY`), bootstrapping the owner account privately via `gcloud run services proxy` before enabling `n8n_public`, and verifying `GET <n8n_uri>/healthz/readiness`
+- [X] T022 [P] [US4] Update `docs/architecture.md` and `docs/architecture.pt-BR.md` in parity to include the scale-to-zero `n8n` Cloud Run service (`min=0, max=1`, `cpu_idle=true`, Neon `n8n` DB) and the `n8n-dispatch-alerts` OIDC Cloud Scheduler job
+- [X] T023 [P] [US4] Update `README.md` and `README.pt-BR.md` in parity to reflect serverless n8n on Cloud Run in the architecture overview and monthly FinOps cost breakdown
 
 **Checkpoint**: Bilingual documentation is complete and synchronized.
 

@@ -4,32 +4,68 @@
 
 Os dois workflows ficam em [`workflows/n8n/`](../workflows/n8n/) e vêm inativos. Nenhum segredo fica nos arquivos dos workflows.
 
+## n8n no Cloud Run
+
+O n8n roda como o serviço Cloud Run `n8n`, gerenciado pelo Terraform. O serviço escala até zero
+(`min=0`, `max=1`) com cobrança por requisição (`cpu_idle = true`): não custa nada parado e só
+recebe CPU enquanto atende uma requisição. Ele usa a imagem oficial fixada
+`docker.io/n8nio/n8n:1.123.103`. O estado dele (conta de dono, workflows, credenciais
+criptografadas e execuções com falha) fica em um banco `n8n` dedicado no Neon, via TLS. A senha do
+banco e a `N8N_ENCRYPTION_KEY` vêm do Secret Manager. Um startup probe em `/healthz/readiness`
+segura as requisições até o n8n conectar ao Neon e rodar as migrações. Bootstrap: Etapas 2 a 6 do
+[guia de deploy](deployment.pt-BR.md#etapa-2-crie-o-banco-do-n8n-e-as-variáveis-locais).
+
+Não há timers dentro do n8n, porque uma instância escalada a zero nunca os dispararia. Cada
+workflow começa por um webhook:
+
+| Workflow | Webhook | Quem chama | Autenticação |
+| --- | --- | --- | --- |
+| `deal-alert-dispatcher.json` | `POST /webhook/spawnops-dispatch-alerts` | Job `n8n-dispatch-alerts` do Cloud Scheduler, a cada 30 minutos | ID token OIDC do Google da `sa-scheduler`, verificado dentro do workflow (HTTP 401 caso contrário) |
+| `telegram-command-bot.json` | `POST /webhook/spawnops-telegram-bot` | Bot API do Telegram | Header `X-Telegram-Bot-Api-Secret-Token` verificado pelo n8n (HTTP 403 caso contrário), depois o filtro do chat do dono |
+
+Os dois webhooks respondem por um nó **Respond to Webhook** em todos os caminhos, e só depois de
+terminar o trabalho. O Cloud Run mantém a CPU alocada enquanto a requisição está aberta, então uma
+execução nunca perde a CPU no meio.
+
+Obtenha a URL com `terraform output -raw n8n_uri` (em `infra/terraform/environments/prod/`). Ela é
+determinística: `https://n8n-<project_number>.<region>.run.app`.
+
 ## Workflow de alertas no n8n
 
 `workflows/n8n/deal-alert-dispatcher.json` vem **inativo**. Cada execução:
 
-1. roda a cada **30 minutos** e busca `GET /api/v1/alerts/pending?limit=20&max_attempts=5`
-   (a API ignora entregas em backoff ou em `dead_letter`);
-2. expande cada alerta em um item por entrega despachável (`discord`, `telegram`) e formata os
+1. começa quando o Cloud Scheduler (`n8n-dispatch-alerts`, a cada **30 minutos**, sem retentativas,
+   prazo de 330 s por tentativa) chama o webhook com um ID token OIDC do Google. Os nós
+   **Extract bearer token**, **Verify Google OIDC token** (`tokeninfo` do Google) e
+   **Validate OIDC claims** falham de forma segura, a menos que o emissor seja o Google, o `aud` seja igual
+   a `expected_oidc_audience`, o `email` seja igual a `expected_scheduler_sa_email` e o e-mail
+   esteja verificado. Qualquer outro chamador recebe HTTP 401 `{"error":"unauthorized"}`, e a
+   execução não faz nenhuma outra chamada;
+2. busca `GET /api/v1/alerts/pending?limit=20&max_attempts=5` (a API ignora entregas em backoff ou
+   em `dead_letter`). Um lote vazio responde HTTP 200 na hora;
+3. expande cada alerta em um item por entrega despachável (`discord`, `telegram`) e formata os
    preços a partir de centavos inteiros, sem floats, acrescentando a linha de
    `cross_store_context` na mesma moeda quando o alerta a tem;
-3. envia as entregas **uma por vez, com pausa de 1 segundo** (Loop Over Items + Wait), para
+4. envia as entregas **uma por vez, com pausa de 1 segundo** (Loop Over Items + Wait), para
    respeitar os rate limits do Discord e do Telegram;
-4. verifica o Telegram explicitamente: o nó **Verify Telegram response** só confirma
+5. verifica o Telegram explicitamente: o nó **Verify Telegram response** só confirma
    `delivered` para uma resposta 2xx cujo corpo tenha `ok === true` e um `message_id`; qualquer
    outra coisa é falha;
-5. confirma cada canal via `POST /api/v1/alerts/{alert_id}/deliveries/{channel}`. Um ack de
+6. confirma cada canal via `POST /api/v1/alerts/{alert_id}/deliveries/{channel}`. Um ack de
    falha leva só um resumo sanitizado, como `Discord webhook HTTP 502` ou
    `Telegram Bot API HTTP 403 (error_code=403)`, nunca URLs de webhook, tokens de bot, IDs de chat
-   nem erros brutos, porque o `last_error` é de leitura pública.
+   nem erros brutos, porque o `last_error` é de leitura pública;
+7. responde HTTP 200 `{"status":"ok"}` quando o lote termina.
 
-O timeout de execução é de 300 s. Com os canais saudáveis, um lote cheio (20 alertas × 2 canais
+O timeout de execução é de 300 s, dentro do prazo de 330 s do Scheduler e do timeout de
+requisição de 360 s do Cloud Run. Com os canais saudáveis, um lote cheio (20 alertas × 2 canais
 com a pausa) leva cerca de 1–2 minutos. Uma queda de preço qualificada é notificada em até cerca
 de 30 minutos após a coleta (SC-005).
 
 ### Importação e configuração
 
-1. No n8n, vá em **Workflows → Import from File** e selecione `deal-alert-dispatcher.json`.
+1. Abra a URL de `terraform output -raw n8n_uri`, entre com a conta de dono, vá em
+   **Workflows → Import from File** e selecione `deal-alert-dispatcher.json`.
 2. Crie três credenciais. Nenhum segredo fica no arquivo do workflow.
    - **Discord Webhook** chamada `SpawnOps Discord webhook`: a URL do webhook do canal.
    - **Telegram API** chamada `SpawnOps Telegram bot`: o token do bot gerado pelo @BotFather.
@@ -37,33 +73,47 @@ de 30 minutos após a coleta (SC-005).
      `Bearer <OPERATOR_API_TOKEN>`.
 3. Abra o nó **Workflow configuration** e defina:
    - `api_base_url`: a URL do `analytics-py` (output `analytics_uri` do Terraform);
-   - `telegram_chat_id`: o ID do chat ou canal de destino.
+   - `telegram_chat_id`: o ID do chat ou canal de destino;
+   - `expected_oidc_audience`: o output `n8n_uri` do Terraform, exatamente;
+   - `expected_scheduler_sa_email`: `sa-scheduler@<project_id>.iam.gserviceaccount.com`.
+   Um valor que ainda contenha `REPLACE` nunca casa, então toda chamada recebe 401 até os dois
+   campos de OIDC estarem preenchidos.
 4. Abra cada nó de envio/report e confirme que ele aponta para a credencial correspondente.
 
-### Smoke test ao vivo antes da ativação (obrigatório)
+Enquanto este workflow não estiver ativo, o job do Scheduler recebe HTTP 404 do n8n a cada 30
+minutos. Isso é inofensivo: o job não tem retentativas, e nada mais acontece.
 
-Rode estas verificações com **Execute workflow** antes de ativar o agendamento:
+### Smoke test ao vivo antes de confiar nos alertas (obrigatório)
 
-1. **Obtenha um alerta pendente.** Cadastre (ou faça `PATCH` em) uma listagem com
+O webhook de produção só existe enquanto o workflow está ativo, então este teste ativa o workflow
+primeiro e o dispara pelo job do Scheduler:
+
+1. **Ative.** Coloque o workflow em **Active** e defina
+   `N8N_URI=$(terraform output -raw n8n_uri)` no seu shell.
+2. **Chamador não autorizado.** `curl -i -X POST "$N8N_URI/webhook/spawnops-dispatch-alerts"`
+   precisa retornar HTTP 401 `{"error":"unauthorized"}`.
+3. **Obtenha um alerta pendente.** Cadastre (ou faça `PATCH` em) uma listagem com
    `target_price_cents` igual ou acima do preço atual e rode uma coleta
-   (`gcloud scheduler jobs run collector-go-collect --location="$REGION"` em produção). O
-   primeiro snapshot da listagem dispara `target_price_reached`. Confirme que o alerta aparece em
+   (`gcloud scheduler jobs run collector-go-collect --location="$REGION"`). O primeiro snapshot da
+   listagem dispara `target_price_reached`. Confirme que o alerta aparece em
    `GET /api/v1/alerts/pending`.
-2. **Caminho de falha.** Quebre temporariamente um canal: aponte a credencial do Discord para um
-   webhook inválido ou defina `telegram_chat_id` como um chat que o bot não alcança. Execute o
-   workflow e confirme que:
+4. **Caminho de falha.** Quebre temporariamente um canal: aponte a credencial do Discord para um
+   webhook inválido ou defina `telegram_chat_id` como um chat que o bot não alcança. Rode
+   `gcloud scheduler jobs run n8n-dispatch-alerts --location="$REGION"` e confirme que:
+   - a última tentativa do job deu certo: o comando retorna na hora, então espere 1–2 minutos até
+     `gcloud scheduler jobs describe n8n-dispatch-alerts --location="$REGION"` mostrar um
+     `lastAttemptTime` mais novo e confira que ele não tem `status` de erro;
    - o canal saudável recebe ack `delivered` e o quebrado, `failed`;
    - o `last_error` da entrega com falha é um rótulo curto e sanitizado, sem URL, token nem stack
      trace, por exemplo `Telegram Bot API HTTP 400 (error_code=400)` ou
      `Discord webhook delivery failed` (o Discord só às vezes expõe o status HTTP);
    - a entrega com falha tem um `next_retry_at` 5 minutos à frente, e o alerta sai de
      `/alerts/pending` até lá (após 5 tentativas com falha ela vira `dead_letter`).
-3. **Entrega válida.** Restaure a credencial e a configuração corretas, espere o
-   `next_retry_at` passar (ou teste com um alerta novo) e execute de novo. Confirme que:
+5. **Entrega válida.** Restaure a credencial e a configuração corretas, espere o
+   `next_retry_at` passar (ou teste com um alerta novo) e rode o job de novo. Confirme que:
    - a mensagem chega com os preços corretos, por exemplo `R$ 124,95` ou `US$ 4.99`;
    - o `GET /api/v1/alerts` mostra as duas entregas como `delivered`;
    - o alerta sai de `/alerts/pending`.
-4. Só então coloque o workflow em **Active**.
 
 ## Bot de comandos do Telegram no n8n
 
@@ -74,17 +124,66 @@ Rode estas verificações com **Execute workflow** antes de ativar o agendamento
 | `/price <jogo>` ou `/preco <jogo>` | Chama `GET /api/v1/prices/compare` e responde com as 5 melhores ofertas por moeda, selos (monitorado, bate o menor preço histórico), lojas degradadas e links diretos |
 | `/watch <loja> <external_id> <BRL\|USD> <target_price_cents>` | Chama `POST /api/v1/catalog/watch` para criar ou atualizar uma listagem monitorada, por exemplo `/watch epic cyberpunk-2077 BRL 7500` |
 
-Qualquer outro texto do dono recebe uma dica curta de uso. Uma mensagem de qualquer outro chat
-para no nó **Owner chat only**, sem chamada à API, sem resposta e sem mudança.
+Qualquer outro texto do dono recebe uma dica curta de uso. Uma mensagem de qualquer outro chat vai
+do nó **Owner chat only** direto para **Respond 200 OK**, sem chamada à API, sem resposta e sem
+mudança. O HTTP 200 evita que o Telegram reenvie a mensagem.
+
+Duas camadas protegem o webhook. Primeiro, o nó **Telegram webhook** usa Header Auth: o n8n
+responde HTTP 403 a qualquer requisição sem o header `X-Telegram-Bot-Api-Secret-Token` correto,
+antes de rodar qualquer nó. Depois, o filtro do dono exige um `owner_chat_id` numérico e uma
+igualdade exata com o `chat.id` da atualização.
 
 Configuração antes de ativar:
 
-1. Importe `telegram-command-bot.json`. O trigger do Telegram exige o n8n em uma URL HTTPS
-   pública.
-2. Credenciais: **Telegram API** `SpawnOps Telegram bot` (trigger e respostas) e **Header Auth**
-   `SpawnOps operator API token` (para o `/watch`).
+1. Gere o secret do webhook e guarde-o no seu gerenciador de senhas. O Telegram aceita de 1 a 256
+   caracteres entre `A-Z`, `a-z`, `0-9`, `_` e `-`; 64 caracteres hexadecimais servem:
+   `openssl rand -hex 32`.
+2. Importe `telegram-command-bot.json` e crie as credenciais dele:
+   - **Telegram API** `SpawnOps Telegram bot` (respostas), a mesma credencial do dispatcher;
+   - **Header Auth** `SpawnOps operator API token` (para o `/watch`);
+   - **Header Auth** chamada `SpawnOps Telegram webhook secret`: nome
+     `X-Telegram-Bot-Api-Secret-Token`, valor o secret do passo 1.
 3. Em **Workflow configuration**, defina `api_base_url` e `owner_chat_id` (o ID numérico do seu
-   chat), e coloque o mesmo ID em *Restrict to Chat IDs* no trigger.
-4. Faça o smoke test a partir do chat do dono (`/price hades`, `/watch ...`) e de um segundo chat,
-   que não pode receber resposta, antes de ativar. Nunca compartilhe URLs ou exports do workflow:
-   o n8n deriva o secret do webhook do Telegram a partir do ID do workflow gerado na importação.
+   chat). Confirme que o nó **Telegram webhook** usa `SpawnOps Telegram webhook secret`.
+4. Se uma instância antiga do n8n (por exemplo, uma local) ainda roda este bot com o Telegram
+   Trigger anterior, desative-o lá primeiro. O trigger antigo registra a própria URL de webhook no
+   Telegram sempre que é ativado, e isso tiraria o bot do Cloud Run.
+5. Coloque o workflow em **Active** e registre o webhook no Telegram uma única vez. O token e o
+   secret são lidos do prompt e passados ao `curl` por descritores de arquivo, então ficam fora do
+   histórico do shell e da lista de processos:
+
+   ```bash
+   N8N_URI=$(terraform output -raw n8n_uri)
+   read -rsp 'Telegram bot token: ' TELEGRAM_BOT_TOKEN; echo
+   read -rsp 'Webhook secret: ' TELEGRAM_WEBHOOK_SECRET; echo
+   curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TELEGRAM_BOT_TOKEN") \
+     -H 'Content-Type: application/json' \
+     -d @<(printf '{"url":"%s/webhook/spawnops-telegram-bot","secret_token":"%s","allowed_updates":["message"]}' \
+       "$N8N_URI" "$TELEGRAM_WEBHOOK_SECRET")
+   curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/getWebhookInfo"\n' "$TELEGRAM_BOT_TOKEN")
+   unset TELEGRAM_BOT_TOKEN TELEGRAM_WEBHOOK_SECRET
+   ```
+
+   O `getWebhookInfo` precisa mostrar a URL do n8n, `allowed_updates: ["message"]` e nenhum
+   `last_error_message`. Em caso de falha, o `--fail-with-body` mostra a descrição do erro do
+   Telegram, que nunca contém o token.
+
+### Smoke test ao vivo
+
+1. **Sem o secret.** Esta requisição precisa retornar HTTP 403:
+
+   ```bash
+   curl -i -X POST "$N8N_URI/webhook/spawnops-telegram-bot" \
+     -H 'Content-Type: application/json' -d '{"message":{"chat":{"id":123},"text":"/price hades"}}'
+   ```
+
+2. **Dono, com cold start.** Espere o serviço `n8n` escalar a zero (cerca de 15 minutos sem
+   requisições) e envie `/price hades` do chat do dono. A resposta chega em cerca de 30 segundos;
+   com a instância quente, em poucos segundos. Depois teste `/watch ...` e uma mensagem de texto
+   comum (dica de uso).
+3. **Outro chat.** Envie `/price hades` de um segundo chat. Ele não pode receber resposta nem
+   causar chamada à API.
+
+O n8n guarda as execuções com falha por 7 dias, e os dados salvos delas incluem os headers da
+requisição recebida, entre eles o secret do webhook. Trate dados e exports de execuções como
+segredos. Se o secret vazar, gere um novo, atualize a credencial e chame o `setWebhook` de novo.
