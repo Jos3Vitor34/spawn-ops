@@ -17,3 +17,13 @@ output "operator_api_token_secret_id" {
   description = "Secret ID of OPERATOR_API_TOKEN."
   value       = google_secret_manager_secret.this["OPERATOR_API_TOKEN"].secret_id
 }
+
+output "n8n_db_password_secret_id" {
+  description = "Secret ID of N8N_DB_PASSWORD (password of the dedicated n8n Neon database)."
+  value       = google_secret_manager_secret.this["N8N_DB_PASSWORD"].secret_id
+}
+
+output "n8n_encryption_key_secret_id" {
+  description = "Secret ID of N8N_ENCRYPTION_KEY (encrypts the credentials n8n stores in Neon)."
+  value       = google_secret_manager_secret.this["N8N_ENCRYPTION_KEY"].secret_id
+}

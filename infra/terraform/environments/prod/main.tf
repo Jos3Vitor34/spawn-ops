@@ -84,6 +84,8 @@ module "iam_wif" {
   neon_database_url_secret_id        = module.storage_secrets.neon_database_url_secret_id
   neon_direct_database_url_secret_id = module.storage_secrets.neon_direct_database_url_secret_id
   operator_api_token_secret_id       = module.storage_secrets.operator_api_token_secret_id
+  n8n_db_password_secret_id          = module.storage_secrets.n8n_db_password_secret_id
+  n8n_encryption_key_secret_id       = module.storage_secrets.n8n_encryption_key_secret_id
 
   depends_on = [google_project_service.apis]
 }

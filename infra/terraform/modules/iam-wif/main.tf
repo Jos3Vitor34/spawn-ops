@@ -33,6 +33,11 @@ locals {
       display_name = "Cloud Scheduler invoker"
       description  = "Invokes collector-go POST /internal/collect with an OIDC token."
     }
+    n8n = {
+      account_id   = "sa-n8n"
+      display_name = "n8n runtime"
+      description  = "Cloud Run runtime identity of n8n: reads only its database password and encryption key."
+    }
     github_deploy = {
       account_id   = "sa-github-deploy"
       display_name = "GitHub Actions deployer"
@@ -115,4 +120,18 @@ resource "google_secret_manager_secret_iam_member" "analytics_runtime" {
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.this["analytics"].email}"
+}
+
+# n8n reads only its two runtime secrets: no other secret, bucket or Pub/Sub access.
+resource "google_secret_manager_secret_iam_member" "n8n_runtime" {
+  # Short keys on purpose: `n8n_encryption_key = var...` trips gitleaks' generic-api-key rule.
+  for_each = {
+    database   = var.n8n_db_password_secret_id
+    encryption = var.n8n_encryption_key_secret_id
+  }
+
+  project   = var.project_id
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.this["n8n"].email}"
 }

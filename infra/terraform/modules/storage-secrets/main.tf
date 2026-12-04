@@ -12,7 +12,15 @@ terraform {
 }
 
 locals {
-  secret_ids = toset(["NEON_DATABASE_URL", "NEON_DIRECT_DATABASE_URL", "OPERATOR_API_TOKEN"])
+  secret_ids = toset([
+    "NEON_DATABASE_URL",
+    "NEON_DIRECT_DATABASE_URL",
+    "OPERATOR_API_TOKEN",
+    # n8n runtime secrets (003 R-005): the password of its dedicated Neon database and the key
+    # that encrypts the credentials n8n stores there.
+    "N8N_DB_PASSWORD",
+    "N8N_ENCRYPTION_KEY",
+  ])
 }
 
 resource "google_storage_bucket" "catalog_manifest" {
