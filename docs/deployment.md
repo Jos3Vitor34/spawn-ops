@@ -260,7 +260,7 @@ on the new version before you upgrade production.
 
 1. **Mirror the image.** Cloud Run cannot import the upstream `n8nio/n8n` images, which mix gzip
    and zstd layers (`ContainerImageImportFailed`), so production runs a gzip copy from Artifact
-   Registry. The copy is not built by CI and is not scanned by `trivy image`:
+   Registry. The copy is not built by CI and is not scanned by CI's `trivy image` gate:
 
    ```bash
    N8N_VERSION=3.4.4
@@ -271,21 +271,27 @@ on the new version before you upgrade production.
    echo "$N8N_MIRROR"
    ```
 
-   Set `n8n_image` in `n8n.auto.tfvars` to the printed mirror. A first deployment hits the same
-   import error at Step 5: create the repository first
+   Scan the mirror before you use it, with the same gate CI applies to the service images:
+   `trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$N8N_MIRROR"`.
+
+   Set `n8n_image` in `n8n.auto.tfvars` to the printed mirror. The module sets the webhook base URL
+   in `N8N_WEBHOOK_URL`, which n8n 3.x reads. n8n 1.x reads only `WEBHOOK_URL` and would fall back
+   to `https://<host>:5678/`, so do not run the current module with a 1.x image. A first
+   deployment hits the same import error at Step 5: create the repository first
    (`terraform apply ... -target=module.cloud_run.google_artifact_registry_repository.images`) and
    push the mirror before Step 5.
 2. **Back up only what you would restore.** Create a Neon branch from the primary branch. It copies
    every database on that branch, including the `analytics-py` one. To roll back, set `n8n_image`
-   back to the previous image and restore only the `n8n` database from the backup branch (for
-   example `pg_dump` of `n8n` from the backup branch, then `pg_restore --clean` into the primary
-   branch). Never reset the primary branch to the backup: that would also roll back the price
-   history and alert state, and the dispatcher would send old alerts again.
+   back to the previous image (for a 1.x image, apply from a commit that still sets `WEBHOOK_URL`)
+   and restore only the `n8n` database from the backup branch (for example `pg_dump` of `n8n` from
+   the backup branch, then `pg_restore --clean` into the primary branch). Never reset the primary
+   branch to the backup: that would also roll back the price history and alert state, and the
+   dispatcher would send old alerts again.
 3. **Pause the dispatcher during the switch**, so an old and a new instance never dispatch at the
    same time: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
 4. **Apply and watch the first start.** Run `terraform apply` and follow
    `gcloud run services logs read n8n --region="$REGION"`. The migrations run before
-   `/healthz/readiness` returns 200, and the startup probe allows about 130 s. In a local test,
+   `/healthz/readiness` returns 200, and the startup probe allows about 240 s. In a local test,
    1.123.103 to 3.4.4 took about 95 s with 30 ms of database latency. If the probe gives up first,
    n8n rolls the migration transaction back, the new revision fails, and the previous revision
    keeps serving the unchanged database.

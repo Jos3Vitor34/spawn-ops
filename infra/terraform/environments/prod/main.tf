@@ -78,7 +78,7 @@ locals {
   # Deterministic Cloud Run URL of analytics-py, used as the Pub/Sub push OIDC audience. It is known
   # before the service exists, so analytics-py can receive it as PUBSUB_OIDC_AUDIENCE.
   analytics_oidc_audience = "https://analytics-py-${data.google_project.this.number}.${var.region}.run.app"
-  # Deterministic Cloud Run URL of n8n (003): its WEBHOOK_URL base and the audience of the Cloud
+  # Deterministic Cloud Run URL of n8n (003): its N8N_WEBHOOK_URL base and the audience of the Cloud
   # Scheduler OIDC token that the dispatcher workflow verifies, known before the service exists.
   n8n_host = "n8n-${data.google_project.this.number}.${var.region}.run.app"
   n8n_url  = "https://${local.n8n_host}"
