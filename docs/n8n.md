@@ -6,20 +6,24 @@ Both workflows live in [`workflows/n8n/`](../workflows/n8n/) and ship unpublishe
 
 ## n8n on Cloud Run
 
-n8n runs as the Terraform-managed Cloud Run service `n8n`. The service scales to zero
-(`min=0`, `max=1`) with request-based billing (`cpu_idle = true`), so it costs nothing while idle
-and gets CPU only while it handles a request. It runs n8n `3.4.4`, pinned through `n8n_image`
-(production uses a gzip mirror of `docker.io/n8nio/n8n:3.4.4`; see
-[Upgrading n8n](deployment.md#upgrading-n8n)). Its state (owner account, workflows, encrypted
-credentials and failed executions) lives in a dedicated `n8n` database on Neon over TLS. The
-database password and `N8N_ENCRYPTION_KEY` come from Secret Manager. A startup probe on
-`/healthz/readiness` holds incoming requests until n8n has connected to Neon and run its
-migrations. Code nodes run in n8n's built-in task runner (internal mode), which n8n does not
-recommend for production: code that escapes its sandbox has n8n's own access. Only the owner
-account can edit workflows here. Code nodes and expressions cannot read environment variables
-(`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and diagnostics and version checks are off. Bootstrap:
-Steps 2 to 6 of the
-[deployment guide](deployment.md#step-2-create-the-n8n-database-and-its-local-variables).
+n8n runs as the Terraform-managed Cloud Run service `n8n`. The service scales to zero (`min=0`,
+`max=1`) with request-based billing (`cpu_idle = true`), so it costs nothing while idle and gets CPU
+only while it handles a request. It runs n8n `3.4.4`, pinned through `n8n_image` (production uses a
+gzip mirror of `docker.io/n8nio/n8n:3.4.4`; see [Upgrading n8n](deployment.md#upgrading-n8n)). Its
+state (owner account, workflows, encrypted credentials and failed executions) lives in a dedicated
+`n8n` database on Neon over TLS. The database password and `N8N_ENCRYPTION_KEY` come from Secret
+Manager. A startup probe on `/healthz/readiness` holds incoming requests until n8n has connected to
+Neon, run its migrations and mounted the published webhooks. Between requests the instance has
+almost no CPU, so the database pool is sized for that: 10 connections (`DB_POSTGRESDB_POOL_SIZE`),
+idle TLS connections kept for 15 minutes (`DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT`), and a 30 s
+database ping timeout (`DB_PING_TIMEOUT_MS`). With n8n's defaults (2 connections, 30 s, 5 s), the
+background jobs of n8n 3.x exhaust the pool about a minute after traffic stops, and every request
+then gets HTTP 503 `Database is not ready` until the instance scales to zero. Code nodes run in
+n8n's built-in task runner (internal mode), which n8n does not recommend for production: code that
+escapes its sandbox has n8n's own access. Only the owner account can edit workflows here. Code nodes
+and expressions cannot read environment variables (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and
+diagnostics and version checks are off. Bootstrap: Steps 2 to 6 of the [deployment
+guide](deployment.md#step-2-create-the-n8n-database-and-its-local-variables).
 
 There are no timers inside n8n, because a scaled-to-zero instance would never fire them. Each
 workflow starts from a webhook instead:

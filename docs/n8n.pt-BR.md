@@ -9,17 +9,22 @@ Os dois workflows ficam em [`workflows/n8n/`](../workflows/n8n/) e vêm não pub
 O n8n roda como o serviço Cloud Run `n8n`, gerenciado pelo Terraform. O serviço escala até zero
 (`min=0`, `max=1`) com cobrança por requisição (`cpu_idle = true`): não custa nada parado e só
 recebe CPU enquanto atende uma requisição. Ele roda o n8n `3.4.4`, fixado via `n8n_image` (a
-produção usa um espelho em gzip de `docker.io/n8nio/n8n:3.4.4`; veja
-[Atualizando o n8n](deployment.pt-BR.md#atualizando-o-n8n)). O estado dele (conta de dono,
-workflows, credenciais criptografadas e execuções com falha) fica em um banco `n8n` dedicado no
-Neon, via TLS. A senha do banco e a `N8N_ENCRYPTION_KEY` vêm do Secret Manager. Um startup probe
-em `/healthz/readiness` segura as requisições até o n8n conectar ao Neon e rodar as migrações. Os
-Code nodes rodam no task runner embutido do n8n (modo interno), que o n8n não recomenda para
-produção: código que escapa do sandbox dele tem o mesmo acesso do próprio n8n. Aqui, só a conta
-de dono edita workflows. Code nodes e expressões não conseguem ler variáveis de ambiente
-(`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e a verificação de versão ficam
-desligados. Bootstrap: Etapas 2 a 6 do
-[guia de deploy](deployment.pt-BR.md#etapa-2-crie-o-banco-do-n8n-e-as-variáveis-locais).
+produção usa um espelho em gzip de `docker.io/n8nio/n8n:3.4.4`; veja [Atualizando o
+n8n](deployment.pt-BR.md#atualizando-o-n8n)). O estado dele (conta de dono, workflows, credenciais
+criptografadas e execuções com falha) fica em um banco `n8n` dedicado no Neon, via TLS. A senha do
+banco e a `N8N_ENCRYPTION_KEY` vêm do Secret Manager. Um startup probe em `/healthz/readiness`
+segura as requisições até o n8n conectar ao Neon, rodar as migrações e montar os webhooks
+publicados. Entre requisições a instância quase não tem CPU, então o pool do banco é dimensionado
+para isso: 10 conexões (`DB_POSTGRESDB_POOL_SIZE`), conexões TLS ociosas mantidas por 15 minutos
+(`DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT`) e timeout de 30 s no ping do banco (`DB_PING_TIMEOUT_MS`).
+Com os padrões do n8n (2 conexões, 30 s, 5 s), as tarefas de fundo do n8n 3.x esgotam o pool cerca
+de um minuto depois que o tráfego para, e toda requisição passa a receber HTTP 503 `Database is not
+ready` até a instância escalar a zero. Os Code nodes rodam no task runner embutido do n8n (modo
+interno), que o n8n não recomenda para produção: código que escapa do sandbox dele tem o mesmo
+acesso do próprio n8n. Aqui, só a conta de dono edita workflows. Code nodes e expressões não
+conseguem ler variáveis de ambiente (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e a
+verificação de versão ficam desligados. Bootstrap: Etapas 2 a 6 do [guia de
+deploy](deployment.pt-BR.md#etapa-2-crie-o-banco-do-n8n-e-as-variáveis-locais).
 
 Não há timers dentro do n8n, porque uma instância escalada a zero nunca os dispararia. Cada
 workflow começa por um webhook:

@@ -291,9 +291,9 @@ versão e teste os dois workflows nela antes de atualizar a produção.
    despachem ao mesmo tempo: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
 4. **Aplique e acompanhe a primeira subida.** Rode `terraform apply` e acompanhe
    `gcloud run services logs read n8n --region="$REGION"`. As migrações rodam antes de
-   `/healthz/readiness` responder 200, e o startup probe permite cerca de 240 s. Em um teste local,
-   a passagem da 1.123.103 para a 3.4.4 levou cerca de 95 s com 30 ms de latência no banco. Se o
-   probe desistir antes, o n8n desfaz a transação das migrações, a revisão nova falha e a revisão
-   anterior continua servindo o banco intacto.
+   `/healthz/readiness` responder 200, e o startup probe permite cerca de 240 s. A passagem da
+   1.123.103 para a 3.4.4 levou cerca de 95 s em um teste local com 30 ms de latência no banco, e
+   cerca de 60 s em produção. Se o probe desistir antes, o n8n desfaz a transação das migrações, a
+   revisão nova falha e a revisão anterior continua servindo o banco intacto.
 5. **Verifique e retome.** Rode os smoke tests do [n8n.pt-BR.md](n8n.pt-BR.md) e depois
    `gcloud scheduler jobs resume n8n-dispatch-alerts --location="$REGION"`.
