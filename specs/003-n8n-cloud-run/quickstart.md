@@ -39,8 +39,9 @@ Run all three verification suites locally before committing or opening a PR:
 
 1. **Create dedicated Neon database & local gitignored `.auto.tfvars`**:
    - In the Neon Console for the existing SpawnOps project, create a new database named `n8n` (and optionally a dedicated role `n8n_user` with a strong password). Note the **direct** host (`ep-....<region>.aws.neon.tech`, without `-pooler` — safer for n8n's TypeORM startup migrations), username, and password.
-   - Create a gitignored `infra/terraform/environments/prod/n8n.auto.tfvars` file (matching `*.auto.tfvars` in `.gitignore`) before running Stage 1, because `n8n_db_host` and `n8n_db_user` are required root variables:
+   - Create a gitignored `infra/terraform/environments/prod/n8n.auto.tfvars` file (matching `*.auto.tfvars` in `.gitignore`) before running Stage 1, because `n8n_db_host` and `n8n_db_user` are required root variables, and set `n8n_image` to your gzip-recompressed Artifact Registry mirror (see `docs/deployment.md` "Upgrading n8n" — Cloud Run rejects upstream `n8nio/n8n` mixed gzip/zstd layers):
      ```hcl
+     n8n_image   = "<REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO>/n8n:3.4.4"
      n8n_db_host = "<NEON_DIRECT_HOST>"
      n8n_db_user = "<NEON_N8N_USER>"
      ```
@@ -95,11 +96,11 @@ Run all three verification suites locally before committing or opening a PR:
      - `telegram_chat_id` = your numeric chat ID
      - `expected_oidc_audience` = `terraform output -raw n8n_uri`
      - `expected_scheduler_sa_email` = `sa-scheduler@<project_id>.iam.gserviceaccount.com`
-   - Activate the workflow.
+   - Publish the workflow.
 4. Import `workflows/n8n/telegram-command-bot.json`:
    - In **Workflow configuration**, set `api_base_url` and `owner_chat_id`.
    - Confirm the `Telegram webhook` trigger uses `SpawnOps Telegram webhook secret`.
-   - Activate the workflow.
+   - Publish the workflow.
 5. Register the Telegram webhook (one-time command):
    ```bash
    curl -fsS -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \

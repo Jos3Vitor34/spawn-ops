@@ -12,9 +12,9 @@ Migrate SpawnOps's n8n workflow orchestration from local Docker to a 100% server
 
 **Language/Version**: Terraform `>= 1.9` (`hashicorp/google ~> 8.12`), n8n declarative JSON workflows (JavaScript Code nodes tested on Node.js), Python 3.12 (`pytest` for `test_n8n_workflows.py`)
 
-**Primary Dependencies**: Official upstream `docker.io/n8nio/n8n:<pinned-version>` image on Cloud Run v2, GCP Cloud Scheduler, GCP Secret Manager, Neon Serverless PostgreSQL 16
+**Primary Dependencies**: Pinned `n8nio/n8n` 3.x image on Cloud Run v2 (Terraform default `docker.io/n8nio/n8n:3.4.4`; production uses a gzip-recompressed mirror in Artifact Registry per `research.md` R-006), GCP Cloud Scheduler, GCP Secret Manager, Neon Serverless PostgreSQL (PG 16 compatibility support on n8n 3.x; PG 17 recommended)
 
-**Storage**: Dedicated `n8n` database on existing Neon Serverless PostgreSQL 16 project over TLS (`DB_TYPE=postgresdb`, isolated from `analytics-py`'s Alembic-managed database)
+**Storage**: Dedicated `n8n` database on existing Neon Serverless PostgreSQL project over TLS (`DB_TYPE=postgresdb`, isolated from `analytics-py`'s Alembic-managed database; currently PG 16 under n8n 3.x compatibility support, with PG 17 recommended for upgrades/new deployments)
 
 **Testing**: `terraform fmt -check -recursive`, `terraform validate` across all modules and `environments/prod`, `pytest` (`services/analytics-py/tests/unit/test_n8n_workflows.py` with Node.js JS harness, overall Python coverage >= 85%), `ruff`, `mypy --strict`, `gitleaks`, `Trivy`
 
