@@ -58,10 +58,13 @@ const ref = (name) => {
   const item = { json: input.nodes[name] };
   return { first: () => item, item, all: () => [item] };
 };
-const current = { json: input.json };
-const $input = { first: () => current, item: current, all: () => [current] };
+const items = Array.isArray(input.items)
+  ? input.items.map((value) => ({ json: value }))
+  : [{ json: input.json }];
+const current = items[0] ?? { json: {} };
+const $input = { first: () => current, item: current, all: () => items };
 const fn = new AsyncFunction('$json', '$', '$input', input.code);
-fn(input.json, ref, $input)
+fn(current.json, ref, $input)
   .then((result) => process.stdout.write(JSON.stringify(result === undefined ? null : result)))
   .catch((error) => {
     process.stderr.write(String((error && error.stack) || error));
@@ -87,21 +90,25 @@ def _outputs(workflow: dict[str, Any], name: str) -> list[list[str]]:
     return [[edge["node"] for edge in branch] for branch in branches]
 
 
-def _run_js(
+def _exec_js(
     code: str,
     *,
-    json_input: Any,
+    json_input: Any = None,
+    items: list[Any] | None = None,
     config: dict[str, Any] | None = None,
     nodes: dict[str, Any] | None = None,
-) -> Any:
+) -> subprocess.CompletedProcess[str]:
     nodes = {
         CONFIG: config or {"owner_chat_id": OWNER_CHAT_ID, "api_base_url": "https://x"},
         **(nodes or {}),
     }
-    payload = json.dumps({"code": code, "json": json_input, "nodes": nodes})
+    body: dict[str, Any] = {"code": code, "json": json_input, "nodes": nodes}
+    if items is not None:
+        body["items"] = items
+    payload = json.dumps(body)
     node_binary = shutil.which("node")
     assert node_binary is not None
-    completed = subprocess.run(  # noqa: S603 - fixed local node binary and test-owned script
+    return subprocess.run(  # noqa: S603 - fixed local node binary and test-owned script
         [node_binary, "-e", NODE_HARNESS],
         input=payload,
         capture_output=True,
@@ -110,8 +117,32 @@ def _run_js(
         timeout=30,
         check=False,
     )
+
+
+def _run_js(
+    code: str,
+    *,
+    json_input: Any = None,
+    items: list[Any] | None = None,
+    config: dict[str, Any] | None = None,
+    nodes: dict[str, Any] | None = None,
+) -> Any:
+    completed = _exec_js(code, json_input=json_input, items=items, config=config, nodes=nodes)
     assert completed.returncode == 0, completed.stderr
     return json.loads(completed.stdout)
+
+
+def _run_js_error(
+    code: str,
+    *,
+    json_input: Any = None,
+    items: list[Any] | None = None,
+    config: dict[str, Any] | None = None,
+    nodes: dict[str, Any] | None = None,
+) -> str:
+    completed = _exec_js(code, json_input=json_input, items=items, config=config, nodes=nodes)
+    assert completed.returncode != 0, f"expected JS error, got stdout: {completed.stdout!r}"
+    return completed.stderr
 
 
 def _code(workflow: dict[str, Any], name: str) -> str:
@@ -695,6 +726,7 @@ D_TELEGRAM_FAILED: Final = "Telegram failed"
 D_DISCORD_DELIVERED: Final = "Discord delivered"
 D_DISCORD_FAILED: Final = "Discord failed"
 D_REPORT: Final = "Report delivery status"
+D_ACK_CHECK: Final = "Ack check"
 D_WEBHOOK: Final = "Dispatcher webhook"
 D_EXTRACT_TOKEN: Final = "Extract bearer token"
 D_VERIFY_OIDC: Final = "Verify Google OIDC token"
@@ -846,7 +878,15 @@ def test_dispatcher_polls_bounded_pending_alerts(dispatcher: dict[str, Any]) -> 
 
 
 @pytest.mark.parametrize(
-    "name", [D_EXPAND, D_VERIFY_TELEGRAM, D_TELEGRAM_FAILED, D_DISCORD_DELIVERED, D_DISCORD_FAILED]
+    "name",
+    [
+        D_EXPAND,
+        D_VERIFY_TELEGRAM,
+        D_TELEGRAM_FAILED,
+        D_DISCORD_DELIVERED,
+        D_DISCORD_FAILED,
+        D_ACK_CHECK,
+    ],
 )
 def test_dispatcher_code_nodes_use_integer_arithmetic_only(
     dispatcher: dict[str, Any], name: str
@@ -912,7 +952,10 @@ def test_unauthorized_requests_get_401_and_reach_no_side_effect(
 
     reachable = _reachable(dispatcher, D_WEBHOOK, skip=(D_AUTHORIZED, 0))
     assert D_RESPOND_401 in reachable
-    assert reachable & {D_FETCH, D_EXPAND, D_SEND_DISCORD, D_SEND_TELEGRAM, D_REPORT} == set()
+    assert (
+        reachable & {D_FETCH, D_EXPAND, D_SEND_DISCORD, D_SEND_TELEGRAM, D_REPORT, D_ACK_CHECK}
+        == set()
+    )
     assert D_RESPOND_200 not in reachable
 
 
@@ -1133,7 +1176,84 @@ def test_every_authorized_path_answers_200(dispatcher: dict[str, Any]) -> None:
     assert _outputs(dispatcher, D_EXPAND) == [[D_ANY_DELIVERIES]]
     assert _outputs(dispatcher, D_ANY_DELIVERIES) == [[D_LOOP], [D_RESPOND_200]]
     # splitInBatches v3: output 0 is "done", output 1 is "loop".
-    assert _outputs(dispatcher, D_LOOP) == [[D_RESPOND_200], [D_ROUTE]]
+    assert _outputs(dispatcher, D_LOOP) == [[D_ACK_CHECK], [D_ROUTE]]
+    assert _outputs(dispatcher, D_ACK_CHECK) == [[D_RESPOND_200]]
+    assert _node(dispatcher, D_REPORT)["onError"] == "continueRegularOutput"
+    assert (
+        _node(dispatcher, D_ACK_CHECK)["parameters"].get("mode", "runOnceForAllItems")
+        == "runOnceForAllItems"
+    )
+
+
+@requires_node
+def test_ack_check_passes_when_all_acks_succeed(dispatcher: dict[str, Any]) -> None:
+    """Healthy acks — including a channel failure successfully acked as ``failed`` — pass."""
+    items = [
+        {"alert_id": ALERT_ID, "channel": "discord", "status": "delivered"},
+        {
+            "alert_id": ALERT_ID,
+            "channel": "telegram",
+            "status": "failed",
+            "last_error": "Telegram Bot API HTTP 403 (error_code=403)",
+        },
+    ]
+
+    result = _run_js(_dispatcher_code(dispatcher, D_ACK_CHECK), items=items)
+
+    assert isinstance(result, list)
+    assert len(result) >= 1
+
+
+@requires_node
+def test_ack_check_passes_on_empty_batch(dispatcher: dict[str, Any]) -> None:
+    result = _run_js(_dispatcher_code(dispatcher, D_ACK_CHECK), items=[])
+
+    assert isinstance(result, list)
+    assert len(result) >= 1
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("items", "expected_message"),
+    [
+        pytest.param(
+            [
+                {"alert_id": ALERT_ID, "channel": "discord", "status": "delivered"},
+                {
+                    "error": {
+                        "message": "Authorization failed - please check your credentials",
+                        "httpCode": "401",
+                        "description": "Bearer super-secret-operator-token https://analytics.example/api/v1/alerts",
+                    }
+                },
+            ],
+            "Delivery ack failed for 1 of 2 deliveries",
+            id="one-of-two-failed",
+        ),
+        pytest.param(
+            [
+                {"error": '403 - {"detail":"invalid operator token"}'},
+                {"error": {"message": "ECONNREFUSED https://analytics.example/internal"}},
+            ],
+            "Delivery ack failed for 2 of 2 deliveries",
+            id="all-failed",
+        ),
+    ],
+)
+def test_ack_check_throws_sanitized_error_when_any_ack_fails(
+    dispatcher: dict[str, Any], items: list[dict[str, Any]], expected_message: str
+) -> None:
+    stderr = _run_js_error(_dispatcher_code(dispatcher, D_ACK_CHECK), items=items)
+
+    assert expected_message in stderr
+    for forbidden in (
+        "super-secret-operator-token",
+        "https://analytics.example",
+        "invalid operator token",
+        "Authorization failed",
+        "ECONNREFUSED",
+    ):
+        assert forbidden not in stderr
 
 
 @requires_node

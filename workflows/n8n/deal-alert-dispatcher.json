@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## SpawnOps deal alert dispatcher\n\nRuns when Cloud Scheduler (`n8n-dispatch-alerts`, every 30 minutes) calls `POST /webhook/spawnops-dispatch-alerts` with a Google OIDC ID token. **Extract bearer token** → **Verify Google OIDC token** (Google `tokeninfo`) → **Validate OIDC claims** fail closed unless `iss` is Google, `aud` equals `expected_oidc_audience`, `email` equals `expected_scheduler_sa_email` and the email is verified; any other caller gets HTTP 401 with no downstream call.\n\nAn authorized run polls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=20`; deliveries in retry backoff `5m -> 30m -> 2h -> 6h` or `dead_letter` are skipped server-side) and sends each dispatchable delivery, one at a time with a 1-second pause (Discord/Telegram rate limits), to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019). Every path ends in a Respond to Webhook node (HTTP 200 once the batch is done or empty), which keeps Cloud Run CPU allocated until the run completes.\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL), `telegram_chat_id`, `expected_oidc_audience` (Terraform output `n8n_uri`) and `expected_scheduler_sa_email` (`sa-scheduler@<project_id>.iam.gserviceaccount.com`).\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nTelegram is acked `delivered` only after **Verify Telegram response** sees a 2xx body with `ok === true` and a `message_id`; anything else is a failure.\nAlerts carrying `cross_store_context` show the cheapest same-currency competing store.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502` or\n`Telegram Bot API HTTP 403 (error_code=403)`, because\n`last_error` is public on `GET /api/v1/alerts`.",
+        "content": "## SpawnOps deal alert dispatcher\n\nRuns when Cloud Scheduler (`n8n-dispatch-alerts`, every 30 minutes) calls `POST /webhook/spawnops-dispatch-alerts` with a Google OIDC ID token. **Extract bearer token** → **Verify Google OIDC token** (Google `tokeninfo`) → **Validate OIDC claims** fail closed unless `iss` is Google, `aud` equals `expected_oidc_audience`, `email` equals `expected_scheduler_sa_email` and the email is verified; any other caller gets HTTP 401 with no downstream call.\n\nAn authorized run polls `GET /api/v1/alerts/pending` (oldest-first, bounded `limit=20`; deliveries in retry backoff `5m -> 30m -> 2h -> 6h` or `dead_letter` are skipped server-side) and sends each dispatchable delivery, one at a time with a 1-second pause (Discord/Telegram rate limits), to **Discord** (webhook embed) or **Telegram** (Bot API, Markdown), then reports\n`delivered` / `failed` per channel to `POST /api/v1/alerts/{alert_id}/deliveries/{channel}` (FR-018, FR-019). After the loop finishes, **Ack check** verifies that every ack call succeeded before **Respond 200 OK** (keeping Cloud Run CPU allocated until the run completes); if any ack failed, it throws a sanitized error so n8n answers HTTP 500, saves the failed execution, and Cloud Scheduler flags the run (no retry).\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL), `telegram_chat_id`, `expected_oidc_audience` (Terraform output `n8n_uri`) and `expected_scheduler_sa_email` (`sa-scheduler@<project_id>.iam.gserviceaccount.com`).\n2. Credentials: *Discord Webhook* (webhook URL), *Telegram API* (bot token), and *Header Auth*\n   named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`.\n\nTelegram is acked `delivered` only after **Verify Telegram response** sees a 2xx body with `ok === true` and a `message_id`; anything else is a failure.\nAlerts carrying `cross_store_context` show the cheapest same-currency competing store.\n\nFailure acks send only sanitized summaries such as `Discord webhook HTTP 502` or\n`Telegram Bot API HTTP 403 (error_code=403)`, because\n`last_error` is public on `GET /api/v1/alerts`.",
         "height": 560,
         "width": 520,
         "position": [
@@ -195,6 +195,20 @@
       "name": "Respond 200 OK",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
+      "position": [
+        2060,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Checks every item emitted by Loop over deliveries (done output), which carries the result of\n// Report delivery status for each delivery in the batch. Report delivery status uses\n// continueRegularOutput so a single failed ack does not abort the rest of the batch; if any item\n// has an `error` property, throw a fixed sanitized message before Respond 200 OK so n8n answers\n// HTTP 500, records the failed execution (SAVE_ON_ERROR=all), and Cloud Scheduler flags the run\n// (no retry because retry_count=0). Never include URLs, tokens, or response bodies.\nconst items = $input.all();\nconst failed = items.filter(\n  (item) => item !== null && typeof item === 'object'\n    && item.json !== null && typeof item.json === 'object'\n    && Object.prototype.hasOwnProperty.call(item.json, 'error'),\n).length;\nif (failed > 0) {\n  throw new Error('Delivery ack failed for ' + failed + ' of ' + items.length + ' deliveries');\n}\nreturn [{ json: { checked: items.length } }];"
+      },
+      "id": "8d0b7c1e-0f3a-4d55-9b61-0a1f6c2e7d25",
+      "name": "Ack check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
         1820,
         -160
@@ -567,7 +581,7 @@
       "main": [
         [
           {
-            "node": "Respond 200 OK",
+            "node": "Ack check",
             "type": "main",
             "index": 0
           }
@@ -575,6 +589,17 @@
         [
           {
             "node": "Route by channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack check": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
             "type": "main",
             "index": 0
           }
