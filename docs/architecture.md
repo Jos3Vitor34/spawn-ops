@@ -47,15 +47,15 @@ over HTTP. When the catalog changes, `analytics-py` exports `active-listings.jso
 collector reads that manifest at the start of each cycle.
 
 **n8n scales to zero too (003).** The `n8n` Cloud Run service runs the pinned upstream image with
-`min=0`, `max=1` (n8n keeps in-process state and has no queue broker, so one instance avoids
-split brain) and request-based billing (`cpu_idle = true`). Because an idle instance gets no CPU,
-nothing inside n8n runs on a timer. Cloud Scheduler calls the dispatcher webhook every 30 minutes
-with an OIDC token, and Telegram calls the bot webhook. Both workflows answer from a Respond to
-Webhook node only after their work is done, so Cloud Run keeps the CPU allocated for the whole
-run. A startup probe on `/healthz/readiness` holds the first request after a cold start until n8n
-has connected to Neon and run its migrations. n8n's owner account, workflows, encrypted
-credentials and failed executions (kept 7 days) live in a dedicated `n8n` database on the same
-Neon project, reached over TLS on the direct endpoint, apart from the `analytics-py` schema.
+`min=0`, `max=1` (n8n keeps in-process state and has no queue broker, so one instance avoids split
+brain) and request-based billing (`cpu_idle = true`). Because an idle instance gets no CPU, nothing
+inside n8n runs on a timer. Cloud Scheduler calls the dispatcher webhook every 30 minutes with an
+OIDC token, and Telegram calls the bot webhook. Both workflows answer from a Respond to Webhook node
+only after their work is done, so Cloud Run keeps the CPU allocated for the whole run. A startup
+probe on `/healthz/readiness` holds the first request after a cold start until n8n has connected to
+Neon, run its migrations and mounted the published webhooks. n8n's owner account, workflows,
+encrypted credentials and failed executions (kept 7 days) live in a dedicated `n8n` database on the
+same Neon project, reached over TLS on the direct endpoint, apart from the `analytics-py` schema.
 
 **One bounded read-only exception (Constitution v1.2.0, Principle I):** on a comparison cache miss,
 `analytics-py` calls `GET /internal/v1/search` on `collector-go` with a Google-signed OIDC ID token

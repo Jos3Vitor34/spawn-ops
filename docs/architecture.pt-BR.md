@@ -46,17 +46,17 @@ Bot API do Telegram (header secret)            │
 por HTTP. Quando o catálogo muda, o `analytics-py` exporta `active-listings.json` para o GCS, e o
 coletor lê esse manifesto no início de cada ciclo.
 
-**O n8n também escala até zero (003).** O serviço Cloud Run `n8n` roda a imagem oficial fixada
-com `min=0`, `max=1` (o n8n guarda estado em processo e não tem broker de fila, então uma única
+**O n8n também escala até zero (003).** O serviço Cloud Run `n8n` roda a imagem oficial fixada com
+`min=0`, `max=1` (o n8n guarda estado em processo e não tem broker de fila, então uma única
 instância evita split brain) e cobrança por requisição (`cpu_idle = true`). Como uma instância
 parada não recebe CPU, nada dentro do n8n roda por timer. O Cloud Scheduler chama o webhook do
 dispatcher a cada 30 minutos com um token OIDC, e o Telegram chama o webhook do bot. Os dois
-workflows respondem por um nó Respond to Webhook só depois de terminar o trabalho, então o Cloud
-Run mantém a CPU alocada durante toda a execução. Um startup probe em `/healthz/readiness` segura
-a primeira requisição depois de um cold start até o n8n conectar ao Neon e rodar as migrações. A
-conta de dono, os workflows, as credenciais criptografadas e as execuções com falha (guardadas
-por 7 dias) ficam num banco `n8n` dedicado no mesmo projeto Neon, acessado via TLS pelo endpoint
-direto, separado do schema do `analytics-py`.
+workflows respondem por um nó Respond to Webhook só depois de terminar o trabalho, então o Cloud Run
+mantém a CPU alocada durante toda a execução. Um startup probe em `/healthz/readiness` segura a
+primeira requisição depois de um cold start até o n8n conectar ao Neon, rodar as migrações e montar
+os webhooks publicados. A conta de dono, os workflows, as credenciais criptografadas e as execuções
+com falha (guardadas por 7 dias) ficam num banco `n8n` dedicado no mesmo projeto Neon, acessado via
+TLS pelo endpoint direto, separado do schema do `analytics-py`.
 
 **Uma única exceção limitada e somente leitura (Constituição v1.2.0, Princípio I):** em um cache
 miss da comparação, o `analytics-py` chama `GET /internal/v1/search` no `collector-go` com um ID

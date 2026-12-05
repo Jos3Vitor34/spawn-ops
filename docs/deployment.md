@@ -291,9 +291,9 @@ on the new version before you upgrade production.
    same time: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
 4. **Apply and watch the first start.** Run `terraform apply` and follow
    `gcloud run services logs read n8n --region="$REGION"`. The migrations run before
-   `/healthz/readiness` returns 200, and the startup probe allows about 240 s. In a local test,
-   1.123.103 to 3.4.4 took about 95 s with 30 ms of database latency. If the probe gives up first,
-   n8n rolls the migration transaction back, the new revision fails, and the previous revision
-   keeps serving the unchanged database.
+   `/healthz/readiness` returns 200, and the startup probe allows about 240 s. 1.123.103 to 3.4.4
+   took about 95 s in a local test with 30 ms of database latency, and about 60 s in production.
+   If the probe gives up first, n8n rolls the migration transaction back, the new revision fails,
+   and the previous revision keeps serving the unchanged database.
 5. **Verify and resume.** Run the smoke tests in [n8n.md](n8n.md), then
    `gcloud scheduler jobs resume n8n-dispatch-alerts --location="$REGION"`.

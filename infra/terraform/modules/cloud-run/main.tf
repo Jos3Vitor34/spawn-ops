@@ -370,6 +370,21 @@ resource "google_cloud_run_v2_service" "n8n" {
         name  = "DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED"
         value = "true"
       }
+      # Keeps n8n 3.x usable between requests under cpu_idle = true (R-005): enough pooled
+      # connections for its background DB tasks, idle TLS connections kept instead of
+      # re-handshaking with throttled CPU, and a DB ping that tolerates slow throttled replies.
+      env {
+        name  = "DB_POSTGRESDB_POOL_SIZE"
+        value = "10"
+      }
+      env {
+        name  = "DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT"
+        value = "900000"
+      }
+      env {
+        name  = "DB_PING_TIMEOUT_MS"
+        value = "30000"
+      }
       env {
         # Never add a new version to rotate this key: env secrets resolve at instance start, and
         # n8n could no longer decrypt the credentials it already stored in Neon.
