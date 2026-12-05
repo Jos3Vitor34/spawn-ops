@@ -19,15 +19,21 @@ para isso: 10 conexões (`DB_POSTGRESDB_POOL_SIZE`), conexões TLS ociosas manti
 (`DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT`) e timeout de 30 s no ping do banco (`DB_PING_TIMEOUT_MS`).
 Com os padrões do n8n (2 conexões, 30 s, 5 s), as tarefas de fundo do n8n 3.x esgotam o pool cerca
 de um minuto depois que o tráfego para, e toda requisição passa a receber HTTP 503 `Database is not
-ready` até a instância escalar a zero. Os Code nodes rodam no task runner embutido do n8n (modo
-interno), que o n8n não recomenda para produção: código que escapa do sandbox dele tem o mesmo
-acesso do próprio n8n. Aqui, só a conta de dono edita workflows. Code nodes e expressões não
-conseguem ler variáveis de ambiente (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e a
-verificação de versão ficam desligados. Bootstrap: Etapas 2 a 6 do [guia de
+ready` até a instância escalar a zero. Só os ajustes do pool ainda deixavam alguns minutos de 503
+depois de cada cold start, então o agendador durável também fica desligado
+(`N8N_SCHEDULER_ENABLED=false`). Ele só roda Schedule Triggers, triggers de polling e tarefas de
+agente, que estes workflows não usam; desligado, o n8n volta ao agendador legado em memória, e a
+limpeza de execuções continua em timers em memória enquanto há uma instância de pé. O n8n 3.4.4
+marca essa variável como obsoleta, então remova-a antes de atualizar para uma versão que descarte o
+agendador em memória. Os Code nodes rodam no task runner embutido do n8n (modo interno), que o n8n
+não recomenda para produção: código que escapa do sandbox dele tem o mesmo acesso do próprio n8n.
+Aqui, só a conta de dono edita workflows. Code nodes e expressões não conseguem ler variáveis de
+ambiente (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e a verificação de versão ficam
+desligados. Bootstrap: Etapas 2 a 6 do [guia de
 deploy](deployment.pt-BR.md#etapa-2-crie-o-banco-do-n8n-e-as-variáveis-locais).
 
-Não há timers dentro do n8n, porque uma instância escalada a zero nunca os dispararia. Cada
-workflow começa por um webhook:
+Não há timers de workflow (Schedule Triggers) dentro do n8n, porque uma instância escalada a zero
+nunca os dispararia. Cada workflow começa por um webhook:
 
 | Workflow | Webhook | Quem chama | Autenticação |
 | --- | --- | --- | --- |

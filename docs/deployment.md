@@ -256,7 +256,9 @@ Terraform owns the n8n image (`n8n_image`), so an upgrade is a new image followe
 `terraform apply`. On its first start, a new n8n version migrates the `n8n` database in a single
 transaction, and some migrations are one-way (from n8n 3.0, credentials are encrypted with a data
 key that n8n stores in the database). Read the release's breaking changes and test both workflows
-on the new version before you upgrade production.
+on the new version before you upgrade production. If the release drops the in-memory scheduler,
+remove `N8N_SCHEDULER_ENABLED=false` from the module first and check the idle behavior again
+(see [n8n.md](n8n.md#n8n-on-cloud-run)).
 
 1. **Mirror the image.** Cloud Run cannot import the upstream `n8nio/n8n` images, which mix gzip
    and zstd layers (`ContainerImageImportFailed`), so production runs a gzip copy from Artifact
