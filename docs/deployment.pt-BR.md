@@ -255,7 +255,9 @@ O Terraform é dono da imagem do n8n (`n8n_image`), então atualizar é trocar a
 `terraform apply`. Na primeira subida, uma versão nova do n8n migra o banco `n8n` em uma única
 transação, e algumas migrações não têm volta (a partir do n8n 3.0, as credenciais são
 criptografadas com uma chave de dados que o n8n guarda no banco). Leia as breaking changes da
-versão e teste os dois workflows nela antes de atualizar a produção.
+versão e teste os dois workflows nela antes de atualizar a produção. Se a versão descartar o
+agendador em memória, remova antes `N8N_SCHEDULER_ENABLED=false` do módulo e verifique de novo o
+comportamento ocioso (veja [n8n.pt-BR.md](n8n.pt-BR.md#n8n-no-cloud-run)).
 
 1. **Espelhe a imagem.** O Cloud Run não consegue importar as imagens oficiais `n8nio/n8n`, que
    misturam camadas gzip e zstd (`ContainerImageImportFailed`), então a produção roda uma cópia em

@@ -385,6 +385,15 @@ resource "google_cloud_run_v2_service" "n8n" {
         name  = "DB_PING_TIMEOUT_MS"
         value = "30000"
       }
+      # Turns off the durable scheduler (R-005), whose periodic DB cycles still caused 503s in the
+      # first minutes of a cold instance. It only runs Schedule/polling triggers and agent tasks,
+      # which these webhook-driven workflows do not use; n8n falls back to its legacy in-memory
+      # scheduler, and pruning and system tasks keep in-memory timers. n8n 3.4.4 deprecates this
+      # variable: remove it before upgrading to a release that drops the in-memory scheduler.
+      env {
+        name  = "N8N_SCHEDULER_ENABLED"
+        value = "false"
+      }
       env {
         # Never add a new version to rotate this key: env secrets resolve at instance start, and
         # n8n could no longer decrypt the credentials it already stored in Neon.

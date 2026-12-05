@@ -18,15 +18,21 @@ almost no CPU, so the database pool is sized for that: 10 connections (`DB_POSTG
 idle TLS connections kept for 15 minutes (`DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT`), and a 30 s
 database ping timeout (`DB_PING_TIMEOUT_MS`). With n8n's defaults (2 connections, 30 s, 5 s), the
 background jobs of n8n 3.x exhaust the pool about a minute after traffic stops, and every request
-then gets HTTP 503 `Database is not ready` until the instance scales to zero. Code nodes run in
-n8n's built-in task runner (internal mode), which n8n does not recommend for production: code that
-escapes its sandbox has n8n's own access. Only the owner account can edit workflows here. Code nodes
-and expressions cannot read environment variables (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and
-diagnostics and version checks are off. Bootstrap: Steps 2 to 6 of the [deployment
+then gets HTTP 503 `Database is not ready` until the instance scales to zero. The pool settings
+alone still left a few minutes of 503s after each cold start, so the durable scheduler is off too
+(`N8N_SCHEDULER_ENABLED=false`). It runs only Schedule and polling triggers and agent tasks, which
+these workflows do not use; with it off, n8n falls back to its legacy in-memory scheduler, and
+execution pruning keeps running on in-memory timers while an instance is up. n8n 3.4.4 marks this
+variable as deprecated, so remove it before upgrading to a release that drops the in-memory
+scheduler. Code nodes run in n8n's built-in task runner (internal mode), which n8n does not
+recommend for production: code that escapes its sandbox has n8n's own access. Only the owner account
+can edit workflows here. Code nodes and expressions cannot read environment variables
+(`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and diagnostics and version checks are off. Bootstrap: Steps
+2 to 6 of the [deployment
 guide](deployment.md#step-2-create-the-n8n-database-and-its-local-variables).
 
-There are no timers inside n8n, because a scaled-to-zero instance would never fire them. Each
-workflow starts from a webhook instead:
+There are no workflow timers (Schedule triggers) inside n8n, because a scaled-to-zero instance would
+never fire them. Each workflow starts from a webhook instead:
 
 | Workflow | Webhook | Caller | Authentication |
 | --- | --- | --- | --- |
