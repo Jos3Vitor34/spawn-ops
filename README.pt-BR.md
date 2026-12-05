@@ -165,7 +165,7 @@ Manifestos de dependências: [`services/analytics-py/pyproject.toml`](services/a
 ```text
 services/collector-go/     Coletor em Go (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher})
 services/analytics-py/     Serviço FastAPI (src/spawnops_analytics/{api,core,db,schemas,services}, alembic/, tests/)
-workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (ambos vêm inativos)
+workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (ambos vêm não publicados)
 infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler} + environments/prod
 .github/workflows/         ci.yml (todos os gates + scanners), deploy.yml (deploy sem chaves via WIF)
 specs/001-game-price-radar/ spec, plan, research, modelo de dados, contratos, tasks e quickstart da Fase 1

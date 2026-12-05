@@ -179,7 +179,8 @@ faz o build das duas imagens, barra vulnerabilidades com `trivy image` (HIGH/CRI
 `alembic upgrade head` na URL direta do Neon, faz o deploy das revisões com `min-instances=0`
 (`collector-go`: no máximo 2 instâncias, concurrency 8, igual ao Terraform) e verifica a proteção
 de scale-to-zero. Ele não mexe no `n8n`: o Terraform é dono da imagem fixada dele, então atualizar
-o n8n é mudar `n8n_image` e rodar `terraform apply`.
+o n8n é mudar `n8n_image` e rodar `terraform apply` (veja
+[Atualizando o n8n](#atualizando-o-n8n)).
 
 ### Etapa 8: verifique a produção
 
@@ -245,5 +246,47 @@ Um deploy feito antes de o n8n ir para o Cloud Run só precisa das partes do n8n
 
 4. A Etapa 5 (serviço privado e conta de dono) e depois a Etapa 6 (apply completo).
 5. A verificação de readiness da Etapa 8 e depois a importação dos workflows. Desative os dois
-   workflows na instância antiga do n8n antes de ativá-los no Cloud Run: senão os alertas são
+   workflows na instância antiga do n8n antes de publicá-los no Cloud Run: senão os alertas são
    despachados duas vezes, e o Telegram Trigger antigo pode tomar de volta o webhook do bot.
+
+### Atualizando o n8n
+
+O Terraform é dono da imagem do n8n (`n8n_image`), então atualizar é trocar a imagem e rodar
+`terraform apply`. Na primeira subida, uma versão nova do n8n migra o banco `n8n` em uma única
+transação, e algumas migrações não têm volta (a partir do n8n 3.0, as credenciais são
+criptografadas com uma chave de dados que o n8n guarda no banco). Leia as breaking changes da
+versão e teste os dois workflows nela antes de atualizar a produção.
+
+1. **Espelhe a imagem.** O Cloud Run não consegue importar as imagens oficiais `n8nio/n8n`, que
+   misturam camadas gzip e zstd (`ContainerImageImportFailed`), então a produção roda uma cópia em
+   gzip no Artifact Registry. Essa cópia não é gerada pelo CI nem passa pelo `trivy image`:
+
+   ```bash
+   N8N_VERSION=3.4.4
+   N8N_MIRROR="${REGION}-docker.pkg.dev/${PROJECT_ID}/$(terraform output -raw artifact_registry_repository)/n8n:${N8N_VERSION}"
+   gcloud auth configure-docker "${REGION}-docker.pkg.dev"
+   echo "FROM docker.io/n8nio/n8n:${N8N_VERSION}" | docker buildx build --platform linux/amd64 \
+     --output "type=image,name=${N8N_MIRROR},push=true,compression=gzip,force-compression=true" -
+   echo "$N8N_MIRROR"
+   ```
+
+   Defina `n8n_image` no `n8n.auto.tfvars` com o espelho impresso. Um primeiro deploy esbarra no
+   mesmo erro de importação na Etapa 5: crie o repositório antes
+   (`terraform apply ... -target=module.cloud_run.google_artifact_registry_repository.images`) e
+   envie o espelho antes da Etapa 5.
+2. **Faça backup só do que você restauraria.** Crie um branch no Neon a partir do branch
+   principal. Ele copia todos os bancos desse branch, inclusive o do `analytics-py`. Para voltar,
+   coloque de novo a imagem anterior em `n8n_image` e restaure só o banco `n8n` a partir do branch
+   de backup (por exemplo, `pg_dump` do `n8n` no branch de backup e depois `pg_restore --clean` no
+   branch principal). Nunca resete o branch principal para o backup: isso também voltaria o
+   histórico de preços e o estado dos alertas, e o dispatcher mandaria alertas antigos de novo.
+3. **Pause o dispatcher durante a troca**, para que uma instância antiga e uma nova nunca
+   despachem ao mesmo tempo: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
+4. **Aplique e acompanhe a primeira subida.** Rode `terraform apply` e acompanhe
+   `gcloud run services logs read n8n --region="$REGION"`. As migrações rodam antes de
+   `/healthz/readiness` responder 200, e o startup probe permite cerca de 130 s. Em um teste local,
+   a passagem da 1.123.103 para a 3.4.4 levou cerca de 95 s com 30 ms de latência no banco. Se o
+   probe desistir antes, o n8n desfaz a transação das migrações, a revisão nova falha e a revisão
+   anterior continua servindo o banco intacto.
+5. **Verifique e retome.** Rode os smoke tests do [n8n.pt-BR.md](n8n.pt-BR.md) e depois
+   `gcloud scheduler jobs resume n8n-dispatch-alerts --location="$REGION"`.

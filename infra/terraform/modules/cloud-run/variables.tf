@@ -183,14 +183,14 @@ variable "n8n_sa_email" {
 variable "n8n_image" {
   description = "Pinned upstream n8n image owned by Terraform (research.md R-006). Floating tags such as latest are rejected."
   type        = string
-  default     = "docker.io/n8nio/n8n:1.123.103"
+  default     = "docker.io/n8nio/n8n:3.4.4"
   nullable    = false
 
   validation {
     # A pinned MAJOR.MINOR.PATCH tag (optionally with a suffix such as -debian): untagged images,
     # latest, stable, beta and next would make revisions non-reproducible.
     condition     = can(regex("^[a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)+:[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.]+)?$", var.n8n_image))
-    error_message = "n8n_image must be pinned to a MAJOR.MINOR.PATCH tag (e.g. docker.io/n8nio/n8n:1.123.103); untagged and floating tags such as :latest are rejected."
+    error_message = "n8n_image must be pinned to a MAJOR.MINOR.PATCH tag (e.g. docker.io/n8nio/n8n:3.4.4); untagged and floating tags such as :latest are rejected."
   }
 }
 

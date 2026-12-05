@@ -163,7 +163,7 @@ in `go.sum`).
 ```text
 services/collector-go/     Go collector (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher})
 services/analytics-py/     FastAPI service (src/spawnops_analytics/{api,core,db,schemas,services}, alembic/, tests/)
-workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (both ship inactive)
+workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (both ship unpublished)
 infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler} + environments/prod
 .github/workflows/         ci.yml (all gates + scanners), deploy.yml (keyless WIF deploy)
 specs/001-game-price-radar/ Phase 1 spec, plan, research, data model, contracts, tasks, quickstart
