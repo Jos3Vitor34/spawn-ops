@@ -180,7 +180,8 @@ both images, gates them with `trivy image` (HIGH/CRITICAL), pushes them, runs
 `alembic upgrade head` against the direct Neon URL, deploys the revisions with
 `min-instances=0` (`collector-go`: max 2 instances, concurrency 8, matching Terraform), and
 verifies the scale-to-zero guardrail. It does not touch `n8n`: Terraform owns its pinned
-image, so an n8n upgrade is a change to `n8n_image` followed by `terraform apply`.
+image, so an n8n upgrade is a change to `n8n_image` followed by `terraform apply` (see
+[Upgrading n8n](#upgrading-n8n)).
 
 ### Step 8: verify production
 
@@ -246,5 +247,47 @@ A deployment bootstrapped before n8n moved to Cloud Run only needs the n8n parts
 
 4. Step 5 (private service and owner account), then Step 6 (full apply).
 5. The readiness check from Step 8, then the workflow import. Deactivate both workflows on the
-   old n8n instance before you activate them on Cloud Run: otherwise alerts are dispatched
+   old n8n instance before you publish them on Cloud Run: otherwise alerts are dispatched
    twice, and the old Telegram trigger can take the bot's webhook back.
+
+### Upgrading n8n
+
+Terraform owns the n8n image (`n8n_image`), so an upgrade is a new image followed by
+`terraform apply`. On its first start, a new n8n version migrates the `n8n` database in a single
+transaction, and some migrations are one-way (from n8n 3.0, credentials are encrypted with a data
+key that n8n stores in the database). Read the release's breaking changes and test both workflows
+on the new version before you upgrade production.
+
+1. **Mirror the image.** Cloud Run cannot import the upstream `n8nio/n8n` images, which mix gzip
+   and zstd layers (`ContainerImageImportFailed`), so production runs a gzip copy from Artifact
+   Registry. The copy is not built by CI and is not scanned by `trivy image`:
+
+   ```bash
+   N8N_VERSION=3.4.4
+   N8N_MIRROR="${REGION}-docker.pkg.dev/${PROJECT_ID}/$(terraform output -raw artifact_registry_repository)/n8n:${N8N_VERSION}"
+   gcloud auth configure-docker "${REGION}-docker.pkg.dev"
+   echo "FROM docker.io/n8nio/n8n:${N8N_VERSION}" | docker buildx build --platform linux/amd64 \
+     --output "type=image,name=${N8N_MIRROR},push=true,compression=gzip,force-compression=true" -
+   echo "$N8N_MIRROR"
+   ```
+
+   Set `n8n_image` in `n8n.auto.tfvars` to the printed mirror. A first deployment hits the same
+   import error at Step 5: create the repository first
+   (`terraform apply ... -target=module.cloud_run.google_artifact_registry_repository.images`) and
+   push the mirror before Step 5.
+2. **Back up only what you would restore.** Create a Neon branch from the primary branch. It copies
+   every database on that branch, including the `analytics-py` one. To roll back, set `n8n_image`
+   back to the previous image and restore only the `n8n` database from the backup branch (for
+   example `pg_dump` of `n8n` from the backup branch, then `pg_restore --clean` into the primary
+   branch). Never reset the primary branch to the backup: that would also roll back the price
+   history and alert state, and the dispatcher would send old alerts again.
+3. **Pause the dispatcher during the switch**, so an old and a new instance never dispatch at the
+   same time: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
+4. **Apply and watch the first start.** Run `terraform apply` and follow
+   `gcloud run services logs read n8n --region="$REGION"`. The migrations run before
+   `/healthz/readiness` returns 200, and the startup probe allows about 130 s. In a local test,
+   1.123.103 to 3.4.4 took about 95 s with 30 ms of database latency. If the probe gives up first,
+   n8n rolls the migration transaction back, the new revision fails, and the previous revision
+   keeps serving the unchanged database.
+5. **Verify and resume.** Run the smoke tests in [n8n.md](n8n.md), then
+   `gcloud scheduler jobs resume n8n-dispatch-alerts --location="$REGION"`.

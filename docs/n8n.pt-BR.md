@@ -2,19 +2,23 @@
 
 > English: [n8n.md](n8n.md)
 
-Os dois workflows ficam em [`workflows/n8n/`](../workflows/n8n/) e vêm inativos. Nenhum segredo fica nos arquivos dos workflows.
+Os dois workflows ficam em [`workflows/n8n/`](../workflows/n8n/) e vêm não publicados (`"active": false`). Nenhum segredo fica nos arquivos dos workflows.
 
 ## n8n no Cloud Run
 
 O n8n roda como o serviço Cloud Run `n8n`, gerenciado pelo Terraform. O serviço escala até zero
 (`min=0`, `max=1`) com cobrança por requisição (`cpu_idle = true`): não custa nada parado e só
-recebe CPU enquanto atende uma requisição. Ele usa a imagem oficial fixada
-`docker.io/n8nio/n8n:1.123.103`. O estado dele (conta de dono, workflows, credenciais
-criptografadas e execuções com falha) fica em um banco `n8n` dedicado no Neon, via TLS. A senha do
-banco e a `N8N_ENCRYPTION_KEY` vêm do Secret Manager. Um startup probe em `/healthz/readiness`
-segura as requisições até o n8n conectar ao Neon e rodar as migrações. Code nodes e expressões
-não conseguem ler variáveis de ambiente (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e
-a verificação de versão ficam desligados. Bootstrap: Etapas 2 a 6 do
+recebe CPU enquanto atende uma requisição. Ele roda o n8n `3.4.4`, fixado via `n8n_image` (a
+produção usa um espelho em gzip de `docker.io/n8nio/n8n:3.4.4`; veja
+[Atualizando o n8n](deployment.pt-BR.md#atualizando-o-n8n)). O estado dele (conta de dono,
+workflows, credenciais criptografadas e execuções com falha) fica em um banco `n8n` dedicado no
+Neon, via TLS. A senha do banco e a `N8N_ENCRYPTION_KEY` vêm do Secret Manager. Um startup probe
+em `/healthz/readiness` segura as requisições até o n8n conectar ao Neon e rodar as migrações. Os
+Code nodes rodam no task runner embutido do n8n (modo interno), que o n8n não recomenda para
+produção: código que escapa do sandbox dele tem o mesmo acesso do próprio n8n. Aqui, só a conta
+de dono edita workflows. Code nodes e expressões não conseguem ler variáveis de ambiente
+(`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e a verificação de versão ficam
+desligados. Bootstrap: Etapas 2 a 6 do
 [guia de deploy](deployment.pt-BR.md#etapa-2-crie-o-banco-do-n8n-e-as-variáveis-locais).
 
 Não há timers dentro do n8n, porque uma instância escalada a zero nunca os dispararia. Cada
@@ -34,7 +38,7 @@ determinística: `https://n8n-<project_number>.<region>.run.app`.
 
 ## Workflow de alertas no n8n
 
-`workflows/n8n/deal-alert-dispatcher.json` vem **inativo**. Cada execução:
+`workflows/n8n/deal-alert-dispatcher.json` vem **não publicado**. Cada execução:
 
 1. começa quando o Cloud Scheduler (`n8n-dispatch-alerts`, a cada **30 minutos**, sem retentativas,
    prazo de 330 s por tentativa) chama o webhook com um ID token OIDC do Google. Os nós
@@ -86,15 +90,15 @@ de 30 minutos após a coleta (SC-005).
    campos de OIDC estarem preenchidos.
 4. Abra cada nó de envio/report e confirme que ele aponta para a credencial correspondente.
 
-Enquanto este workflow não estiver ativo, o job do Scheduler recebe HTTP 404 do n8n a cada 30
+Enquanto este workflow não estiver publicado, o job do Scheduler recebe HTTP 404 do n8n a cada 30
 minutos. Isso é inofensivo: o job não tem retentativas, e nada mais acontece.
 
 ### Smoke test ao vivo antes de confiar nos alertas (obrigatório)
 
-O webhook de produção só existe enquanto o workflow está ativo, então este teste ativa o workflow
-primeiro e o dispara pelo job do Scheduler:
+O webhook de produção só existe enquanto o workflow está publicado, então este teste publica o
+workflow primeiro e o dispara pelo job do Scheduler:
 
-1. **Ative.** Coloque o workflow em **Active** e defina
+1. **Publique.** Clique em **Publish** no workflow e defina
    `N8N_URI=$(terraform output -raw n8n_uri)` no seu shell.
 2. **Chamador não autorizado.** `curl -i -X POST "$N8N_URI/webhook/spawnops-dispatch-alerts"`
    precisa retornar HTTP 401 `{"error":"unauthorized"}`.
@@ -123,7 +127,7 @@ primeiro e o dispara pelo job do Scheduler:
 
 ## Bot de comandos do Telegram no n8n
 
-`workflows/n8n/telegram-command-bot.json` vem **inativo** e só responde ao chat do dono:
+`workflows/n8n/telegram-command-bot.json` vem **não publicado** e só responde ao chat do dono:
 
 | Comando | O que faz |
 | --- | --- |
@@ -139,7 +143,7 @@ responde HTTP 403 a qualquer requisição sem o header `X-Telegram-Bot-Api-Secre
 antes de rodar qualquer nó. Depois, o filtro do dono exige um `owner_chat_id` numérico e uma
 igualdade exata com o `chat.id` da atualização.
 
-Configuração antes de ativar:
+Configuração antes de publicar:
 
 1. Gere o secret do webhook e guarde-o no seu gerenciador de senhas. O Telegram aceita de 1 a 256
    caracteres entre `A-Z`, `a-z`, `0-9`, `_` e `-`; 64 caracteres hexadecimais servem:
@@ -154,7 +158,7 @@ Configuração antes de ativar:
 4. Se uma instância antiga do n8n (por exemplo, uma local) ainda roda este bot com o Telegram
    Trigger anterior, desative-o lá primeiro. O trigger antigo registra a própria URL de webhook no
    Telegram sempre que é ativado, e isso tiraria o bot do Cloud Run.
-5. Coloque o workflow em **Active** e registre o webhook no Telegram uma única vez. O token e o
+5. **Publique** o workflow e registre o webhook no Telegram uma única vez. O token e o
    secret são lidos do prompt e passados ao `curl` por descritores de arquivo, então ficam fora do
    histórico do shell e da lista de processos:
 
