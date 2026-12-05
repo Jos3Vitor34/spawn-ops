@@ -57,7 +57,11 @@ determinística: `https://n8n-<project_number>.<region>.run.app`.
    falha leva só um resumo sanitizado, como `Discord webhook HTTP 502` ou
    `Telegram Bot API HTTP 403 (error_code=403)`, nunca URLs de webhook, tokens de bot, IDs de chat
    nem erros brutos, porque o `last_error` é de leitura pública;
-7. responde HTTP 200 `{"status":"ok"}` quando o lote termina.
+7. verifica os resultados dos acks no nó **Ack check** antes de responder: se todos os acks deram
+   certo (inclusive falhas de canal confirmadas como `failed`), responde HTTP 200 `{"status":"ok"}`.
+   Se alguma chamada de ack falhou, **Ack check** lança um erro sanitizado (`Delivery ack failed
+   for N of M deliveries`, sem URL, token nem corpo de resposta), fazendo o n8n responder HTTP 500,
+   gravar a execução com erro e o Cloud Scheduler sinalizar a falha (sem retentativa).
 
 O timeout de execução é de 300 s, dentro do prazo de 330 s do Scheduler e do timeout de
 requisição de 360 s do Cloud Run. Com os canais saudáveis, um lote cheio (20 alertas × 2 canais
@@ -187,5 +191,7 @@ Configuração antes de ativar:
    causar chamada à API.
 
 O n8n guarda as execuções com falha por 7 dias, e os dados salvos delas incluem os headers da
-requisição recebida, entre eles o secret do webhook. Trate dados e exports de execuções como
-segredos. Se o secret vazar, gere um novo, atualize a credencial e chame o `setWebhook` de novo.
+requisição recebida — o secret do webhook do Telegram no bot e o token OIDC de curta duração
+(1 hora, restrito ao n8n) do Cloud Scheduler no dispatcher. Trate dados e exports de execuções como
+segredos. Se o secret do webhook do Telegram vazar, gere um novo, atualize a credencial e chame o
+`setWebhook` de novo.
