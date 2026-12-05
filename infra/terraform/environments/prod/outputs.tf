@@ -54,7 +54,7 @@ output "monthly_budget_name" {
 }
 
 output "n8n_uri" {
-  description = "Deterministic n8n URL (WEBHOOK_URL base, editor UI, Cloud Scheduler OIDC audience = workflow expected_oidc_audience)."
+  description = "Deterministic n8n URL (N8N_WEBHOOK_URL base, editor UI, Cloud Scheduler OIDC audience = workflow expected_oidc_audience)."
   value       = local.n8n_url
 }
 

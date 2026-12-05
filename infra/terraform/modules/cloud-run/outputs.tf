@@ -30,8 +30,8 @@ output "n8n_service_name" {
 
 output "n8n_uri" {
   # Deliberately the deterministic URL, not google_cloud_run_v2_service.n8n.uri (which can be the
-  # legacy hash URL): it is the WEBHOOK_URL base and must equal the Scheduler OIDC audience.
-  description = "Deterministic n8n URL (WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
+  # legacy hash URL): it is the N8N_WEBHOOK_URL base and must equal the Scheduler OIDC audience.
+  description = "Deterministic n8n URL (N8N_WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
   value       = var.n8n_url
 }
 

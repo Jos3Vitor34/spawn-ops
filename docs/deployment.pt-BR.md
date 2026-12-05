@@ -259,7 +259,8 @@ versão e teste os dois workflows nela antes de atualizar a produção.
 
 1. **Espelhe a imagem.** O Cloud Run não consegue importar as imagens oficiais `n8nio/n8n`, que
    misturam camadas gzip e zstd (`ContainerImageImportFailed`), então a produção roda uma cópia em
-   gzip no Artifact Registry. Essa cópia não é gerada pelo CI nem passa pelo `trivy image`:
+   gzip no Artifact Registry. Essa cópia não é gerada pelo CI nem passa pelo gate `trivy image` do
+   CI:
 
    ```bash
    N8N_VERSION=3.4.4
@@ -270,21 +271,27 @@ versão e teste os dois workflows nela antes de atualizar a produção.
    echo "$N8N_MIRROR"
    ```
 
-   Defina `n8n_image` no `n8n.auto.tfvars` com o espelho impresso. Um primeiro deploy esbarra no
-   mesmo erro de importação na Etapa 5: crie o repositório antes
+   Escaneie o espelho antes de usá-lo, com o mesmo gate que o CI aplica às imagens dos serviços:
+   `trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$N8N_MIRROR"`.
+
+   Defina `n8n_image` no `n8n.auto.tfvars` com o espelho impresso. O módulo define a URL base dos
+   webhooks em `N8N_WEBHOOK_URL`, que o n8n 3.x lê. O n8n 1.x lê só `WEBHOOK_URL` e cairia em
+   `https://<host>:5678/`, então não rode o módulo atual com uma imagem 1.x. Um primeiro deploy
+   esbarra no mesmo erro de importação na Etapa 5: crie o repositório antes
    (`terraform apply ... -target=module.cloud_run.google_artifact_registry_repository.images`) e
    envie o espelho antes da Etapa 5.
 2. **Faça backup só do que você restauraria.** Crie um branch no Neon a partir do branch
    principal. Ele copia todos os bancos desse branch, inclusive o do `analytics-py`. Para voltar,
-   coloque de novo a imagem anterior em `n8n_image` e restaure só o banco `n8n` a partir do branch
-   de backup (por exemplo, `pg_dump` do `n8n` no branch de backup e depois `pg_restore --clean` no
-   branch principal). Nunca resete o branch principal para o backup: isso também voltaria o
-   histórico de preços e o estado dos alertas, e o dispatcher mandaria alertas antigos de novo.
+   coloque de novo a imagem anterior em `n8n_image` (para uma imagem 1.x, aplique a partir de um
+   commit que ainda define `WEBHOOK_URL`) e restaure só o banco `n8n` a partir do branch de backup
+   (por exemplo, `pg_dump` do `n8n` no branch de backup e depois `pg_restore --clean` no branch
+   principal). Nunca resete o branch principal para o backup: isso também voltaria o histórico de
+   preços e o estado dos alertas, e o dispatcher mandaria alertas antigos de novo.
 3. **Pause o dispatcher durante a troca**, para que uma instância antiga e uma nova nunca
    despachem ao mesmo tempo: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
 4. **Aplique e acompanhe a primeira subida.** Rode `terraform apply` e acompanhe
    `gcloud run services logs read n8n --region="$REGION"`. As migrações rodam antes de
-   `/healthz/readiness` responder 200, e o startup probe permite cerca de 130 s. Em um teste local,
+   `/healthz/readiness` responder 200, e o startup probe permite cerca de 240 s. Em um teste local,
    a passagem da 1.123.103 para a 3.4.4 levou cerca de 95 s com 30 ms de latência no banco. Se o
    probe desistir antes, o n8n desfaz a transação das migrações, a revisão nova falha e a revisão
    anterior continua servindo o banco intacto.

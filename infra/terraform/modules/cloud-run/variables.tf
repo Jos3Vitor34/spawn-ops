@@ -195,7 +195,7 @@ variable "n8n_image" {
 }
 
 variable "n8n_url" {
-  description = "Deterministic public HTTPS URL of the n8n service (WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
+  description = "Deterministic public HTTPS URL of the n8n service (N8N_WEBHOOK_URL base, Cloud Scheduler OIDC audience)."
   type        = string
 
   validation {

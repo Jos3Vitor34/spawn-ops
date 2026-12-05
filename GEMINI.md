@@ -9,34 +9,39 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 ## Project Status & Active Feature
 
-_Last updated: 2026-12-04._
+_Last updated: 2026-12-05._
 
-- **Stage:** Both Spec Kit features (including 002 Phase 8) and post-release hardening (`PR #1`–`PR #18`) are **merged into `main` and LIVE in production** on GCP (CI and Deploy green on `46ede0d`, 2026-12-03). No feature work is currently in progress.
+- **Stage:** All three Spec Kit features (`001`, `002` including Phase 8, and `003`) plus post-release hardening (`PR #1`–`PR #21`) are **merged into `main` and LIVE in production** on GCP. Active maintenance branch: `chore/n8n-3x-upgrade` (upgrading n8n on Cloud Run from `1.123.103` to `3.4.4`).
   - **Phase 1 (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks):** Merged into `main` (`PR #1`) + post-smoke hardening (`PR #2`).
   - **Phase 2 (`002-multistore-price-comparison`, `T001`–`T056`, 56/56 tasks):**
     - **Core Phase 2 (`T001`–`T047`, `PR #3`, `d6ecbe2`):** `collector-go` + `analytics-py` on Cloud Run via `deploy.yml`, Terraform IAM/ingress/scaling applied, Alembic `0002` applied on Neon, n8n workflows active, and end-to-end OIDC multi-store comparison smoke-verified.
     - **Phase 8 Post-Release Refinements (`T048`–`T056`, `PR #14`, `35c46d8`):** Relevance-then-price compare ranking + GOG/Epic non-game filtering (`data-model.md` §4.C), mathematically unified `is_historical_low` semantics across `/deals`, `/history`, and alerts (`data-model.md` §4.D), Nuuvem removed from all layers (`steam`, `gog`, `epic` only; `research.md` R-002), `deploy.yml` ordered to roll out `collector-go` before `analytics-py`, `NUUVEM_*` Terraform env vars removed, and Phase 8 n8n workflows re-imported in production.
-  - **Post-Phase 2 Polish, FinOps IaC & Production Hardening (`PR #4`–`PR #18`):**
+  - **Phase 3 (`003-n8n-cloud-run`, `T001`–`T027`, 27/27 tasks):**
+    - **Serverless n8n on Cloud Run (`PR #20`, `0f57777`):** Provisioned `google_cloud_run_v2_service.n8n` (`min=0`, `max=1`, `cpu=1`, `memory=1Gi`, `cpu_idle=true`, `startup_cpu_boost=true`, `/healthz/readiness` startup probe, dedicated `n8n` DB on Neon over TLS, least-privilege `sa-n8n` + Secret Manager `N8N_DB_PASSWORD`/`N8N_ENCRYPTION_KEY`, `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), `n8n-dispatch-alerts` Cloud Scheduler job (`*/30 * * * *`, OIDC), and synchronous webhook workflows (`responseMode: "responseNode"`) for both `deal-alert-dispatcher.json` (Google `tokeninfo` OIDC gate) and `telegram-command-bot.json` (`X-Telegram-Bot-Api-Secret-Token` Header Auth + numeric `owner_chat_id` gate). Live on Cloud Run since 2026-12-05 using a gzip-recompressed Artifact Registry mirror (`n8n_image` in gitignored `n8n.auto.tfvars`, per `003 research.md` R-006).
+    - **Dispatcher Ack Check Fix (`PR #21`, `953357d`):** Added pre-response `Ack check` on `Loop over deliveries` done output so `deal-alert-dispatcher.json` fails with HTTP `500` (sanitized error) instead of `200 OK` if any `Report delivery status` call fails (`003 contracts/n8n-webhooks.md` §1).
+  - **In Progress — n8n 3.4.4 Upgrade (`chore/n8n-3x-upgrade`):** Bumping Terraform `n8n_image` default from `1.123.103` to `3.4.4` (gzip-recompressed Artifact Registry mirror in prod, R-006), replacing deprecated `WEBHOOK_URL` with `N8N_WEBHOOK_URL` (`FR-004`, not compatible with n8n 1.x), raising `/healthz/readiness` `failure_threshold` to `46` (~240 s startup budget for single-transaction major-version migrations, R-005), keeping Neon PG 16 under 3.x compatibility support with PG 17 recommended for future upgrades (R-005), and deferring external `n8nio/runners` sidecar until n8n removes internal task-runner mode (R-007).
+  - **Post-Phase 2 Polish, FinOps IaC & Production Hardening (`PR #4`–`PR #19`):**
     - **FinOps Billing Budget as IaC (`PR #13`):** Monthly GCP billing budget (`google_billing_budget.monthly`, 50%/90%/100% thresholds, `prevent_destroy = true`, credits excluded) declared in `infra/terraform/environments/prod/budget.tf` (applied via operator ADC using gitignored `budget.auto.tfvars`; `sa-github-deploy` intentionally has no billing IAM).
     - **Supply-Chain & Release Hygiene (`PR #4`, `PR #6`–`#9`):** Added `SECURITY.md`, post-deploy `/health` smoke check in `deploy.yml`, OpenAPI `2.0.0` metadata sync with zero-drift `test_openapi_contract.py`, and `.github/dependabot.yml` (weekly grouped updates for `github-actions`, `gomod`, `uv`, `docker`, and `terraform`, with Python Docker image pinned to `3.12`).
-    - **Portfolio Docs & Bilingual Guides (`PR #10`–`PR #12`, `PR #15`, `PR #17`):** Restructured `README.md` / `README.pt-BR.md` into a portfolio overview with CI/Deploy badges, live Cloud Run API demo, production screenshots (`docs/assets/`), and running cost, backed by dedicated EN/PT-BR guides under `docs/` (`architecture`, `decisions`, `api`, `local-development`, `deployment`, `n8n`), plus live Cloud Run `X-Forwarded-For` rate-limit key verification recorded.
-    - **Epic Quote Suffix Fix (`PR #16`, `6821651`):** Epic scheduled quotes drop a trailing 6-character hex disambiguation suffix containing a digit from search keywords (`balatro-f56b77` → `balatro`; `research.md` R-002), fixing Balatro `product_not_found` errors (66/66 scheduled listings publishing cleanly in production).
+    - **Portfolio Docs & Bilingual Guides (`PR #10`–`PR #12`, `PR #15`, `PR #17`, `PR #19`):** Restructured `README.md` / `README.pt-BR.md` into a portfolio overview with CI/Deploy badges, live Cloud Run API demo, production screenshots (`docs/assets/`), and running cost, backed by dedicated EN/PT-BR guides under `docs/` (`architecture`, `decisions`, `api`, `local-development`, `deployment`, `n8n`), plus live Cloud Run `X-Forwarded-For` rate-limit key verification recorded.
+    - **Epic Quote Suffix Fix (`PR #16`, `6821651`):** Epic scheduled quotes drop a trailing 6-character hex disambiguation suffix containing a digit from search keywords (`balatro-f56b77` → `balatro`; `002 research.md` R-002), fixing Balatro `product_not_found` errors (66/66 scheduled listings publishing cleanly in production).
     - **Compare Rate-Limit & Deferred Review Hardening (`PR #18`, `46ede0d`):** Enforced R-004 bounds (`COMPARE_RATE_LIMIT_REQUESTS` `1..100`, `COMPARE_RATE_LIMIT_WINDOW_SECONDS` `10..3600`, `requests <= window`) in `Settings` and Terraform HCL cross-variable validation (alongside `search_storefront_timeout` `100ms..4s`); normalized `caller_key` (IPv4 as-is, IPv4-mapped IPv6 as IPv4, other IPv6 and `client_host` fallback by `/64` without zone ID); rejected `.` / `..` path segments (including percent-encoded and `\`-separated) in `analytics-py` `store_url` allowlist; enabled collector OIDC ID token reuse while fresh; hardened Alembic `0002` downgrade for `dead_letter` rows (`attempt_count` raised to Phase 1 poll cap `10`); declared `pyyaml` and `types-pyyaml` dev dependencies.
-- **Active Feature:** `specs/002-multistore-price-comparison/` (tracked in `.specify/feature.json`; Phase 1 archived in `specs/001-game-price-radar/`).
-  - `spec.md` — Functional specification & acceptance criteria (US1–US4)
-  - `plan.md` — Phase 2 serverless implementation plan
-  - `research.md` — Architectural, anti-bot, & FinOps trade-off decisions
-  - `data-model.md` — Neon PostgreSQL 16 schema (`0002` migration: `price_search_cache`, `cross_store_context`, `alert_deliveries` retry backoff & `dead_letter`, `store_url` allowlist)
-  - `tasks.md` — Dependency-ordered TDD task list (56/56 `[X]`)
-  - `quickstart.md` — Local validation & quality-gate runbook (Scenarios A–D)
-  - `contracts/` — Canonical OpenAPI 3.1 specs:
-    - `analytics-api.openapi.yaml` (OpenAPI 3.1 v2.0.0 for `analytics-py`)
-    - `collector-internal.openapi.yaml` (OpenAPI 3.1 for `collector-go`)
-- **Open Architect Backlog (Low Priority):** `data-model.md` §4.B / R-007 do not yet document the `.` / `..` dot-segment rejection rule, and `collector-go`'s `ValidAllowlistedStoreURL` does not yet mirror it (currently unreachable because `collector-go` only constructs URLs from regex-validated IDs and slugs).
+- **Active Feature:** `specs/003-n8n-cloud-run/` (tracked in `.specify/feature.json`; Phases 1 & 2 archived in `specs/001-game-price-radar/` and `specs/002-multistore-price-comparison/`).
+  - `spec.md` — Functional specification & acceptance criteria (US1–US4, FR-001–FR-011, SC-001–SC-006)
+  - `plan.md` — Phase 3 serverless n8n implementation plan
+  - `research.md` — Cloud Run billing, `responseNode`, OIDC/Telegram auth, Neon PG 16/17 & startup probe, gzip mirror, and task-runner trade-offs (R-001–R-007)
+  - `tasks.md` — Dependency-ordered TDD task list (27/27 `[X]`)
+  - `quickstart.md` — Local validation, production bootstrap, upgrade, and smoke-test runbook
+  - `contracts/n8n-webhooks.md` — Canonical authenticated webhook contracts (Cloud Scheduler OIDC dispatcher & Telegram command bot)
+  - `checklists/requirements.md` — Spec quality checklist
+- **Open Architect Backlog (Low Priority):**
+  - `002 data-model.md` §4.B / R-007 do not yet document the `.` / `..` dot-segment rejection rule, and `collector-go`'s `ValidAllowlistedStoreURL` does not yet mirror it (currently unreachable because `collector-go` only constructs URLs from regex-validated IDs and slugs).
+  - Optional `n8n_image` Terraform validation rejecting 1.x image tags (now that `cloud-run/main.tf` sets `N8N_WEBHOOK_URL`, which n8n 1.x ignores).
+  - Future n8n maintenance triggers: upgrade Neon from PG 16 to PG 17 before n8n drops PG 16 compatibility (`003 research.md` R-005), and migrate to an external `n8nio/runners:<version>` sidecar before upgrading to any n8n release that removes internal task-runner mode (`003 research.md` R-007).
 - **Repository Note:** The former root stub `go.mod` has been removed. The only Go module is `services/collector-go/go.mod`; no root Go module should be reintroduced.
 - **Documentation & Governance Files:** `README.md` (EN), `README.pt-BR.md` (PT-BR), bilingual guides in `docs/` (`*.md` / `*.pt-BR.md`) with full content parity, `SECURITY.md`, and Apache 2.0 `LICENSE` are delivered and verified per Principles V and VI.
 
-## Canonical Architecture & Key Decisions (Phase 1 + Phase 2)
+## Canonical Architecture & Key Decisions (Phase 1 + Phase 2 + Phase 3)
 
 Polyglot, 100% serverless, event-driven monorepo anchored on GCP (`< US$ 10.00/month`, projected at `$0.00–$1.50/month`):
 
@@ -52,23 +57,29 @@ Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTIO
                          analytics-py (Python 3.12+, FastAPI, Cloud Run min=0, max=5)
                                     ├─► Neon Serverless PostgreSQL 16 (async SQLAlchemy 2.0 + Alembic: 0001, 0002)
                                     ├─► GCS active-listings.json (exported on catalog & /watch writes)
-                                    ├─► GET /internal/v1/search ──► collector-go (IAM/OIDC bounded <=4s read-only cache-miss search)
-                                    └─◄ n8n workflows (workflows/n8n/):
-                                          ├─ deal-alert-dispatcher.json (30-min poll, limit=20, backoff 5m->30m->2h->6h, dead_letter, Telegram ok===true)
-                                          └─ telegram-command-bot.json (owner-gated /price, /preco, /watch)
+                                    └─► GET /internal/v1/search ──► collector-go (IAM/OIDC bounded <=4s read-only cache-miss search)
+
+Cloud Scheduler: n8n-dispatch-alerts (*/30 * * * *, OIDC aud=n8n_uri, retry_count=0, attempt_deadline=330s)
+  └─► POST /webhook/spawnops-dispatch-alerts ──┐
+Telegram Bot API (X-Telegram-Bot-Api-Secret-Token)
+  └─► POST /webhook/spawnops-telegram-bot ─────┴─► n8n (Cloud Run min=0, max=1, 1 vCPU/1Gi, cpu_idle=true, timeout=360s, /healthz/readiness)
+                                                     ├─► Neon Serverless PostgreSQL (dedicated `n8n` DB over TLS)
+                                                     ├─► deal-alert-dispatcher.json (OIDC tokeninfo gate, limit=20, Ack check -> HTTP 200/500)
+                                                     └─► telegram-command-bot.json (Header Auth + numeric owner_chat_id -> /price, /preco, /watch)
 ```
 
 Key architectural invariants to enforce in every design and review:
 
 - **Asynchronous Ingestion & Bounded Sync Search Exception (Constitution v1.2.0 Principle I):** `collector-go` NEVER calls `analytics-py` over HTTP. Scheduled ingestion flows strictly via GCS `active-listings.json` + Pub/Sub `raw-game-prices`. The only permitted sync path is `analytics-py` → `collector-go` `GET /internal/v1/search` exclusively on 20-minute `price_search_cache` miss, protected by Cloud Run IAM/OIDC (`roles/run.invoker`, reusing the fetched ID token while fresh), `<= 4s` per-storefront timeout with partial-failure degradation, bounded per-caller rate limiting (`10 req/min` default; R-004 bounds `1..100` req / `10..3600s` window, `requests <= window`, keyed by rightmost `X-Forwarded-For` with IPv6 `/64` grouping), and zero state mutation.
 - **Financial & Currency Integrity:** Monetary fields (`base_price_cents`, `final_price_cents`, `target_price_cents`, `last_alerted_price_cents`, `historical_low_cents`, `cheapest_competing_price_cents`) are strictly integer minor units (`int64` / `INTEGER` / `int`) with exact string-to-cents parsing (zero floats anywhere, including n8n JS nodes). ISO 4217 `currency` (`CHAR(3)`, `BRL`/`USD`) is mandatory and strictly isolated in comparisons, queries, deals, alerts, and `cross_store_context`.
-- **Idempotency, Alert Hygiene & Delivery Hardening:** Every event carries a collection-time UUID v4 `event_id`, enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. Alert evaluation applies strict state-change suppression and freezes 24-hour same-currency `cross_store_context`. Failed deliveries back off exponentially (`5m -> 30m -> 2h -> 6h`), transition to terminal `dead_letter` at `max_attempts`, and never head-of-line block newer alerts (`/alerts/pending` orders by least-attempted dispatchable delivery first).
+- **Idempotency, Alert Hygiene & Delivery Hardening:** Every event carries a collection-time UUID v4 `event_id`, enforced via `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`. Alert evaluation applies strict state-change suppression and freezes 24-hour same-currency `cross_store_context`. Failed deliveries back off exponentially (`5m -> 30m -> 2h -> 6h`), transition to terminal `dead_letter` at `max_attempts`, and never head-of-line block newer alerts (`/alerts/pending` orders by least-attempted dispatchable delivery first). Both n8n workflows run in synchronous webhook response mode (`responseMode: "responseNode"`) so Cloud Run `cpu_idle = true` keeps full CPU allocated until all deliveries/acks or Telegram replies finish.
 - **Auth, Allowlist & Secret Boundaries:**
-  - Zero static GCP credentials; CI/CD uses GitHub Actions Workload Identity Federation (WIF), and runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`) come exclusively from GCP Secret Manager. `sa-github-deploy` intentionally holds no billing IAM permissions (the Terraform monthly billing budget in `budget.tf` is applied via operator ADC).
+  - Zero static GCP credentials; CI/CD uses GitHub Actions Workload Identity Federation (WIF), and runtime secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`, `N8N_DB_PASSWORD`, `N8N_ENCRYPTION_KEY`) come exclusively from GCP Secret Manager. `sa-github-deploy` intentionally holds no billing IAM permissions (the Terraform monthly billing budget in `budget.tf` is applied via operator ADC) and no roles on `n8n` / `sa-n8n`. `sa-n8n` holds `roles/secretmanager.secretAccessor` strictly on `N8N_DB_PASSWORD` and `N8N_ENCRYPTION_KEY`.
   - `collector-go` uses `INGRESS_TRAFFIC_ALL` with strict IAM (`roles/run.invoker` for `scheduler_invoker_sa` and `analytics_sa` only; never `allUsers`).
   - `POST /internal/pubsub/price-collected` verifies Google-signed OIDC JWT (signature, issuer, audience, service account email).
+  - `n8n` uses `allUsers` invoker by necessity (Telegram cannot mint GCP OIDC tokens), hardened with `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, `N8N_WEBHOOK_URL`, and in-workflow auth: Google `tokeninfo` OIDC claim verification (`iss`, `aud`, `email`, `email_verified`, HTTP 401 fail-closed) on `deal-alert-dispatcher`, and `X-Telegram-Bot-Api-Secret-Token` Header Auth + numeric `owner_chat_id` gate on `telegram-command-bot`.
   - Operator catalog writes (`/games`, `/listings`, `/catalog/watch`) and alert delivery acks require Bearer token authentication; `store_url` enforces strict HTTPS per-storefront host allowlists (including `.` / `..` dot-segment rejection in `analytics-py`) before persistence; public read endpoints remain unauthenticated (`/api/v1/prices/compare` is per-caller rate-limited).
-- **Observability:** Structured JSON logs (`log/slog` in Go, `structlog` in Python) propagating both `trace_id` and `event_id` across service boundaries.
+- **Observability:** Structured JSON logs (`log/slog` in Go, `structlog` in Python, `N8N_LOG_FORMAT=json` in n8n) propagating both `trace_id` and `event_id` across service boundaries.
 
 ## Role Boundaries (Architect-Builder Workflow)
 

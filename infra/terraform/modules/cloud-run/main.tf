@@ -319,12 +319,13 @@ resource "google_cloud_run_v2_service" "n8n" {
       }
 
       # Holds incoming requests until n8n reports the database connected and migrated
-      # (/healthz/readiness), covering the Neon wake-up on a cold start. Up to 10s + 24 x 5s.
+      # (/healthz/readiness), covering the Neon wake-up on a cold start and the single-transaction
+      # migrations of a major upgrade (R-005). Up to 10s + 46 x 5s = 240s.
       startup_probe {
         initial_delay_seconds = 10
         period_seconds        = 5
         timeout_seconds       = 5
-        failure_threshold     = 24
+        failure_threshold     = 46
 
         http_get {
           path = "/healthz/readiness"
@@ -381,7 +382,7 @@ resource "google_cloud_run_v2_service" "n8n" {
         }
       }
       env {
-        name  = "WEBHOOK_URL"
+        name  = "N8N_WEBHOOK_URL"
         value = "${var.n8n_url}/"
       }
       env {
