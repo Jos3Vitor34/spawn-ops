@@ -204,6 +204,19 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: terraform test (modules with tests/)
+        run: |
+          dirs=$(find modules environments -name '*.tftest.hcl' -printf '%h\n' 2>/dev/null | sed 's|/tests$||' | sort -u)
+          if [ -z "$dirs" ]; then
+            echo "::notice title=terraform::No Terraform tests found; test step skipped."
+            exit 0
+          fi
+          for dir in $dirs; do
+            echo "::group::terraform test $dir"
+            terraform -chdir="$dir" test
+            echo "::endgroup::"
+          done
+
   # ---------------------------------------------------------------------------
   # Repository security scanners — gitleaks (secrets) & Trivy (vuln/IaC/secrets)
   # ---------------------------------------------------------------------------

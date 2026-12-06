@@ -357,6 +357,7 @@ def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: st
     [
         pytest.param("https://store.steampowered.com/app/1/Half.Life/", id="dot-in-segment"),
         pytest.param("https://store.steampowered.com/app/1/...", id="three-dots"),
+        pytest.param("https://store.steampowered.com/app/1/Hollow%20Knight/", id="valid-percent"),
     ],
 )
 def test_create_listing_accepts_dots_that_are_not_dot_segments(url: str) -> None:
@@ -410,6 +411,13 @@ def test_create_listing_accepts_dots_that_are_not_dot_segments(url: str) -> None
         pytest.param("epic", "https://store.epicgames.com/p/%2E%2e", id="encoded-mixed-case"),
         pytest.param("epic", "https://store.epicgames.com/p/.%2e/x", id="half-encoded"),
         pytest.param("steam", "https://store.steampowered.com/app\\..\\x", id="backslash-dots"),
+        # Malformed percent-escapes (R-007 parity with collector-go).
+        pytest.param("steam", "https://store.steampowered.com/app/%zz", id="malformed-percent"),
+        pytest.param("steam", "https://store.steampowered.com/app/1%", id="trailing-percent"),
+        pytest.param("steam", "https://store.steampowered.com/app/1%2", id="truncated-percent"),
+        pytest.param(
+            "steam", "https://store.steampowered.com/app/1?q=%zz", id="malformed-percent-query"
+        ),
     ],
 )
 def test_create_listing_rejects_non_allowlisted_store_url(

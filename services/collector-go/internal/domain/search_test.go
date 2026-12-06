@@ -376,3 +376,80 @@ func TestSearchResultMarshalJSONDoesNotMutateResult(t *testing.T) {
 		t.Error("MarshalJSON replaced the caller's nil BRL slice in place")
 	}
 }
+
+// TestValidAllowlistedStoreURL mirrors analytics-py's is_allowlisted_store_url (002
+// data-model.md §4.B, research.md R-007): printable ASCII, exact host (case-insensitive), no
+// userinfo/port/trailing dot, a non-root product path, and no "." or ".." path segments, plain,
+// percent-encoded or "\"-separated.
+func TestValidAllowlistedStoreURL(t *testing.T) {
+	accepted := map[string]struct {
+		storefront domain.Storefront
+		url        string
+	}{
+		"steam app":            {domain.StorefrontSteam, "https://store.steampowered.com/app/367520/Hollow_Knight/"},
+		"gog game":             {domain.StorefrontGOG, "https://www.gog.com/en/game/hollow_knight"},
+		"epic product":         {domain.StorefrontEpic, "https://store.epicgames.com/p/balatro-f56b77"},
+		"query string":         {domain.StorefrontSteam, "https://store.steampowered.com/app/1?l=brazilian"},
+		"mixed-case host":      {domain.StorefrontSteam, "https://Store.SteamPowered.com/app/1"},
+		"dots inside segment":  {domain.StorefrontGOG, "https://www.gog.com/en/game/a..b"},
+		"leading-dot segment":  {domain.StorefrontGOG, "https://www.gog.com/en/game/.hidden"},
+		"triple-dot segment":   {domain.StorefrontGOG, "https://www.gog.com/en/game/..."},
+		"double-encoded dots":  {domain.StorefrontGOG, "https://www.gog.com/en/game/%252e%252e"},
+		"encoded inner dot":    {domain.StorefrontEpic, "https://store.epicgames.com/p/a%2eb"},
+		"uppercase https":      {domain.StorefrontEpic, "HTTPS://store.epicgames.com/p/balatro"},
+		"steam bundle":         {domain.StorefrontSteam, "https://store.steampowered.com/bundle/232/"},
+		"fragment after path":  {domain.StorefrontSteam, "https://store.steampowered.com/app/1#reviews"},
+		"epic bundles listing": {domain.StorefrontEpic, "https://store.epicgames.com/bundles/x"},
+		"exactly 2048 chars": {
+			domain.StorefrontSteam,
+			"https://store.steampowered.com/app/" + strings.Repeat("a", 2048-len("https://store.steampowered.com/app/")),
+		},
+	}
+	for name, tc := range accepted {
+		if !domain.ValidAllowlistedStoreURL(tc.storefront, tc.url) {
+			t.Errorf("%s: ValidAllowlistedStoreURL(%q, %q) = false, want true", name, tc.storefront, tc.url)
+		}
+	}
+
+	rejected := map[string]string{
+		"empty":                   "",
+		"http scheme":             "http://store.steampowered.com/app/1",
+		"bare host":               "https://store.steampowered.com",
+		"root path":               "https://store.steampowered.com/",
+		"root path with query":    "https://store.steampowered.com/?x=1",
+		"spoofed suffix":          "https://store.steampowered.com.evil.com/app/1",
+		"trailing-dot host":       "https://store.steampowered.com./app/1",
+		"userinfo":                "https://u:p@store.steampowered.com/app/1",
+		"explicit port":           "https://store.steampowered.com:443/app/1",
+		"empty port":              "https://store.steampowered.com:/app/1",
+		"dot segment":             "https://store.steampowered.com/app/./1",
+		"dot-dot segment":         "https://store.steampowered.com/app/../login",
+		"trailing dot-dot":        "https://store.steampowered.com/app/1/..",
+		"only dot-dot":            "https://store.steampowered.com/..",
+		"encoded dot-dot":         "https://store.steampowered.com/app/%2e%2e/login",
+		"mixed-case encoded dots": "https://store.steampowered.com/app/%2E%2e/login",
+		"encoded single dot":      "https://store.steampowered.com/app/%2e/1",
+		"half-encoded dot-dot":    "https://store.steampowered.com/app/.%2e/login",
+		"backslash dot-dot":       `https://store.steampowered.com/app\..\login`,
+		"encoded backslash":       "https://store.steampowered.com/app%5c..%5clogin",
+		"space":                   "https://store.steampowered.com/app/1 2",
+		"tab":                     "https://store.steampowered.com/app/1\t",
+		"non-ASCII":               "https://store.steampowered.com/app/caf\u00e9",
+		"DEL":                     "https://store.steampowered.com/app/1\x7f",
+		"too long":                "https://store.steampowered.com/app/" + strings.Repeat("a", 2048),
+		"opaque":                  "https:store.steampowered.com/app/1",
+		"relative":                "/app/1",
+		"malformed escape":        "https://store.steampowered.com/app/%zz",
+		"trailing percent":        "https://store.steampowered.com/app/1%",
+		"truncated percent":       "https://store.steampowered.com/app/1%2",
+		"malformed query escape":  "https://store.steampowered.com/app/1?q=%zz",
+	}
+	for name, raw := range rejected {
+		if domain.ValidAllowlistedStoreURL(domain.StorefrontSteam, raw) {
+			t.Errorf("%s: ValidAllowlistedStoreURL(steam, %q) = true, want false", name, raw)
+		}
+	}
+	if domain.ValidAllowlistedStoreURL("itch", "https://itch.io/x") {
+		t.Error(`ValidAllowlistedStoreURL("itch", ...) = true, want false`)
+	}
+}

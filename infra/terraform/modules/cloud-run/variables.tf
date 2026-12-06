@@ -181,16 +181,18 @@ variable "n8n_sa_email" {
 }
 
 variable "n8n_image" {
-  description = "Pinned upstream n8n image owned by Terraform (research.md R-006). Floating tags such as latest are rejected."
+  description = "Pinned upstream n8n image (3.x or later) owned by Terraform (research.md R-006). Floating tags such as latest are rejected."
   type        = string
   default     = "docker.io/n8nio/n8n:3.4.4"
   nullable    = false
 
   validation {
     # A pinned MAJOR.MINOR.PATCH tag (optionally with a suffix such as -debian): untagged images,
-    # latest, stable, beta and next would make revisions non-reproducible.
-    condition     = can(regex("^[a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)+:[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.]+)?$", var.n8n_image))
-    error_message = "n8n_image must be pinned to a MAJOR.MINOR.PATCH tag (e.g. docker.io/n8nio/n8n:3.4.4); untagged and floating tags such as :latest are rejected."
+    # latest, stable, beta and next would make revisions non-reproducible. MAJOR must be >= 3:
+    # this module sets N8N_WEBHOOK_URL (1.x reads only WEBHOOK_URL) and relies on the 3.x
+    # /healthz/readiness fullyReady semantics (research.md R-005, R-006).
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)+:([3-9]|[1-9][0-9]+)[.][0-9]+[.][0-9]+(-[A-Za-z0-9.]+)?$", var.n8n_image))
+    error_message = "n8n_image must be pinned to a MAJOR.MINOR.PATCH tag with MAJOR >= 3 (e.g. docker.io/n8nio/n8n:3.4.4); untagged images, floating tags such as :latest and 1.x/2.x images are rejected."
   }
 }
 
