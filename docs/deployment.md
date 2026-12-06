@@ -218,11 +218,12 @@ curl -fsS "$N8N_URI/healthz/readiness"    # {"status":"ok"}
 Then import and smoke-test the n8n workflows as described in [n8n alert workflow](n8n.md#n8n-alert-workflow)
 and [n8n Telegram command bot](n8n.md#n8n-telegram-command-bot).
 
-A healthy deployment looks like this in the Cloud Run console: the `collector-go` and
-`analytics-py` services in `us-central1`, scaling between bursts over the last 7 days (captured
-before n8n moved to Cloud Run).
+A healthy deployment looks like this in the Cloud Run console: the `n8n`, `analytics-py` and
+`collector-go` services in `us-central1`, scaling between bursts over the last 7 days. The
+`n8n-import-test` entry in the chart legend is a temporary service from the n8n image-import
+test, deleted afterwards.
 
-![Cloud Run overview with analytics-py and collector-go healthy in us-central1](assets/cloud-run-services.png)
+![Cloud Run overview with n8n, analytics-py and collector-go healthy in us-central1](assets/cloud-run-services.png)
 
 ### Adding n8n to an existing deployment
 
@@ -274,12 +275,21 @@ remove `N8N_SCHEDULER_ENABLED=false` from the module first and check the idle be
    echo "$N8N_MIRROR"
    ```
 
-   Scan the mirror before you use it, with the same gate CI applies to the service images:
-   `trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$N8N_MIRROR"`.
+   Scan the mirror before you use it, with the tiered gate of
+   [decision 11](decisions.md#11-the-n8n-image-is-an-upstream-mirror-with-a-tiered-trivy-gate).
+   Fixable CRITICAL findings block the upgrade:
+   `trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed "$N8N_MIRROR"` (override only in a
+   documented emergency where the new release strictly reduces exposure). Then list the
+   fixable HIGH findings for triage:
+   `trivy image --severity HIGH,CRITICAL --ignore-unfixed "$N8N_MIRROR"`. They do not block when
+   they all come from the upstream image, the release does not regress the running one, and the
+   compensating controls still hold. Record the new counts in decision 11 when the accepted
+   baseline changes.
 
    Set `n8n_image` in `n8n.auto.tfvars` to the printed mirror. The module sets the webhook base URL
    in `N8N_WEBHOOK_URL`, which n8n 3.x reads. n8n 1.x reads only `WEBHOOK_URL` and would fall back
-   to `https://<host>:5678/`, so do not run the current module with a 1.x image. A first
+   to `https://<host>:5678/`, so do not run the current module with a 1.x image (the `n8n_image`
+   validation rejects images older than 3.x). A first
    deployment hits the same import error at Step 5: create the repository first
    (`terraform apply ... -target=module.cloud_run.google_artifact_registry_repository.images`) and
    push the mirror before Step 5.

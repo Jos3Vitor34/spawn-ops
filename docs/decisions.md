@@ -209,3 +209,40 @@ storefronts are now `steam`, `gog` and `epic`.
 **Trade-off accepted.** There is no Brazilian-only storefront in the comparison. Bringing Nuuvem
 back means new research, a new spec and new code, not flipping a flag.
 [R-002 (Phase 2)](../specs/002-multistore-price-comparison/research.md#r-002-storefront-integration-strategy-steam-gog-nuuvem-epic-games-store)
+
+## 11. The n8n image is an upstream mirror with a tiered Trivy gate
+
+**Context.** SpawnOps builds `collector-go` and `analytics-py` itself, and `deploy.yml` blocks
+either image on any fixable HIGH or CRITICAL finding. n8n is different: production runs the
+official `n8nio/n8n` release, re-compressed to gzip only because Cloud Run cannot import its mixed
+gzip and zstd layers. SpawnOps cannot patch the Node.js and OS packages inside that image, and
+official releases ship with fixable HIGH findings.
+
+**Decision.** The operator scans the mirror before every n8n version bump. Fixable CRITICAL
+findings block the upgrade, except in a documented emergency where the new release strictly
+reduces exposure. Fixable HIGH findings are reported and triaged, and they do not block
+when all of them come from the upstream image, the new release does not regress the vulnerability
+profile of the running one, and the compensating controls still hold:
+- `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, and n8n runs only the two workflows versioned in this
+  repository, with no untrusted user code;
+- both webhooks authenticate every request (a Google OIDC token, or the Telegram secret header
+  plus the owner chat check);
+- the `sa-n8n` service account can read only its 2 secrets, and n8n has its own database.
+
+Terraform also rejects n8n images older than 3.x, because the module relies on 3.x behavior
+(`N8N_WEBHOOK_URL` and the readiness check that waits for the webhooks).
+
+Accepted baseline: 3.4.4 has 53 HIGH and 0 CRITICAL findings (scanned on 2026-12-05). The
+1.123.103 image it replaced had 108 HIGH and 12 CRITICAL. This entry is updated whenever the
+accepted baseline changes.
+
+**Rejected.**
+- Blocking n8n upgrades on any HIGH finding: production would stay on older, more vulnerable
+  releases.
+- Building n8n in CI from a custom Dockerfile: it adds CI minutes and deploy permissions on the
+  `n8n` service, and still inherits the upstream packages unless n8n is rebuilt from source.
+
+**Trade-off accepted.** The n8n service runs with known, triaged upstream HIGH findings instead of
+claiming a gate that the official image cannot pass. The first-party images keep the blocking
+HIGH/CRITICAL gate.
+[R-006 (n8n on Cloud Run)](../specs/003-n8n-cloud-run/research.md#r-006-container-image-management-gzip-mirror-vulnerability-policy--terraform-ownership)

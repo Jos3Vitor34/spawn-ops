@@ -99,10 +99,14 @@ no Pub/Sub.
 | Pub/Sub | tópico + DLQ + assinatura pull da DLQ | < 100 MB/mês | $0,00 (10 GB grátis) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0,00 |
 | Secret Manager | 5 versões de secret ativas | < 7.000 acessos/mês (secrets em variáveis de ambiente são lidos a cada início de instância) | $0,00 (6 versões e 10.000 acessos grátis) |
-| Artifact Registry | 2 imagens, mantém as 3 versões mais recentes | < 0,4 GB | $0,00 (0,5 GB grátis) |
+| Artifact Registry | 3 imagens (`collector-go`, `analytics-py` e o espelho do `n8n`), mantém as 3 versões mais recentes | ~0,9 GB em 2026-12-06, quando ainda guardava o espelho do n8n 1.123.103 (apagado no mesmo dia) | cobrado acima de 0,5 GB grátis |
 | Neon PostgreSQL 16 | free tier; `analytics-py` no endpoint `-pooler`, banco `n8n` no endpoint direto | ~35 MB mais um pequeno `price_search_cache` e o banco do n8n (execuções bem-sucedidas não são salvas), ~15–20 CU-h/mês | $0,00 (0,5 GB / 100 CU-h grátis) |
 | Contingência | logging / egress | mínimo | $0,00–1,50 |
 | **Total** | **scale-to-zero em tudo** | | **$0,00–1,50** |
+
+Medido: 1–6 de dezembro de 2026 custou R$ 2,49 bruto (R$ 1,93 de Cloud Run, R$ 0,56 de Artifact
+Registry), coberto pelo crédito de teste gratuito. Esse período incluiu o upgrade do n8n para a
+3.x. O ritmo de gasto fica acima da estimativa desta tabela e bem abaixo do teto de US$ 10.
 
 Proteções: todo serviço Cloud Run roda com `min-instances=0`. O `deploy.yml` falha se um deploy
 deixar o `collector-go` ou o `analytics-py` com mínimo diferente de zero, e o Terraform fixa o

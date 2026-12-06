@@ -97,10 +97,14 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | Pub/Sub | topic + DLQ + DLQ pull subscription | < 100 MB/month | $0.00 (10 GB free) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0.00 |
 | Secret Manager | 5 active secret versions | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
-| Artifact Registry | 2 images, keep the 3 latest versions | < 0.4 GB | $0.00 (0.5 GB free) |
+| Artifact Registry | 3 images (`collector-go`, `analytics-py` and the `n8n` mirror), keep the 3 latest versions | ~0.9 GB on 2026-12-06, while it still held the n8n 1.123.103 mirror (deleted that day) | billed above 0.5 GB free |
 | Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~15–20 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
 | **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
+
+Measured: 1–6 December 2026 cost R$ 2,49 gross (R$ 1,93 for Cloud Run, R$ 0,56 for Artifact
+Registry), covered by the free-trial credit. That period included the n8n 3.x upgrade. The run
+rate is above the estimate in this table and far below the US$ 10 ceiling.
 
 Guardrails: every Cloud Run service runs with `min-instances=0`. `deploy.yml` fails a deployment
 that leaves `collector-go` or `analytics-py` with a non-zero minimum, and Terraform pins `n8n` to

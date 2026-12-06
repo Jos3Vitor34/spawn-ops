@@ -76,14 +76,14 @@ for 20 minutes.
 - **Keyless security.** GitHub Actions deploys through Workload Identity Federation (no service
   account keys). Internal endpoints require Cloud Run IAM or verified OIDC, secrets live in Secret
   Manager, and store URLs pass a strict host allowlist.
-- **FinOps by design.** Everything scales to zero (projected US$ 0.00–1.50/month), n8n included:
-  it runs on Cloud Run with request-based billing, woken by a Cloud Scheduler OIDC call or a
+- **FinOps by design.** Everything scales to zero, n8n included (see the measured bill in
+  [Running cost](#running-cost)): it runs on Cloud Run with request-based billing, woken by a Cloud Scheduler OIDC call or a
   Telegram webhook. The deploy pipeline fails if `collector-go` or `analytics-py` is left with a
   non-zero minimum instance count, and Terraform pins n8n to 0.
-- **Quality gates.** The project was built test-first, with about 14k lines of tests for about
-  7.6k lines of service code. CI runs `go test -race`, `mypy --strict`, an 85% coverage gate, an
-  OpenAPI contract test that fails on any drift, and the govulncheck, pip-audit, gitleaks and
-  Trivy scanners.
+- **Quality gates.** The project was built test-first, with about 15k lines of tests for about
+  7.8k lines of service code. CI runs `go test -race`, `mypy --strict`, an 85% coverage gate, an
+  OpenAPI contract test that fails on any drift, Terraform module tests (`terraform test`), and
+  the govulncheck, pip-audit, gitleaks and Trivy scanners.
 
 ## Architecture
 
@@ -111,29 +111,31 @@ flowchart TD
 How the boundaries, invariants, costs and security model fit together:
 [docs/architecture.md](docs/architecture.md).
 
-![A successful run of the deal-alert-dispatcher workflow in n8n](docs/assets/n8n-dispatcher.png)
+![The deal-alert-dispatcher workflow in the n8n editor: webhook, Google OIDC verification, a 401 branch, then a paced loop that sends each delivery to Discord or Telegram and reports its status](docs/assets/n8n-deal-alert-dispatcher.png)
 
-<sub>A real `deal-alert-dispatcher` run on 2026-12-02: 14 pending alerts became 28 deliveries, sent
-one per second to Discord and Telegram and acknowledged per channel, in 1 min 12 s.</sub>
+![The telegram-command-bot workflow in the n8n editor: webhook, owner chat check, then /price to the comparison API or /watch to the catalog, and a Telegram reply](docs/assets/n8n-telegram-command-bot.png)
+
+<sub>The two production workflows in n8n 3.x on Cloud Run. `deal-alert-dispatcher` (top) runs only
+for a Cloud Scheduler call with a verified Google OIDC token, sends each pending delivery to
+Discord or Telegram one per second and acknowledges it per channel. `telegram-command-bot`
+(bottom) answers only the owner's chat: `/price` queries the comparison API and `/watch` adds a
+game to the catalog.</sub>
 
 ## Running cost
 
-The production bill for 1–2 December 2026 came to R$ 0,04 gross. That covers both services
-deployed, the scheduled collection every 6 hours, on-demand comparisons and the n8n smoke test.
-The account's free-trial credit covered it, so the net cost was R$ 0,00. A monthly budget of
-R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Moving n8n to Cloud Run adds no fixed
-cost: 120 dispatch runs a month (15 minutes after each collection) plus Telegram commands stay
-within the Cloud Run free tier, and its database shares the existing Neon free tier (per-component estimate in
-[docs/architecture.md](docs/architecture.md#finops-serverless-under-us-10month)). Credits are excluded, so the free-trial
-credit cannot hide real usage. Terraform manages the budget as `google_billing_budget` in
-[`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
+The production bill for 1–6 December 2026 came to R$ 2,49 gross: R$ 1,93 for Cloud Run and
+R$ 0,56 for Artifact Registry. That covers everything that ran in those six days: the three Cloud Run services (`collector-go`, `analytics-py` and n8n), the
+scheduled collection every 6 hours, on-demand comparisons, alert dispatch and the n8n 3.x upgrade.
+The account's free-trial credit covered it, so the net cost was R$ 0,00. n8n adds no always-on
+cost: it is billed only while it handles a Cloud Scheduler dispatch (15 minutes after each
+collection, 120 a month) or a Telegram command, and its database shares the existing Neon free
+tier (per-component estimate in
+[docs/architecture.md](docs/architecture.md#finops-serverless-under-us-10month)). A monthly
+budget of R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Credits are excluded, so the
+free-trial credit cannot hide real usage. Terraform manages the budget as `google_billing_budget`
+in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/assets/gcp-billing.png" alt="Google Cloud billing overview: R$ 0,04 cost offset by R$ 0,04 credit, R$ 0,00 total" width="420"></td>
-    <td align="center"><img src="docs/assets/gcp-budget.png" alt="Monthly budget spawn-ops-limite-mensal at R$ 0,00 of R$ 60,00 with alerts at 50%, 90% and 100%" width="420"></td>
-  </tr>
-</table>
+<p align="center"><img src="docs/assets/gcp-billing.png" alt="Google Cloud billing overview for 1–6 December 2026: R$ 2,49 cost offset by R$ 2,49 credit, R$ 0,00 total" width="420"></p>
 
 ## Tech stack
 
@@ -145,11 +147,11 @@ credit cannot hide real usage. Terraform manages the budget as `google_billing_b
 | Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |
 | Messaging | Google Cloud Pub/Sub (OIDC push subscription, dead-letter topic) |
 | Cloud (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
-| Automation and notifications | n8n on Cloud Run (pinned upstream image, webhook-triggered workflows), Discord, Telegram Bot API |
+| Automation and notifications | n8n 3.x on Cloud Run (official image mirrored to Artifact Registry and gated by Trivy, webhook-triggered workflows), Discord, Telegram Bot API |
 | Infrastructure as Code | Terraform ≥ 1.9 (`google` provider `~> 8.12`), reusable modules |
 | Containers | Docker multi-stage builds (distroless non-root image for Go, `python:3.12-slim` for Python), Docker Compose for local development (PostgreSQL + Pub/Sub emulator) |
 | CI/CD | GitHub Actions (keyless deploy through WIF), uv (Python dependency management) |
-| Testing and quality | pytest, pytest-asyncio, pytest-cov (≥ 85% coverage), `go test -race`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
+| Testing and quality | pytest, pytest-asyncio, pytest-cov (≥ 85% coverage), `go test -race`, `terraform test`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
 | Security scanning | govulncheck, pip-audit, gitleaks, Trivy (filesystem, IaC and container images) |
 | Process | Spec-driven development ([Spec Kit](https://github.com/github/spec-kit)), TDD, Conventional Commits |
 
@@ -161,7 +163,7 @@ in `go.sum`).
 ## Repository layout
 
 ```text
-services/collector-go/     Go collector (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher})
+services/collector-go/     Go collector (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher,search})
 services/analytics-py/     FastAPI service (src/spawnops_analytics/{api,core,db,schemas,services}, alembic/, tests/)
 workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (both ship unpublished)
 infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler} + environments/prod
@@ -187,12 +189,32 @@ the migrations, start both services, trigger a collection and run the quality ga
 | Guide | Contents |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Data flow, polyglot boundaries, financial invariants, FinOps budget, security model |
-| [Engineering decisions](docs/decisions.md) | Ten trade-offs (context, decision, rejected options, cost accepted) with links to the research records |
+| [Engineering decisions](docs/decisions.md) | Eleven trade-offs (context, decision, rejected options, cost accepted) with links to the research records |
 | [API](docs/api.md) | Endpoints and auth, store URL allowlist, delivery retries, multi-store comparison |
 | [Local development](docs/local-development.md) | Environment, running both services, quality gates |
 | [n8n workflows](docs/n8n.md) | n8n on Cloud Run, alert dispatcher, Telegram command bot, webhook registration and smoke tests |
 | [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification |
 | [Security policy](SECURITY.md) | How to report a vulnerability |
+
+## Lessons from production
+
+Running the stack in production surfaced problems that the test suites could not:
+
+- **Cloud Run could not import the official n8n image.** Its layers mix gzip and zstd
+  compression, and the deploy failed with `ContainerImageImportFailed`. Production runs a
+  gzip-recompressed mirror in Artifact Registry instead. The upstream image ships with HIGH
+  findings that SpawnOps cannot patch, so the mirror has its own tiered Trivy gate
+  ([decision 11](docs/decisions.md#11-the-n8n-image-is-an-upstream-mirror-with-a-tiered-trivy-gate)).
+- **Scale-to-zero starved n8n's database pool.** With CPU allocated only during requests, n8n
+  3.x background jobs exhausted the default connection pool while the CPU was throttled, and
+  webhooks answered HTTP 503 `Database is not ready`. A larger pool with longer timeouts
+  ([#24](https://github.com/Jos3Vitor34/spawn-ops/pull/24)) and turning off n8n's built-in scheduler, unused because Cloud Scheduler
+  triggers the workflows ([#25](https://github.com/Jos3Vitor34/spawn-ops/pull/25)), removed the errors. Always-allocated CPU would also
+  have fixed it, and was rejected on cost.
+- **A cheap trigger kept the database awake.** Each n8n wake-up keeps Neon's compute active for
+  about 20 minutes, so a dispatch every 30 minutes kept it active most of the day. The dispatcher
+  now runs 15 minutes after each collection (about 10 compute-hours a month), and Terraform can
+  pause it with one variable ([#26](https://github.com/Jos3Vitor34/spawn-ops/pull/26)).
 
 ## Known limitations
 
@@ -222,6 +244,12 @@ Phase 1 are in [`specs/001-game-price-radar/`](specs/001-game-price-radar/), for
 serverless n8n in [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/): spec, plan, research
 decisions, data model (where there is one), contracts, tasks and quickstart. The governing rules are in the
 project constitution, [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
+
+The code was written with AI coding agents inside this process. One agent (Antigravity) drafts the
+Spec Kit artifacts, and another (Claude Code) implements the approved tasks test-first and runs the
+quality gates. I set the requirements, approve each design, merge every pull request after green
+CI and operate production. The agents' instructions are versioned in [`GEMINI.md`](GEMINI.md) and
+[`CLAUDE.md`](CLAUDE.md).
 
 ## License
 
