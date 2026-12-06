@@ -147,7 +147,7 @@ in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/
 | Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |
 | Messaging | Google Cloud Pub/Sub (OIDC push subscription, dead-letter topic) |
 | Cloud (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
-| Automation and notifications | n8n 3.x on Cloud Run (official image mirrored to Artifact Registry and gated by Trivy, webhook-triggered workflows), Discord, Telegram Bot API |
+| Automation and notifications | n8n 3.x on Cloud Run (official image mirrored to Artifact Registry and scanned with Trivy before each upgrade, webhook-triggered workflows), Discord, Telegram Bot API |
 | Infrastructure as Code | Terraform ≥ 1.9 (`google` provider `~> 8.12`), reusable modules |
 | Containers | Docker multi-stage builds (distroless non-root image for Go, `python:3.12-slim` for Python), Docker Compose for local development (PostgreSQL + Pub/Sub emulator) |
 | CI/CD | GitHub Actions (keyless deploy through WIF), uv (Python dependency management) |
@@ -208,7 +208,7 @@ Running the stack in production surfaced problems that the test suites could not
 - **Scale-to-zero starved n8n's database pool.** With CPU allocated only during requests, n8n
   3.x background jobs exhausted the default connection pool while the CPU was throttled, and
   webhooks answered HTTP 503 `Database is not ready`. A larger pool with longer timeouts
-  ([#24](https://github.com/Jos3Vitor34/spawn-ops/pull/24)) and turning off n8n's built-in scheduler, unused because Cloud Scheduler
+  ([#24](https://github.com/Jos3Vitor34/spawn-ops/pull/24)) and turning off n8n's durable scheduler, unused because Cloud Scheduler
   triggers the workflows ([#25](https://github.com/Jos3Vitor34/spawn-ops/pull/25)), removed the errors. Always-allocated CPU would also
   have fixed it, and was rejected on cost.
 - **A cheap trigger kept the database awake.** Each n8n wake-up keeps Neon's compute active for

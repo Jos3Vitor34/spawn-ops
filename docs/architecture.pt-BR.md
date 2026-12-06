@@ -46,10 +46,11 @@ Bot API do Telegram (header secret)            │
 por HTTP. Quando o catálogo muda, o `analytics-py` exporta `active-listings.json` para o GCS, e o
 coletor lê esse manifesto no início de cada ciclo.
 
-**O n8n também escala até zero (003).** O serviço Cloud Run `n8n` roda a imagem oficial fixada com
+**O n8n também escala até zero (003).** O serviço Cloud Run `n8n` roda um espelho fixado da imagem oficial
+no Artifact Registry ([decisão 11](decisions.pt-BR.md#11-a-imagem-do-n8n-é-um-espelho-da-oficial-com-um-gate-do-trivy-em-camadas)) com
 `min=0`, `max=1` (o n8n guarda estado em processo e não tem broker de fila, então uma única
 instância evita split brain) e cobrança por requisição (`cpu_idle = true`). Como uma instância
-parada não recebe CPU, nada dentro do n8n roda por timer. O Cloud Scheduler chama o webhook do
+parada quase não recebe CPU, nenhum workflow depende dos timers do próprio n8n. O Cloud Scheduler chama o webhook do
 dispatcher 15 minutos depois de cada coleta (`15 */6 * * *`) com um token OIDC, e o Telegram chama o webhook do bot. Os dois
 workflows respondem por um nó Respond to Webhook só depois de terminar o trabalho, então o Cloud Run
 mantém a CPU alocada durante toda a execução. Um startup probe em `/healthz/readiness` segura a
@@ -90,7 +91,7 @@ no Pub/Sub.
 
 ## FinOps: serverless abaixo de US$ 10/mês
 
-| Componente | Configuração | Uso esperado | Custo est. (USD/mês) |
+| Componente | Configuração | Uso esperado | Custo est. em regime (USD/mês) |
 | --- | --- | --- | --- |
 | Cloud Run `collector-go` | min 0, max 2, concurrency 8, timeout 630s, 256Mi, 1 vCPU | 120 execuções/mês × ~30s + buscas sob demanda em cache miss | $0,00 (free tier) |
 | Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU | ~2.500–5.000 requisições/mês (inclui o polling do n8n depois de cada coleta e os comandos `/price`) | $0,00 (free tier) |
@@ -99,14 +100,17 @@ no Pub/Sub.
 | Pub/Sub | tópico + DLQ + assinatura pull da DLQ | < 100 MB/mês | $0,00 (10 GB grátis) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0,00 |
 | Secret Manager | 5 versões de secret ativas | < 7.000 acessos/mês (secrets em variáveis de ambiente são lidos a cada início de instância) | $0,00 (6 versões e 10.000 acessos grátis) |
-| Artifact Registry | 3 imagens (`collector-go`, `analytics-py` e o espelho do `n8n`), mantém as 3 versões mais recentes | ~0,9 GB em 2026-12-06, quando ainda guardava o espelho do n8n 1.123.103 (apagado no mesmo dia) | cobrado acima de 0,5 GB grátis |
+| Artifact Registry | 3 imagens (`collector-go`, `analytics-py` e o espelho do `n8n`), mantém as 3 versões mais recentes | meta < 0,5 GB; ~0,9 GB em 2026-12-06, quando ainda guardava o espelho do n8n 1.123.103 (apagado no mesmo dia) | $0,00 abaixo do free tier de 0,5 GB |
 | Neon PostgreSQL 16 | free tier; `analytics-py` no endpoint `-pooler`, banco `n8n` no endpoint direto | ~35 MB mais um pequeno `price_search_cache` e o banco do n8n (execuções bem-sucedidas não são salvas), ~15–20 CU-h/mês | $0,00 (0,5 GB / 100 CU-h grátis) |
 | Contingência | logging / egress | mínimo | $0,00–1,50 |
 | **Total** | **scale-to-zero em tudo** | | **$0,00–1,50** |
 
-Medido: 1–6 de dezembro de 2026 custou R$ 2,49 bruto (R$ 1,93 de Cloud Run, R$ 0,56 de Artifact
-Registry), coberto pelo crédito de teste gratuito. Esse período incluiu o upgrade do n8n para a
-3.x. O ritmo de gasto fica acima da estimativa desta tabela e bem abaixo do teto de US$ 10.
+A tabela é a meta em regime. Medido: 1–6 de dezembro de 2026 custou R$ 2,49 bruto (R$ 1,93 de
+Cloud Run, R$ 0,56 de Artifact Registry), coberto pelo crédito de teste gratuito. Essa janela não
+foi de regime: incluiu o upgrade do n8n para a 3.x e seus redeploys, o dispatcher rodando a cada
+30 minutos até 2026-12-05 e um repositório do Artifact Registry acima do free tier. O ritmo de
+gasto dela, cerca de R$ 12/mês, fica acima da tabela e bem abaixo do teto de US$ 10. A estimativa
+será conferida com o primeiro mês inteiro no agendamento atual.
 
 Proteções: todo serviço Cloud Run roda com `min-instances=0`. O `deploy.yml` falha se um deploy
 deixar o `collector-go` ou o `analytics-py` com mínimo diferente de zero, e o Terraform fixa o

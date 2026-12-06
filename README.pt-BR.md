@@ -150,7 +150,7 @@ orçamento como `google_billing_budget` em
 | Dados | PostgreSQL 16 (Neon serverless em produção), Google Cloud Storage (manifesto do catálogo) |
 | Mensageria | Google Cloud Pub/Sub (assinatura push com OIDC, tópico de dead-letter) |
 | Nuvem (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
-| Automação e notificações | n8n 3.x no Cloud Run (imagem oficial espelhada no Artifact Registry e com gate do Trivy, workflows disparados por webhook), Discord, Telegram Bot API |
+| Automação e notificações | n8n 3.x no Cloud Run (imagem oficial espelhada no Artifact Registry e escaneada com o Trivy antes de cada upgrade, workflows disparados por webhook), Discord, Telegram Bot API |
 | Infraestrutura como código | Terraform ≥ 1.9 (provider `google` `~> 8.12`), módulos reutilizáveis |
 | Contêineres | Builds Docker multi-stage (imagem distroless não-root para Go, `python:3.12-slim` para Python), Docker Compose para desenvolvimento local (PostgreSQL + emulador do Pub/Sub) |
 | CI/CD | GitHub Actions (deploy sem chaves via WIF), uv (gerenciamento de dependências Python) |
@@ -211,7 +211,7 @@ Rodar a stack em produção revelou problemas que as suítes de teste não tinha
 - **O scale-to-zero esgotava o pool de banco do n8n.** Com CPU alocada só durante as
   requisições, os jobs em segundo plano do n8n 3.x esgotavam o pool de conexões padrão enquanto a
   CPU estava limitada, e os webhooks respondiam HTTP 503 `Database is not ready`. Um pool maior
-  com timeouts mais longos ([#24](https://github.com/Jos3Vitor34/spawn-ops/pull/24)) e o scheduler interno do n8n desligado, sem uso
+  com timeouts mais longos ([#24](https://github.com/Jos3Vitor34/spawn-ops/pull/24)) e o scheduler durável do n8n desligado, sem uso
   porque o Cloud Scheduler dispara os workflows ([#25](https://github.com/Jos3Vitor34/spawn-ops/pull/25)), acabaram com os erros. CPU
   sempre alocada também resolveria, e foi rejeitada pelo custo.
 - **Um gatilho barato mantinha o banco acordado.** Cada vez que o n8n acorda, o compute do Neon
