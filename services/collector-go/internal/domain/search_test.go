@@ -3,6 +3,8 @@ package domain_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -377,79 +379,64 @@ func TestSearchResultMarshalJSONDoesNotMutateResult(t *testing.T) {
 	}
 }
 
-// TestValidAllowlistedStoreURL mirrors analytics-py's is_allowlisted_store_url (002
-// data-model.md §4.B, research.md R-007): printable ASCII, exact host (case-insensitive), no
-// userinfo/port/trailing dot, a non-root product path, and no "." or ".." path segments, plain,
-// percent-encoded or "\"-separated.
+// TestValidAllowlistedStoreURL executes the shared R-007 / data-model.md §4.B fixture consumed by
+// both collector-go and analytics-py, plus dynamic max-length boundary checks.
 func TestValidAllowlistedStoreURL(t *testing.T) {
-	accepted := map[string]struct {
-		storefront domain.Storefront
-		url        string
-	}{
-		"steam app":            {domain.StorefrontSteam, "https://store.steampowered.com/app/367520/Hollow_Knight/"},
-		"gog game":             {domain.StorefrontGOG, "https://www.gog.com/en/game/hollow_knight"},
-		"epic product":         {domain.StorefrontEpic, "https://store.epicgames.com/p/balatro-f56b77"},
-		"query string":         {domain.StorefrontSteam, "https://store.steampowered.com/app/1?l=brazilian"},
-		"mixed-case host":      {domain.StorefrontSteam, "https://Store.SteamPowered.com/app/1"},
-		"dots inside segment":  {domain.StorefrontGOG, "https://www.gog.com/en/game/a..b"},
-		"leading-dot segment":  {domain.StorefrontGOG, "https://www.gog.com/en/game/.hidden"},
-		"triple-dot segment":   {domain.StorefrontGOG, "https://www.gog.com/en/game/..."},
-		"double-encoded dots":  {domain.StorefrontGOG, "https://www.gog.com/en/game/%252e%252e"},
-		"encoded inner dot":    {domain.StorefrontEpic, "https://store.epicgames.com/p/a%2eb"},
-		"uppercase https":      {domain.StorefrontEpic, "HTTPS://store.epicgames.com/p/balatro"},
-		"steam bundle":         {domain.StorefrontSteam, "https://store.steampowered.com/bundle/232/"},
-		"fragment after path":  {domain.StorefrontSteam, "https://store.steampowered.com/app/1#reviews"},
-		"epic bundles listing": {domain.StorefrontEpic, "https://store.epicgames.com/bundles/x"},
-		"exactly 2048 chars": {
-			domain.StorefrontSteam,
-			"https://store.steampowered.com/app/" + strings.Repeat("a", 2048-len("https://store.steampowered.com/app/")),
-		},
+	fixturePath := filepath.Join(
+		"..", "..", "..", "..", "specs", "002-multistore-price-comparison", "contracts",
+		"store-url-allowlist.cases.json",
+	)
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared allowlist fixture %s: %v", fixturePath, err)
 	}
-	for name, tc := range accepted {
-		if !domain.ValidAllowlistedStoreURL(tc.storefront, tc.url) {
-			t.Errorf("%s: ValidAllowlistedStoreURL(%q, %q) = false, want true", name, tc.storefront, tc.url)
-		}
+	var fixture struct {
+		Cases []struct {
+			Name       string `json:"name"`
+			Storefront string `json:"storefront"`
+			URL        string `json:"url"`
+			Valid      bool   `json:"valid"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal shared allowlist fixture: %v", err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("shared allowlist fixture contains no cases")
 	}
 
-	rejected := map[string]string{
-		"empty":                   "",
-		"http scheme":             "http://store.steampowered.com/app/1",
-		"bare host":               "https://store.steampowered.com",
-		"root path":               "https://store.steampowered.com/",
-		"root path with query":    "https://store.steampowered.com/?x=1",
-		"spoofed suffix":          "https://store.steampowered.com.evil.com/app/1",
-		"trailing-dot host":       "https://store.steampowered.com./app/1",
-		"userinfo":                "https://u:p@store.steampowered.com/app/1",
-		"explicit port":           "https://store.steampowered.com:443/app/1",
-		"empty port":              "https://store.steampowered.com:/app/1",
-		"dot segment":             "https://store.steampowered.com/app/./1",
-		"dot-dot segment":         "https://store.steampowered.com/app/../login",
-		"trailing dot-dot":        "https://store.steampowered.com/app/1/..",
-		"only dot-dot":            "https://store.steampowered.com/..",
-		"encoded dot-dot":         "https://store.steampowered.com/app/%2e%2e/login",
-		"mixed-case encoded dots": "https://store.steampowered.com/app/%2E%2e/login",
-		"encoded single dot":      "https://store.steampowered.com/app/%2e/1",
-		"half-encoded dot-dot":    "https://store.steampowered.com/app/.%2e/login",
-		"backslash dot-dot":       `https://store.steampowered.com/app\..\login`,
-		"encoded backslash":       "https://store.steampowered.com/app%5c..%5clogin",
-		"space":                   "https://store.steampowered.com/app/1 2",
-		"tab":                     "https://store.steampowered.com/app/1\t",
-		"non-ASCII":               "https://store.steampowered.com/app/caf\u00e9",
-		"DEL":                     "https://store.steampowered.com/app/1\x7f",
-		"too long":                "https://store.steampowered.com/app/" + strings.Repeat("a", 2048),
-		"opaque":                  "https:store.steampowered.com/app/1",
-		"relative":                "/app/1",
-		"malformed escape":        "https://store.steampowered.com/app/%zz",
-		"trailing percent":        "https://store.steampowered.com/app/1%",
-		"truncated percent":       "https://store.steampowered.com/app/1%2",
-		"malformed query escape":  "https://store.steampowered.com/app/1?q=%zz",
-	}
-	for name, raw := range rejected {
-		if domain.ValidAllowlistedStoreURL(domain.StorefrontSteam, raw) {
-			t.Errorf("%s: ValidAllowlistedStoreURL(steam, %q) = true, want false", name, raw)
+	seen := make(map[string]struct{}, len(fixture.Cases))
+	var validCount, invalidCount int
+	for _, tc := range fixture.Cases {
+		if tc.Name == "" {
+			t.Fatal("shared allowlist fixture case has empty name")
 		}
+		if _, dup := seen[tc.Name]; dup {
+			t.Fatalf("duplicate case name in shared allowlist fixture: %q", tc.Name)
+		}
+		seen[tc.Name] = struct{}{}
+		if tc.Valid {
+			validCount++
+		} else {
+			invalidCount++
+		}
+		t.Run(tc.Name, func(t *testing.T) {
+			got := domain.ValidAllowlistedStoreURL(domain.Storefront(tc.Storefront), tc.URL)
+			if got != tc.Valid {
+				t.Errorf("ValidAllowlistedStoreURL(%q, %q) = %v, want %v", tc.Storefront, tc.URL, got, tc.Valid)
+			}
+		})
 	}
-	if domain.ValidAllowlistedStoreURL("itch", "https://itch.io/x") {
-		t.Error(`ValidAllowlistedStoreURL("itch", ...) = true, want false`)
+	if validCount == 0 || invalidCount == 0 {
+		t.Fatalf("shared allowlist fixture must include both valid (%d) and invalid (%d) cases", validCount, invalidCount)
+	}
+
+	prefix := "https://store.steampowered.com/app/"
+	exactMax := prefix + strings.Repeat("a", 2048-len(prefix))
+	if !domain.ValidAllowlistedStoreURL(domain.StorefrontSteam, exactMax) {
+		t.Error("ValidAllowlistedStoreURL rejected URL of exact max length 2048")
+	}
+	if domain.ValidAllowlistedStoreURL(domain.StorefrontSteam, exactMax+"a") {
+		t.Error("ValidAllowlistedStoreURL accepted URL exceeding max length 2048")
 	}
 }
