@@ -156,16 +156,17 @@ This document resolves all technical unknowns and records the architectural, Fin
 
 ## R-007: Strict Per-Storefront HTTPS URL Allowlist (`FR-019`)
 
-- **Decision**: Enforce strict `store_url` validation in `services/analytics-py/src/spawnops_analytics/schemas/catalog.py` (Pydantic v2 model validator on `CreateListingRequest` and any future URL update path) and a shared helper `validate_store_url(storefront: StorefrontSlug, url: str) -> str`:
+- **Decision**: Enforce strict `store_url` validation in `services/analytics-py/src/spawnops_analytics/schemas/compare.py` (`is_allowlisted_store_url`, invoked by `CreateListingRequest`, `WatchListingRequest`, `CollectorSearchOffer`, and any future URL update path) and mirror the same rules defensively in `services/collector-go/internal/domain/` (`ValidAllowlistedStoreURL`):
+  - Printable non-whitespace ASCII only (`0x21..0x7e`) within the max URL length.
   - Scheme MUST be `https` (case-insensitive normalized to lowercase; `http://`, `javascript:`, `file://`, etc. rejected).
-  - Exact hostname match (`parsed.hostname`, lowercased, no userinfo/credentials, no non-default port) against:
+  - Exact hostname match (`parsed.netloc.lower() == host`, so userinfo/credentials, any explicit port, trailing dots, and spoofed prefixes/suffixes are rejected) against the active storefronts (Nuuvem removed in Phase 8, R-002):
     - `steam` → `store.steampowered.com`
     - `gog` → `www.gog.com`
-    - `nuuvem` → `www.nuuvem.com`
     - `epic` → `store.epicgames.com`
-  - Reject spoofed suffixes (`store.steampowered.com.evil.com`), missing paths, or mismatched storefront hosts with HTTP `422 Unprocessable Entity`.
+  - Path MUST be non-root (not `""` or `"/"`) and MUST NOT contain `.` or `..` dot-segments — whether literal, percent-encoded (`%2e`, `%2e%2e`), or separated by `\` (checking segments after percent-decoding and replacing `\` with `/`).
+  - Reject spoofed suffixes (`store.steampowered.com.evil.com`), missing/root paths, dot-segment traversals, or mismatched storefront hosts with HTTP `422 Unprocessable Entity`.
 - **Rationale**:
-  - Closes the deferred CR-003 security item cleanly at the schema boundary before any DB write or GCS manifest export.
+  - Closes the deferred CR-003 security item cleanly at the schema boundary before any DB write or GCS manifest export, prevents path-normalization escapes outside product pages, and keeps Go and Python allowlist validators in strict parity.
 
 ---
 
