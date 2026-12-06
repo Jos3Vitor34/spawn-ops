@@ -7,7 +7,7 @@
 - **Decision**: Deploy `n8n` on Google Cloud Run v2 with `min_instance_count = 0`, `max_instance_count = 1`, `cpu = "1"`, `memory = "1Gi"`, `cpu_idle = true` (request-based billing), `startup_cpu_boost = true`, and `timeout = "360s"`.
 - **Rationale**:
   - Request-based billing (`cpu_idle = true`) charges only while an HTTP request is actively being served.
-  - With 4 scheduled alert-dispatch runs/day (`15 */6 * * *`, 15 minutes after each 6-hourly collection cycle) taking ~15–30 s each plus occasional interactive Telegram commands, monthly compute is ~2,000–4,000 vCPU-seconds and ~2,000–4,000 GiB-seconds — well within Cloud Run's monthly Always Free tier (180,000 vCPU-s, 360,000 GiB-s, 2M requests), yielding **US$ 0.00/month** marginal Cloud Run cost.
+  - With 4 scheduled alert-dispatch runs/day (`15 */6 * * *`, 15 minutes after each 6-hourly collection cycle) — each starting from cold (~95 s measured in production plus execution time) — plus occasional interactive Telegram commands, monthly compute is ~15,000 vCPU-seconds and ~15,000 GiB-seconds — well within Cloud Run's monthly Always Free tier (180,000 vCPU-s, 360,000 GiB-s, 2M requests), yielding **US$ 0.00/month** marginal Cloud Run cost.
   - `max_instance_count = 1` prevents split-brain internal n8n state without needing a Redis queue broker.
   - `1Gi` RAM avoids Node.js/n8n OOM kills during cold start and workflow execution (512 MiB is insufficient for n8n + PostgreSQL migrations on startup).
   - `startup_cpu_boost = true` reduces cold-start latency during container boot.
