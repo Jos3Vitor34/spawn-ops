@@ -37,7 +37,7 @@ nunca os dispararia. Cada workflow começa por um webhook:
 
 | Workflow | Webhook | Quem chama | Autenticação |
 | --- | --- | --- | --- |
-| `deal-alert-dispatcher.json` | `POST /webhook/spawnops-dispatch-alerts` | Job `n8n-dispatch-alerts` do Cloud Scheduler, a cada 30 minutos | ID token OIDC do Google da `sa-scheduler`, verificado dentro do workflow (HTTP 401 caso contrário) |
+| `deal-alert-dispatcher.json` | `POST /webhook/spawnops-dispatch-alerts` | Job `n8n-dispatch-alerts` do Cloud Scheduler, 15 minutos depois de cada coleta (`15 */6 * * *`) | ID token OIDC do Google da `sa-scheduler`, verificado dentro do workflow (HTTP 401 caso contrário) |
 | `telegram-command-bot.json` | `POST /webhook/spawnops-telegram-bot` | Bot API do Telegram | Header `X-Telegram-Bot-Api-Secret-Token` verificado pelo n8n (HTTP 403 caso contrário), depois o filtro do chat do dono |
 
 Os dois webhooks respondem por um nó **Respond to Webhook** em todos os caminhos, e só depois de
@@ -51,7 +51,7 @@ determinística: `https://n8n-<project_number>.<region>.run.app`.
 
 `workflows/n8n/deal-alert-dispatcher.json` vem **não publicado**. Cada execução:
 
-1. começa quando o Cloud Scheduler (`n8n-dispatch-alerts`, a cada **30 minutos**, sem retentativas,
+1. começa quando o Cloud Scheduler (`n8n-dispatch-alerts`, às **00:15, 06:15, 12:15 e 18:15 UTC**, sem retentativas,
    prazo de 330 s por tentativa) chama o webhook com um ID token OIDC do Google. Os nós
    **Extract bearer token**, **Verify Google OIDC token** (`tokeninfo` do Google) e
    **Validate OIDC claims** falham de forma segura, a menos que o emissor seja o Google, o `aud` seja igual
@@ -80,8 +80,13 @@ determinística: `https://n8n-<project_number>.<region>.run.app`.
 
 O timeout de execução é de 300 s, dentro do prazo de 330 s do Scheduler e do timeout de
 requisição de 360 s do Cloud Run. Com os canais saudáveis, um lote cheio (20 alertas × 2 canais
-com a pausa) leva cerca de 1–2 minutos. Uma queda de preço qualificada é notificada em até cerca
-de 30 minutos após a coleta (SC-005).
+com a pausa) leva cerca de 1–2 minutos. Uma queda de preço qualificada encontrada por uma coleta é
+notificada cerca de 15–20 minutos depois. O que a execução deixar para trás (uma entrega em backoff
+de retentativa, ou alertas além do `limit=20`) espera a próxima execução, 6 horas depois. O despacho
+roda só 4 vezes por dia porque cada execução acorda o n8n, que mantém o Neon ativo por cerca de 20
+minutos; defina `n8n_dispatch_paused = true` no Terraform para pausá-lo (por exemplo, quando o free
+tier do Neon estiver perto do limite). Os alertas pendentes esperam em `/api/v1/alerts/pending` e
+saem na primeira execução depois que ele for retomado.
 
 ### Importação e configuração
 
@@ -101,8 +106,8 @@ de 30 minutos após a coleta (SC-005).
    campos de OIDC estarem preenchidos.
 4. Abra cada nó de envio/report e confirme que ele aponta para a credencial correspondente.
 
-Enquanto este workflow não estiver publicado, o job do Scheduler recebe HTTP 404 do n8n a cada 30
-minutos. Isso é inofensivo: o job não tem retentativas, e nada mais acontece.
+Enquanto este workflow não estiver publicado, o job do Scheduler recebe HTTP 404 do n8n em toda
+execução. Isso é inofensivo: o job não tem retentativas, e nada mais acontece.
 
 ### Smoke test ao vivo antes de confiar nos alertas (obrigatório)
 

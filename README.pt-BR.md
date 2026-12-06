@@ -98,7 +98,7 @@ flowchart TD
     TOPIC -.->|após 5 tentativas com falha| DLQ[["raw-game-prices-dlq"]]
     ANA --> NEON[("Neon serverless<br/>PostgreSQL 16")]
     ANA -->|exporta após escritas no catálogo| GCS
-    DSCHED["Cloud Scheduler<br/>*/30 * * * * (OIDC)"] -->|POST /webhook/spawnops-dispatch-alerts| N8N
+    DSCHED["Cloud Scheduler<br/>15 */6 * * * (OIDC)"] -->|POST /webhook/spawnops-dispatch-alerts| N8N
     N8N["n8n no Cloud Run (min=0, max=1)<br/>deal-alert-dispatcher"] -->|"GET /api/v1/alerts/pending"| ANA
     N8N -->|"1 entrega/s"| DISCORD["Discord"]
     N8N -->|"1 entrega/s"| TELEGRAM["Telegram"]
@@ -123,8 +123,8 @@ A fatura de produção de 1–2 de dezembro de 2026 ficou em R$ 0,04 bruto. Isso
 serviços no ar, a coleta agendada a cada 6 horas, as comparações sob demanda e o smoke test do n8n.
 O crédito de teste gratuito da conta cobriu esse valor, então o custo líquido foi R$ 0,00. Um
 orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto bruto. Levar o n8n para o
-Cloud Run não acrescenta custo fixo: 1.440 execuções de despacho por mês mais os comandos do
-Telegram cabem no free tier do Cloud Run, e o banco dele divide o free tier do Neon que já existia
+Cloud Run não acrescenta custo fixo: 120 execuções de despacho por mês (15 minutos depois de cada
+coleta) mais os comandos do Telegram cabem no free tier do Cloud Run, e o banco dele divide o free tier do Neon que já existia
 (estimativa por componente em
 [docs/architecture.pt-BR.md](docs/architecture.pt-BR.md#finops-serverless-abaixo-de-us-10mês)). Os créditos ficam de
 fora, então o crédito de teste gratuito não esconde o uso real. O Terraform gerencia o orçamento

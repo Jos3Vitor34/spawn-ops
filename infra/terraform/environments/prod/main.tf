@@ -176,6 +176,7 @@ module "scheduler" {
   # 003: the n8n alert dispatch job (OIDC audience = deterministic n8n URL).
   n8n_uri               = module.cloud_run.n8n_uri
   n8n_dispatch_schedule = var.n8n_dispatch_schedule
+  n8n_dispatch_paused   = var.n8n_dispatch_paused
   # Cross-checked there: the request timeout must cover the dispatch attempt deadline (R-005).
   n8n_request_timeout_seconds = module.cloud_run.n8n_request_timeout_seconds
 

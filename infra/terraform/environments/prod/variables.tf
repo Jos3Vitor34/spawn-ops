@@ -166,7 +166,13 @@ variable "n8n_request_timeout_seconds" {
 }
 
 variable "n8n_dispatch_schedule" {
-  description = "Cron schedule of the n8n alert dispatch job; null keeps the scheduler module default (every 30 minutes)."
+  description = "Cron schedule of the n8n alert dispatch job; null keeps the scheduler module default (15 */6 * * *, 15 minutes after each collection)."
   type        = string
+  default     = null
+}
+
+variable "n8n_dispatch_paused" {
+  description = "Pauses the n8n alert dispatch job; null keeps the scheduler module default (false, enabled)."
+  type        = bool
   default     = null
 }

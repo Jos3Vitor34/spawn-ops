@@ -172,7 +172,7 @@ concorrentes.
 
 ## 9. O estado das entregas fica no PostgreSQL, e o n8n não guarda estado
 
-**Contexto.** O n8n roda a cada 30 minutos e não guarda memória entre execuções, e um canal que
+**Contexto.** O n8n roda 15 minutos depois de cada coleta (a cada 6 horas) e não guarda memória entre execuções, e um canal que
 falha sempre não pode bloquear alertas mais novos.
 
 **Decisão.** Cada canal confirma a sua entrega de volta à API. Uma falha agenda `next_retry_at`
@@ -184,8 +184,9 @@ um `message_id`. O texto de erro é sanitizado porque o `last_error` é de leitu
 **Rejeitado.** Guardar o estado das novas tentativas dentro do n8n, que não é durável nem
 consultável.
 
-**Trade-off aceito.** A latência de entrega é limitada pelo intervalo de polling (cerca de 30
-minutos), não é em tempo real.
+**Trade-off aceito.** A latência de entrega é limitada pelo agendamento do despacho, não é em tempo
+real: um alerta novo sai cerca de 15–20 minutos depois da coleta dele, e uma retentativa espera a
+próxima execução, 6 horas depois (o despacho roda 4 vezes por dia para manter o Neon no free tier).
 [R-006 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-006-delivery-retry-backoff-dead_letter-terminal-status--telegram-verification-fr-015fr-018)
 
 ## 10. As lojas são integradas por endpoints JSON públicos, e a Nuuvem saiu do escopo
