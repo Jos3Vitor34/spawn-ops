@@ -9,7 +9,7 @@ Every specification, plan, contract, and review MUST include an explicit complia
 
 ## Project Status & Active Feature
 
-_Last updated: 2026-12-05._
+_Last updated: 2026-12-06._
 
 - **Stage:** All three Spec Kit features (`001`, `002` including Phase 8, and `003`) plus post-release hardening and the n8n `3.4.4` upgrade (`PR #1`–`PR #23`) are **merged into `main` and LIVE in production** on GCP.
   - **Phase 1 (`001-game-price-radar`, `T001`–`T066`, 66/66 tasks):** Merged into `main` (`PR #1`) + post-smoke hardening (`PR #2`).
@@ -21,6 +21,7 @@ _Last updated: 2026-12-05._
     - **Dispatcher Ack Check Fix (`PR #21`, `953357d`):** Added pre-response `Ack check` on `Loop over deliveries` done output so `deal-alert-dispatcher.json` fails with HTTP `500` (sanitized error) instead of `200 OK` if any `Report delivery status` call fails (`003 contracts/n8n-webhooks.md` §1).
     - **n8n 3.4.4 Upgrade (`PR #22`, `PR #23`, rolled out 2026-12-05):** Bumped Terraform `n8n_image` default from `1.123.103` to `3.4.4` (gzip-recompressed Artifact Registry mirror in prod, R-006), replaced deprecated `WEBHOOK_URL` with `N8N_WEBHOOK_URL` (`FR-004`, not compatible with n8n 1.x), raised `/healthz/readiness` `failure_threshold` to `46` (~240 s startup budget for single-transaction major-version migrations, R-005), kept Neon PG 16 under 3.x compatibility support with PG 17 recommended for future upgrades (R-005), and deferred external `n8nio/runners` sidecar until n8n removes internal task-runner mode (R-007).
     - **Post-Upgrade Idle DB Pool, Ping & Scheduler Tuning (`R-005` updated 2026-12-05):** Rolled out `DB_POSTGRESDB_POOL_SIZE=10`, `DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT=900000`, and `DB_PING_TIMEOUT_MS=30000` (`n8n-00006-cwj`), which still left a ~3–8 min post-cold-start `503` window in production; approved activating `N8N_SCHEDULER_ENABLED=false` (Terraform rollout & live cold-start window verification pending) with a mandatory exit trigger before any n8n release that drops the in-memory scheduler.
+    - **Post-Collection Alert Dispatch Schedule & Declarative Pause (`R-001`/`R-003`/`R-005` updated 2026-12-06, branch `infra/n8n-dispatch-schedule`):** Because each n8n wakeup keeps Neon active ~20 min (~15–16 min Cloud Run idle + 2 s DB keepalive ping + 5 min Neon auto-suspend), `*/30 * * * *` drove ~4 CU-h/day (~120 CU-h/month, exceeding Neon's 100 CU-h/month free tier). Approved changing `n8n-dispatch-alerts` default schedule to `15 */6 * * *` (4 runs/day, ~10 CU-h/month, 15 min after `0 */6 * * *` collection), exposing `n8n_dispatch_paused` (default `false`) in Terraform to eliminate console pause drift, and accepting the coarser 6-hour retry sweep and `limit=20` (80 alerts/day) cap.
   - **Post-Phase 2 Polish, FinOps IaC & Production Hardening (`PR #4`–`PR #19`):**
     - **FinOps Billing Budget as IaC (`PR #13`):** Monthly GCP billing budget (`google_billing_budget.monthly`, 50%/90%/100% thresholds, `prevent_destroy = true`, credits excluded) declared in `infra/terraform/environments/prod/budget.tf` (applied via operator ADC using gitignored `budget.auto.tfvars`; `sa-github-deploy` intentionally has no billing IAM).
     - **Supply-Chain & Release Hygiene (`PR #4`, `PR #6`–`#9`):** Added `SECURITY.md`, post-deploy `/health` smoke check in `deploy.yml`, OpenAPI `2.0.0` metadata sync with zero-drift `test_openapi_contract.py`, and `.github/dependabot.yml` (weekly grouped updates for `github-actions`, `gomod`, `uv`, `docker`, and `terraform`, with Python Docker image pinned to `3.12`).
@@ -60,7 +61,7 @@ Cloud Scheduler (0 */6 * * *, OIDC, retry_count=0, attempt_deadline >= COLLECTIO
                                     ├─► GCS active-listings.json (exported on catalog & /watch writes)
                                     └─► GET /internal/v1/search ──► collector-go (IAM/OIDC bounded <=4s read-only cache-miss search)
 
-Cloud Scheduler: n8n-dispatch-alerts (*/30 * * * *, OIDC aud=n8n_uri, retry_count=0, attempt_deadline=330s)
+Cloud Scheduler: n8n-dispatch-alerts (15 */6 * * *, OIDC aud=n8n_uri, retry_count=0, attempt_deadline=330s, optional paused)
   └─► POST /webhook/spawnops-dispatch-alerts ──┐
 Telegram Bot API (X-Telegram-Bot-Api-Secret-Token)
   └─► POST /webhook/spawnops-telegram-bot ─────┴─► n8n (Cloud Run min=0, max=1, 1 vCPU/1Gi, cpu_idle=true, timeout=360s, /healthz/readiness)
