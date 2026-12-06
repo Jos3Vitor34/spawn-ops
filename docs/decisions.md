@@ -168,7 +168,7 @@ listings.
 
 ## 9. Delivery state lives in PostgreSQL, and n8n is stateless
 
-**Context.** n8n runs on a 30-minute schedule and keeps no memory between runs, and a channel
+**Context.** n8n runs 15 minutes after each 6-hourly collection and keeps no memory between runs, and a channel
 that keeps failing must not block newer alerts.
 
 **Decision.** Each channel acknowledges its delivery back to the API. A failure schedules
@@ -180,8 +180,9 @@ readable.
 
 **Rejected.** Retry state kept inside n8n, which is neither durable nor queryable.
 
-**Trade-off accepted.** Delivery latency is bounded by the poll interval (about 30 minutes), not
-by real time.
+**Trade-off accepted.** Delivery latency is bounded by the dispatch schedule, not by real time: a
+new alert goes out about 15–20 minutes after its collection, and a retry waits for the next run,
+6 hours later (the dispatch runs 4 times a day to keep Neon within its free tier).
 [R-006 (Phase 2)](../specs/002-multistore-price-comparison/research.md#r-006-delivery-retry-backoff-dead_letter-terminal-status--telegram-verification-fr-015fr-018)
 
 ## 10. Storefront integration uses public JSON endpoints, and Nuuvem was dropped

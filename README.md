@@ -97,7 +97,7 @@ flowchart TD
     TOPIC -.->|after 5 failed attempts| DLQ[["raw-game-prices-dlq"]]
     ANA --> NEON[("Neon serverless<br/>PostgreSQL 16")]
     ANA -->|exports after catalog writes| GCS
-    DSCHED["Cloud Scheduler<br/>*/30 * * * * (OIDC)"] -->|POST /webhook/spawnops-dispatch-alerts| N8N
+    DSCHED["Cloud Scheduler<br/>15 */6 * * * (OIDC)"] -->|POST /webhook/spawnops-dispatch-alerts| N8N
     N8N["n8n on Cloud Run (min=0, max=1)<br/>deal-alert-dispatcher"] -->|"GET /api/v1/alerts/pending"| ANA
     N8N -->|"1 delivery/s"| DISCORD["Discord"]
     N8N -->|"1 delivery/s"| TELEGRAM["Telegram"]
@@ -122,8 +122,8 @@ The production bill for 1–2 December 2026 came to R$ 0,04 gross. That covers b
 deployed, the scheduled collection every 6 hours, on-demand comparisons and the n8n smoke test.
 The account's free-trial credit covered it, so the net cost was R$ 0,00. A monthly budget of
 R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Moving n8n to Cloud Run adds no fixed
-cost: 1,440 dispatch runs a month plus Telegram commands stay within the Cloud Run free tier, and
-its database shares the existing Neon free tier (per-component estimate in
+cost: 120 dispatch runs a month (15 minutes after each collection) plus Telegram commands stay
+within the Cloud Run free tier, and its database shares the existing Neon free tier (per-component estimate in
 [docs/architecture.md](docs/architecture.md#finops-serverless-under-us-10month)). Credits are excluded, so the free-trial
 credit cannot hide real usage. Terraform manages the budget as `google_billing_budget` in
 [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).

@@ -66,9 +66,16 @@ variable "n8n_uri" {
 }
 
 variable "n8n_dispatch_schedule" {
-  description = "Cron schedule of the n8n alert dispatch."
+  description = "Cron schedule of the n8n alert dispatch; the default runs 15 minutes after each collection (0 */6 * * *)."
   type        = string
-  default     = "*/30 * * * *"
+  default     = "15 */6 * * *"
+  nullable    = false
+}
+
+variable "n8n_dispatch_paused" {
+  description = "Pauses the n8n alert dispatch job (kill switch, for example while the Neon free tier is near its limit)."
+  type        = bool
+  default     = false
   nullable    = false
 }
 

@@ -22,7 +22,7 @@ Cloud Scheduler (0 */6 * * *, OIDC)
                                     ├─◄ n8n Telegram bot: /price, /preco, /watch (owner chat only)
                                     └─► GET /internal/v1/search on collector-go (cache miss only, OIDC)
 
-Cloud Scheduler (*/30 * * * *, OIDC)
+Cloud Scheduler (15 */6 * * *, OIDC)
   └─► POST /webhook/spawnops-dispatch-alerts ──┐
 Telegram Bot API (secret-token header)         │
   └─► POST /webhook/spawnops-telegram-bot ─────┤
@@ -38,7 +38,7 @@ Telegram Bot API (secret-token header)         │
 | `collector-go` | `services/collector-go/` | All storefront HTTP I/O: scheduled collection (a bounded worker pool per storefront, per-domain rate limiters, exponential backoff with full jitter) and the read-only on-demand search `GET /internal/v1/search` (4 s per storefront, partial results on timeout or throttling). It reads the catalog from the GCS manifest and publishes to Pub/Sub. |
 | `analytics-py` | `services/analytics-py/` | Domain logic, persistence, and REST APIs: FastAPI, Pydantic v2 (strict), async SQLAlchemy 2.0, Alembic. It runs the deal engine, ingests events idempotently, exports the catalog manifest, caches comparisons for 20 minutes, and serves the operator and public APIs. |
 | Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` | The **only** channel for price ingestion and alerts between the two services. Push deliveries carry Google-signed OIDC tokens. |
-| Cloud Scheduler | `infra/terraform/modules/scheduler` | Triggers a collection every 6 hours and the n8n alert dispatch every 30 minutes. |
+| Cloud Scheduler | `infra/terraform/modules/scheduler` | Triggers a collection every 6 hours and the n8n alert dispatch 15 minutes after each collection. |
 | n8n | `workflows/n8n/` (workflows), `infra/terraform/modules/cloud-run` (service) | Alert orchestration, outbound Discord/Telegram notifications, and the owner-only Telegram command bot. It runs on Cloud Run and keeps its state in its own Neon database. |
 | Terraform | `infra/terraform/` | All GCP resources, IAM, and Workload Identity Federation. No click-ops. |
 
@@ -49,8 +49,8 @@ collector reads that manifest at the start of each cycle.
 **n8n scales to zero too (003).** The `n8n` Cloud Run service runs the pinned upstream image with
 `min=0`, `max=1` (n8n keeps in-process state and has no queue broker, so one instance avoids split
 brain) and request-based billing (`cpu_idle = true`). Because an idle instance gets no CPU, nothing
-inside n8n runs on a timer. Cloud Scheduler calls the dispatcher webhook every 30 minutes with an
-OIDC token, and Telegram calls the bot webhook. Both workflows answer from a Respond to Webhook node
+inside n8n runs on a timer. Cloud Scheduler calls the dispatcher webhook 15 minutes after each
+collection (`15 */6 * * *`) with an OIDC token, and Telegram calls the bot webhook. Both workflows answer from a Respond to Webhook node
 only after their work is done, so Cloud Run keeps the CPU allocated for the whole run. A startup
 probe on `/healthz/readiness` holds the first request after a cold start until n8n has connected to
 Neon, run its migrations and mounted the published webhooks. n8n's owner account, workflows,
@@ -91,14 +91,14 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | Component | Configuration | Expected usage | Est. cost (USD/month) |
 | --- | --- | --- | --- |
 | Cloud Run `collector-go` | min 0, max 2, concurrency 8, timeout 630s, 256Mi, 1 vCPU | 120 runs/month × ~30s + on-demand searches on cache misses | $0.00 (free tier) |
-| Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU | ~2,500–5,000 requests/month (includes 30-min n8n polling and `/price` commands) | $0.00 (free tier) |
-| Cloud Run `n8n` | min 0, max 1, `cpu_idle = true`, 1Gi, 1 vCPU, timeout 360s | 1,440 dispatch runs/month plus Telegram commands, ~25,000–45,000 vCPU-s | $0.00 (free tier) |
-| Cloud Scheduler | 2 jobs (`0 */6 * * *` collection, `*/30 * * * *` n8n dispatch) | 2 jobs | $0.00 (3 free jobs) |
+| Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU | ~2,500–5,000 requests/month (includes the n8n polling after each collection and `/price` commands) | $0.00 (free tier) |
+| Cloud Run `n8n` | min 0, max 1, `cpu_idle = true`, 1Gi, 1 vCPU, timeout 360s | 120 dispatch runs/month (each a cold start) plus Telegram commands, ~15,000 vCPU-s | $0.00 (free tier) |
+| Cloud Scheduler | 2 jobs (`0 */6 * * *` collection, `15 */6 * * *` n8n dispatch) | 2 jobs | $0.00 (3 free jobs) |
 | Pub/Sub | topic + DLQ + DLQ pull subscription | < 100 MB/month | $0.00 (10 GB free) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0.00 |
 | Secret Manager | 5 active secret versions | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
 | Artifact Registry | 2 images, keep the 3 latest versions | < 0.4 GB | $0.00 (0.5 GB free) |
-| Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~30–35 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
+| Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~15–20 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
 | **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
 
@@ -110,8 +110,10 @@ service accounts hold `roles/run.invoker` on it (the deploy service account can 
 through `roles/run.developer`). `n8n` is the only public Cloud Run service besides
 `analytics-py`, because Telegram cannot send IAM tokens; both of its webhooks authenticate every
 request themselves (see the security model). The deploy service account has no role on `n8n`:
-Terraform owns its pinned image. The n8n dispatch runs every 30 minutes with `limit=20`, so Neon
-can auto-suspend between runs. Artifact Registry keeps the 3 latest versions of each image
+Terraform owns its pinned image. Each n8n wake-up keeps Neon active for about 20 minutes (the
+idle Cloud Run instance pings its database every 2 s until it scales to zero, then Neon waits 5
+minutes before suspending), so the dispatch runs only 4 times a day, with `limit=20`, and
+`n8n_dispatch_paused` pauses it from Terraform when the Neon free tier is near its limit. Artifact Registry keeps the 3 latest versions of each image
 (`keep-latest-3`, `cleanup_policy_dry_run = false`).
 
 ## Security model

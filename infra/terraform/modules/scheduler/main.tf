@@ -67,11 +67,15 @@ resource "google_cloud_scheduler_job" "n8n_dispatch_alerts" {
   schedule    = var.n8n_dispatch_schedule
   time_zone   = var.time_zone
 
+  # Each run wakes n8n, which keeps its Neon compute active for ~20 minutes (Cloud Run idle
+  # lifetime plus the Neon auto-suspend delay), so the cadence is aligned with the collections.
+  paused = var.n8n_dispatch_paused
+
   # The attempt must outlive the workflow's execution timeout.
   attempt_deadline = "${local.n8n_dispatch_attempt_deadline_seconds}s"
 
   # Zero retries (the default, so no retry_config block; see the collect job): pending deliveries
-  # are picked up by the next run 30 minutes later.
+  # are picked up by the next run, 6 hours later with the default schedule.
 
   http_target {
     http_method = "POST"

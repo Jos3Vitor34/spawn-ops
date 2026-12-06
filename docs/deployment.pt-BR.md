@@ -132,7 +132,8 @@ Esse apply cria:
   cujos campos de imagem e de client o Terraform passa a ignorar;
 - o invoker público `allUsers` no `n8n` (o Telegram não envia tokens IAM, então os workflows
   autenticam cada webhook por conta própria) e o job `n8n-dispatch-alerts` do Cloud Scheduler,
-  que chama o webhook do dispatcher a cada 30 minutos com um token OIDC da `sa-scheduler`;
+  que chama o webhook do dispatcher 15 minutos depois de cada coleta (`15 */6 * * *`) com um
+  token OIDC da `sa-scheduler` (`n8n_dispatch_paused = true` o pausa);
 - o Pub/Sub: o tópico, a DLQ, a assinatura pull da DLQ, a assinatura push com OIDC e a
   `roles/iam.serviceAccountTokenCreator` para o service agent do Pub/Sub na `sa-pubsub-push`;
 - o job de coleta do Cloud Scheduler;
@@ -290,12 +291,14 @@ comportamento ocioso (veja [n8n.pt-BR.md](n8n.pt-BR.md#n8n-no-cloud-run)).
    principal). Nunca resete o branch principal para o backup: isso também voltaria o histórico de
    preços e o estado dos alertas, e o dispatcher mandaria alertas antigos de novo.
 3. **Pause o dispatcher durante a troca**, para que uma instância antiga e uma nova nunca
-   despachem ao mesmo tempo: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
+   despachem ao mesmo tempo: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`,
+   e defina `n8n_dispatch_paused = true` no `n8n.auto.tfvars` para o apply abaixo mantê-lo pausado
+   (o Terraform retoma um job pausado fora dele).
 4. **Aplique e acompanhe a primeira subida.** Rode `terraform apply` e acompanhe
    `gcloud run services logs read n8n --region="$REGION"`. As migrações rodam antes de
    `/healthz/readiness` responder 200, e o startup probe permite cerca de 240 s. A passagem da
    1.123.103 para a 3.4.4 levou cerca de 95 s em um teste local com 30 ms de latência no banco, e
    cerca de 60 s em produção. Se o probe desistir antes, o n8n desfaz a transação das migrações, a
    revisão nova falha e a revisão anterior continua servindo o banco intacto.
-5. **Verifique e retome.** Rode os smoke tests do [n8n.pt-BR.md](n8n.pt-BR.md) e depois
-   `gcloud scheduler jobs resume n8n-dispatch-alerts --location="$REGION"`.
+5. **Verifique e retome.** Rode os smoke tests do [n8n.pt-BR.md](n8n.pt-BR.md), depois defina
+   `n8n_dispatch_paused = false` (ou remova a linha) e rode `terraform apply`, que retoma o job.

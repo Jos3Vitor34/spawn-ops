@@ -133,7 +133,8 @@ This apply creates:
   whose image and client fields Terraform ignores afterwards;
 - the public `allUsers` invoker on `n8n` (Telegram cannot send IAM tokens, so the workflows
   authenticate each webhook themselves) and the `n8n-dispatch-alerts` Cloud Scheduler job,
-  which calls the dispatcher webhook every 30 minutes with an OIDC token of `sa-scheduler`;
+  which calls the dispatcher webhook 15 minutes after each collection (`15 */6 * * *`) with an
+  OIDC token of `sa-scheduler` (`n8n_dispatch_paused = true` pauses it);
 - Pub/Sub: the topic, the DLQ, the DLQ pull subscription, the OIDC push subscription, and
   `roles/iam.serviceAccountTokenCreator` for the Pub/Sub service agent on `sa-pubsub-push`;
 - the collection Cloud Scheduler job;
@@ -290,12 +291,14 @@ remove `N8N_SCHEDULER_ENABLED=false` from the module first and check the idle be
    branch to the backup: that would also roll back the price history and alert state, and the
    dispatcher would send old alerts again.
 3. **Pause the dispatcher during the switch**, so an old and a new instance never dispatch at the
-   same time: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`.
+   same time: `gcloud scheduler jobs pause n8n-dispatch-alerts --location="$REGION"`, and set
+   `n8n_dispatch_paused = true` in `n8n.auto.tfvars` so the apply below keeps it paused
+   (Terraform resumes a job that was paused outside of it).
 4. **Apply and watch the first start.** Run `terraform apply` and follow
    `gcloud run services logs read n8n --region="$REGION"`. The migrations run before
    `/healthz/readiness` returns 200, and the startup probe allows about 240 s. 1.123.103 to 3.4.4
    took about 95 s in a local test with 30 ms of database latency, and about 60 s in production.
    If the probe gives up first, n8n rolls the migration transaction back, the new revision fails,
    and the previous revision keeps serving the unchanged database.
-5. **Verify and resume.** Run the smoke tests in [n8n.md](n8n.md), then
-   `gcloud scheduler jobs resume n8n-dispatch-alerts --location="$REGION"`.
+5. **Verify and resume.** Run the smoke tests in [n8n.md](n8n.md), then set
+   `n8n_dispatch_paused = false` (or remove it) and run `terraform apply`, which resumes the job.
