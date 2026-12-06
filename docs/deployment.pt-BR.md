@@ -217,11 +217,12 @@ Depois importe os workflows do n8n e faça os smoke tests descritos em
 [Workflow de alertas no n8n](n8n.pt-BR.md#workflow-de-alertas-no-n8n) e
 [Bot de comandos do Telegram no n8n](n8n.pt-BR.md#bot-de-comandos-do-telegram-no-n8n).
 
-Um deploy saudável fica assim no console do Cloud Run: os serviços `collector-go` e
-`analytics-py` em `us-central1`, escalando entre os picos de uso nos últimos 7 dias (captura de
-antes de o n8n ir para o Cloud Run).
+Um deploy saudável fica assim no console do Cloud Run: os serviços `n8n`, `analytics-py` e
+`collector-go` em `us-central1`, escalando entre os picos de uso nos últimos 7 dias. A entrada
+`n8n-import-test` na legenda do gráfico é um serviço temporário do teste de importação da imagem
+do n8n, apagado depois.
 
-![Visão geral do Cloud Run com analytics-py e collector-go saudáveis em us-central1](assets/cloud-run-services.png)
+![Visão geral do Cloud Run com n8n, analytics-py e collector-go saudáveis em us-central1](assets/cloud-run-services.png)
 
 ### Adicionando o n8n a um deploy existente
 
@@ -274,12 +275,21 @@ comportamento ocioso (veja [n8n.pt-BR.md](n8n.pt-BR.md#n8n-no-cloud-run)).
    echo "$N8N_MIRROR"
    ```
 
-   Escaneie o espelho antes de usá-lo, com o mesmo gate que o CI aplica às imagens dos serviços:
-   `trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$N8N_MIRROR"`.
+   Escaneie o espelho antes de usá-lo, com o gate em camadas da
+   [decisão 11](decisions.pt-BR.md#11-a-imagem-do-n8n-é-um-espelho-da-oficial-com-um-gate-do-trivy-em-camadas).
+   Achados CRITICAL com correção barram a atualização:
+   `trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed "$N8N_MIRROR"` (só ignore isso numa
+   emergência documentada em que a versão nova reduz estritamente a exposição). Depois liste os
+   achados HIGH com correção para triagem:
+   `trivy image --severity HIGH,CRITICAL --ignore-unfixed "$N8N_MIRROR"`. Eles não barram quando
+   todos vêm da imagem oficial, a versão não piora a que está rodando e os controles compensatórios
+   continuam valendo. Registre as novas contagens na decisão 11 quando a linha de base aceita
+   mudar.
 
    Defina `n8n_image` no `n8n.auto.tfvars` com o espelho impresso. O módulo define a URL base dos
    webhooks em `N8N_WEBHOOK_URL`, que o n8n 3.x lê. O n8n 1.x lê só `WEBHOOK_URL` e cairia em
-   `https://<host>:5678/`, então não rode o módulo atual com uma imagem 1.x. Um primeiro deploy
+   `https://<host>:5678/`, então não rode o módulo atual com uma imagem 1.x (a validação de
+   `n8n_image` recusa imagens anteriores à 3.x). Um primeiro deploy
    esbarra no mesmo erro de importação na Etapa 5: crie o repositório antes
    (`terraform apply ... -target=module.cloud_run.google_artifact_registry_repository.images`) e
    envie o espelho antes da Etapa 5.

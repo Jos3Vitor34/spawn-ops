@@ -215,3 +215,41 @@ comparação. As lojas suportadas agora são `steam`, `gog` e `epic`.
 **Trade-off aceito.** A comparação não tem nenhuma loja só brasileira. Trazer a Nuuvem de volta
 exige nova pesquisa, nova spec e código novo, não só ligar uma flag.
 [R-002 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-002-storefront-integration-strategy-steam-gog-nuuvem-epic-games-store)
+
+## 11. A imagem do n8n é um espelho da oficial, com um gate do Trivy em camadas
+
+**Contexto.** O SpawnOps gera as imagens do `collector-go` e do `analytics-py`, e o `deploy.yml`
+barra qualquer uma delas com um achado HIGH ou CRITICAL que tenha correção. O n8n é diferente: a
+produção roda a versão oficial `n8nio/n8n`, recomprimida em gzip só porque o Cloud Run não importa
+as camadas misturadas em gzip e zstd. O SpawnOps não consegue corrigir os pacotes de Node.js e do
+sistema dentro dessa imagem, e as versões oficiais saem com achados HIGH que têm correção.
+
+**Decisão.** O operador escaneia o espelho antes de cada troca de versão do n8n. Achados CRITICAL
+com correção barram a atualização, exceto numa emergência documentada em que a versão nova reduz
+estritamente a exposição. Achados HIGH com correção são reportados e triados, e não barram
+quando todos vêm da imagem oficial, a versão nova não piora o perfil de vulnerabilidades da que
+está rodando e os controles compensatórios continuam valendo:
+- `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, e o n8n roda só os dois workflows versionados neste
+  repositório, sem código de usuário não confiável;
+- os dois webhooks autenticam cada requisição (um token OIDC do Google, ou o header secret do
+  Telegram mais a checagem do chat do dono);
+- a service account `sa-n8n` só lê os seus 2 secrets, e o n8n tem um banco próprio.
+
+O Terraform também recusa imagens do n8n anteriores à 3.x, porque o módulo depende do
+comportamento da 3.x (`N8N_WEBHOOK_URL` e a checagem de readiness que espera os webhooks).
+
+Linha de base aceita: a 3.4.4 tem 53 achados HIGH e 0 CRITICAL (escaneada em 2026-12-05). A imagem
+1.123.103 que ela substituiu tinha 108 HIGH e 12 CRITICAL. Esta seção é atualizada sempre que a
+linha de base aceita mudar.
+
+**Rejeitado.**
+- Barrar atualizações do n8n por qualquer achado HIGH: a produção ficaria presa em versões mais
+  antigas e mais vulneráveis.
+- Gerar o n8n no CI a partir de um Dockerfile próprio: aumenta os minutos de CI e as permissões de
+  deploy no serviço `n8n`, e ainda herda os pacotes da imagem oficial, a menos que o n8n seja
+  compilado a partir do código-fonte.
+
+**Trade-off aceito.** O serviço n8n roda com achados HIGH conhecidos e triados da imagem oficial,
+em vez de declarar um gate que a imagem oficial não consegue passar. As imagens próprias mantêm o
+gate que barra HIGH/CRITICAL.
+[R-006 (n8n no Cloud Run)](../specs/003-n8n-cloud-run/research.md#r-006-container-image-management-gzip-mirror-vulnerability-policy--terraform-ownership)

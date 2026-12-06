@@ -46,10 +46,11 @@ Telegram Bot API (secret-token header)         │
 over HTTP. When the catalog changes, `analytics-py` exports `active-listings.json` to GCS, and the
 collector reads that manifest at the start of each cycle.
 
-**n8n scales to zero too (003).** The `n8n` Cloud Run service runs the pinned upstream image with
+**n8n scales to zero too (003).** The `n8n` Cloud Run service runs a pinned mirror of the official image
+in Artifact Registry ([decision 11](decisions.md#11-the-n8n-image-is-an-upstream-mirror-with-a-tiered-trivy-gate)) with
 `min=0`, `max=1` (n8n keeps in-process state and has no queue broker, so one instance avoids split
-brain) and request-based billing (`cpu_idle = true`). Because an idle instance gets no CPU, nothing
-inside n8n runs on a timer. Cloud Scheduler calls the dispatcher webhook 15 minutes after each
+brain) and request-based billing (`cpu_idle = true`). Because an idle instance gets almost no CPU, no
+workflow relies on n8n's own timers. Cloud Scheduler calls the dispatcher webhook 15 minutes after each
 collection (`15 */6 * * *`) with an OIDC token, and Telegram calls the bot webhook. Both workflows answer from a Respond to Webhook node
 only after their work is done, so Cloud Run keeps the CPU allocated for the whole run. A startup
 probe on `/healthz/readiness` holds the first request after a cold start until n8n has connected to
@@ -88,7 +89,7 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 
 ## FinOps: serverless under US$ 10/month
 
-| Component | Configuration | Expected usage | Est. cost (USD/month) |
+| Component | Configuration | Expected usage | Est. steady-state cost (USD/month) |
 | --- | --- | --- | --- |
 | Cloud Run `collector-go` | min 0, max 2, concurrency 8, timeout 630s, 256Mi, 1 vCPU | 120 runs/month × ~30s + on-demand searches on cache misses | $0.00 (free tier) |
 | Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU | ~2,500–5,000 requests/month (includes the n8n polling after each collection and `/price` commands) | $0.00 (free tier) |
@@ -97,10 +98,17 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | Pub/Sub | topic + DLQ + DLQ pull subscription | < 100 MB/month | $0.00 (10 GB free) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0.00 |
 | Secret Manager | 5 active secret versions | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
-| Artifact Registry | 2 images, keep the 3 latest versions | < 0.4 GB | $0.00 (0.5 GB free) |
+| Artifact Registry | 3 images (`collector-go`, `analytics-py` and the `n8n` mirror), keep the 3 latest versions | target < 0.5 GB; ~0.9 GB on 2026-12-06, while it still held the n8n 1.123.103 mirror (deleted that day) | $0.00 under the 0.5 GB free tier |
 | Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~15–20 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
 | **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
+
+The table is the steady-state target. Measured: 1–6 December 2026 cost R$ 2,49 gross (R$ 1,93
+for Cloud Run, R$ 0,56 for Artifact Registry), covered by the free-trial credit. That window was
+not steady state: it included the n8n 3.x upgrade and its redeploys, the dispatcher running every
+30 minutes until 2026-12-05, and an Artifact Registry repository above the free tier. Its run
+rate, about R$ 12/month, is above the table and far below the US$ 10 ceiling. The estimate will
+be checked against the first full month on the current schedule.
 
 Guardrails: every Cloud Run service runs with `min-instances=0`. `deploy.yml` fails a deployment
 that leaves `collector-go` or `analytics-py` with a non-zero minimum, and Terraform pins `n8n` to

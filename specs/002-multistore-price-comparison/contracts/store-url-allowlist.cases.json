@@ -1,0 +1,425 @@
+{
+  "$comment": "Shared R-007 / data-model.md §4.B store_url allowlist parity test cases consumed by both collector-go (domain.ValidAllowlistedStoreURL) and analytics-py (schemas.compare.is_allowlisted_store_url). Length-boundary cases (2048 vs 2049 chars) are generated dynamically in each test suite.",
+  "cases": [
+    {
+      "name": "steam-app",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/367520/Hollow_Knight/",
+      "valid": true
+    },
+    {
+      "name": "steam-bundle",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/bundle/232/",
+      "valid": true
+    },
+    {
+      "name": "gog-game",
+      "storefront": "gog",
+      "url": "https://www.gog.com/en/game/hollow_knight",
+      "valid": true
+    },
+    {
+      "name": "epic-product",
+      "storefront": "epic",
+      "url": "https://store.epicgames.com/p/balatro-f56b77",
+      "valid": true
+    },
+    {
+      "name": "epic-bundles-listing",
+      "storefront": "epic",
+      "url": "https://store.epicgames.com/bundles/x",
+      "valid": true
+    },
+    {
+      "name": "uppercase-scheme",
+      "storefront": "epic",
+      "url": "HTTPS://store.epicgames.com/p/balatro",
+      "valid": true
+    },
+    {
+      "name": "mixed-case-host",
+      "storefront": "steam",
+      "url": "https://Store.SteamPowered.com/app/1",
+      "valid": true
+    },
+    {
+      "name": "query-string",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1?l=brazilian",
+      "valid": true
+    },
+    {
+      "name": "fragment-after-path",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1#reviews",
+      "valid": true
+    },
+    {
+      "name": "query-and-fragment",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1/?l=brazilian#top",
+      "valid": true
+    },
+    {
+      "name": "dot-in-segment",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1/Half.Life/",
+      "valid": true
+    },
+    {
+      "name": "dots-inside-segment",
+      "storefront": "gog",
+      "url": "https://www.gog.com/en/game/a..b",
+      "valid": true
+    },
+    {
+      "name": "leading-dot-segment",
+      "storefront": "gog",
+      "url": "https://www.gog.com/en/game/.hidden",
+      "valid": true
+    },
+    {
+      "name": "triple-dot-segment",
+      "storefront": "gog",
+      "url": "https://www.gog.com/en/game/...",
+      "valid": true
+    },
+    {
+      "name": "valid-percent-escape",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1/Hollow%20Knight/",
+      "valid": true
+    },
+    {
+      "name": "double-encoded-dots",
+      "storefront": "gog",
+      "url": "https://www.gog.com/en/game/%252e%252e",
+      "valid": true
+    },
+    {
+      "name": "encoded-inner-dot",
+      "storefront": "epic",
+      "url": "https://store.epicgames.com/p/a%2eb",
+      "valid": true
+    },
+    {
+      "name": "empty",
+      "storefront": "steam",
+      "url": "",
+      "valid": false
+    },
+    {
+      "name": "http-downgrade-steam",
+      "storefront": "steam",
+      "url": "http://store.steampowered.com/app/1",
+      "valid": false
+    },
+    {
+      "name": "http-downgrade-epic",
+      "storefront": "epic",
+      "url": "http://store.epicgames.com/p/x",
+      "valid": false
+    },
+    {
+      "name": "javascript-scheme",
+      "storefront": "steam",
+      "url": "javascript://store.steampowered.com/app/1",
+      "valid": false
+    },
+    {
+      "name": "ftp-scheme",
+      "storefront": "steam",
+      "url": "ftp://store.steampowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "opaque-https",
+      "storefront": "steam",
+      "url": "https:store.steampowered.com/app/1",
+      "valid": false
+    },
+    {
+      "name": "relative-path",
+      "storefront": "steam",
+      "url": "/app/1",
+      "valid": false
+    },
+    {
+      "name": "bare-host",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com",
+      "valid": false
+    },
+    {
+      "name": "root-path",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/",
+      "valid": false
+    },
+    {
+      "name": "root-path-with-query",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/?x=1",
+      "valid": false
+    },
+    {
+      "name": "spoofed-suffix",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com.evil.com/app/1",
+      "valid": false
+    },
+    {
+      "name": "spoofed-suffix-cross",
+      "storefront": "epic",
+      "url": "https://store.steampowered.com.evil.com/item/x",
+      "valid": false
+    },
+    {
+      "name": "spoofed-prefix",
+      "storefront": "steam",
+      "url": "https://evilstore.steampowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "parent-domain",
+      "storefront": "steam",
+      "url": "https://steampowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "bare-domain-gog",
+      "storefront": "gog",
+      "url": "https://gog.com/en/game/x",
+      "valid": false
+    },
+    {
+      "name": "trailing-dot-host",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com./app/1",
+      "valid": false
+    },
+    {
+      "name": "userinfo",
+      "storefront": "steam",
+      "url": "https://u:p@store.steampowered.com/app/1",
+      "valid": false
+    },
+    {
+      "name": "userinfo-host",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com@evil.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "custom-port",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com:8443/app/1/",
+      "valid": false
+    },
+    {
+      "name": "explicit-443-port",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com:443/app/1",
+      "valid": false
+    },
+    {
+      "name": "empty-port",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com:/app/1",
+      "valid": false
+    },
+    {
+      "name": "cross-storefront-gog",
+      "storefront": "gog",
+      "url": "https://store.steampowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "cross-storefront-epic-nuuvem",
+      "storefront": "epic",
+      "url": "https://www.nuuvem.com/br-pt/item/x",
+      "valid": false
+    },
+    {
+      "name": "cross-storefront-steam",
+      "storefront": "steam",
+      "url": "https://store.epicgames.com/p/hades",
+      "valid": false
+    },
+    {
+      "name": "cross-storefront-epic-gog",
+      "storefront": "epic",
+      "url": "https://www.gog.com/en/game/x",
+      "valid": false
+    },
+    {
+      "name": "removed-storefront-nuuvem",
+      "storefront": "nuuvem",
+      "url": "https://www.nuuvem.com/br-pt/item/x",
+      "valid": false
+    },
+    {
+      "name": "unknown-storefront",
+      "storefront": "itch",
+      "url": "https://itch.io/x",
+      "valid": false
+    },
+    {
+      "name": "single-dot-segment",
+      "storefront": "gog",
+      "url": "https://www.gog.com/./en/game/x",
+      "valid": false
+    },
+    {
+      "name": "dot-dot-segment",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/../login",
+      "valid": false
+    },
+    {
+      "name": "dot-dot-multiple",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/../../x",
+      "valid": false
+    },
+    {
+      "name": "trailing-dot-dot",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1/..",
+      "valid": false
+    },
+    {
+      "name": "only-dot-dot",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/..",
+      "valid": false
+    },
+    {
+      "name": "encoded-dot-dot",
+      "storefront": "epic",
+      "url": "https://store.epicgames.com/%2e%2e/p/x",
+      "valid": false
+    },
+    {
+      "name": "encoded-mixed-case-dots",
+      "storefront": "epic",
+      "url": "https://store.epicgames.com/p/%2E%2e",
+      "valid": false
+    },
+    {
+      "name": "encoded-single-dot",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/%2e/1",
+      "valid": false
+    },
+    {
+      "name": "half-encoded-dot-dot",
+      "storefront": "epic",
+      "url": "https://store.epicgames.com/p/.%2e/x",
+      "valid": false
+    },
+    {
+      "name": "backslash-dot-dot",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app\\..\\login",
+      "valid": false
+    },
+    {
+      "name": "encoded-backslash-dot-dot",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app%5c..%5clogin",
+      "valid": false
+    },
+    {
+      "name": "leading-space",
+      "storefront": "steam",
+      "url": " https://store.steampowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "trailing-space",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1/ ",
+      "valid": false
+    },
+    {
+      "name": "inner-space",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1 2",
+      "valid": false
+    },
+    {
+      "name": "leading-c0",
+      "storefront": "steam",
+      "url": "\u0001https://store.steampowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "tab-in-host",
+      "storefront": "steam",
+      "url": "https://store.steam\tpowered.com/app/1/",
+      "valid": false
+    },
+    {
+      "name": "trailing-tab",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1\t",
+      "valid": false
+    },
+    {
+      "name": "trailing-newline",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1/\n",
+      "valid": false
+    },
+    {
+      "name": "cr-in-path",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1\r/",
+      "valid": false
+    },
+    {
+      "name": "del-char",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1\u007f",
+      "valid": false
+    },
+    {
+      "name": "rtl-override",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/\u202e1",
+      "valid": false
+    },
+    {
+      "name": "non-ascii",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/caf\u00e9",
+      "valid": false
+    },
+    {
+      "name": "malformed-percent",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/%zz",
+      "valid": false
+    },
+    {
+      "name": "trailing-percent",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1%",
+      "valid": false
+    },
+    {
+      "name": "truncated-percent",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1%2",
+      "valid": false
+    },
+    {
+      "name": "malformed-percent-query",
+      "storefront": "steam",
+      "url": "https://store.steampowered.com/app/1?q=%zz",
+      "valid": false
+    }
+  ]
+}

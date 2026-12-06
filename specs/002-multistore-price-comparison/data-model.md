@@ -158,9 +158,11 @@ All acknowledgments (`POST /api/v1/alerts/{alert_id}/deliveries/{channel}`) lock
 
 ### B. `storefront_listings.store_url` Strict HTTPS Allowlist (`FR-019`)
 
-Validated at the Pydantic schema boundary (`CreateListingRequest`, `WatchListingRequest`, and any future URL update):
+Validated at the Pydantic schema boundary (`CreateListingRequest`, `WatchListingRequest`, `CollectorSearchOffer`, and any future URL update) and mirrored defensively in `collector-go` (`domain.ValidAllowlistedStoreURL`):
+- URL MUST contain printable non-whitespace ASCII only (`0x21..0x7e`), fit within the max URL length, and contain no malformed percent-escapes (every `%` MUST be followed by two hexadecimal digits `[0-9A-Fa-f]{2}`).
 - Scheme MUST be `https` (case-insensitive).
-- URL MUST NOT contain userinfo (`username:password@`) or non-standard port.
+- URL MUST NOT contain userinfo (`username:password@`), trailing dot on hostname, or any explicit port (`netloc.lower() == host`).
+- Path MUST be a non-root product path (not `""` or `"/"`) and MUST NOT contain `.` or `..` dot-segments — whether literal, percent-encoded (e.g., `%2e`, `%2e%2e`), or backslash-separated (`\` normalized to `/` after percent-decoding).
 - Exact lowercase hostname match per `storefront`:
   - `steam` → `store.steampowered.com`
   - `gog` → `www.gog.com`

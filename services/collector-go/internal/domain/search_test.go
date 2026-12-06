@@ -3,6 +3,8 @@ package domain_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -374,5 +376,67 @@ func TestSearchResultMarshalJSONDoesNotMutateResult(t *testing.T) {
 	}
 	if result.OffersByCurrency["BRL"] != nil {
 		t.Error("MarshalJSON replaced the caller's nil BRL slice in place")
+	}
+}
+
+// TestValidAllowlistedStoreURL executes the shared R-007 / data-model.md §4.B fixture consumed by
+// both collector-go and analytics-py, plus dynamic max-length boundary checks.
+func TestValidAllowlistedStoreURL(t *testing.T) {
+	fixturePath := filepath.Join(
+		"..", "..", "..", "..", "specs", "002-multistore-price-comparison", "contracts",
+		"store-url-allowlist.cases.json",
+	)
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read shared allowlist fixture %s: %v", fixturePath, err)
+	}
+	var fixture struct {
+		Cases []struct {
+			Name       string `json:"name"`
+			Storefront string `json:"storefront"`
+			URL        string `json:"url"`
+			Valid      bool   `json:"valid"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal shared allowlist fixture: %v", err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("shared allowlist fixture contains no cases")
+	}
+
+	seen := make(map[string]struct{}, len(fixture.Cases))
+	var validCount, invalidCount int
+	for _, tc := range fixture.Cases {
+		if tc.Name == "" {
+			t.Fatal("shared allowlist fixture case has empty name")
+		}
+		if _, dup := seen[tc.Name]; dup {
+			t.Fatalf("duplicate case name in shared allowlist fixture: %q", tc.Name)
+		}
+		seen[tc.Name] = struct{}{}
+		if tc.Valid {
+			validCount++
+		} else {
+			invalidCount++
+		}
+		t.Run(tc.Name, func(t *testing.T) {
+			got := domain.ValidAllowlistedStoreURL(domain.Storefront(tc.Storefront), tc.URL)
+			if got != tc.Valid {
+				t.Errorf("ValidAllowlistedStoreURL(%q, %q) = %v, want %v", tc.Storefront, tc.URL, got, tc.Valid)
+			}
+		})
+	}
+	if validCount == 0 || invalidCount == 0 {
+		t.Fatalf("shared allowlist fixture must include both valid (%d) and invalid (%d) cases", validCount, invalidCount)
+	}
+
+	prefix := "https://store.steampowered.com/app/"
+	exactMax := prefix + strings.Repeat("a", 2048-len(prefix))
+	if !domain.ValidAllowlistedStoreURL(domain.StorefrontSteam, exactMax) {
+		t.Error("ValidAllowlistedStoreURL rejected URL of exact max length 2048")
+	}
+	if domain.ValidAllowlistedStoreURL(domain.StorefrontSteam, exactMax+"a") {
+		t.Error("ValidAllowlistedStoreURL accepted URL exceeding max length 2048")
 	}
 }

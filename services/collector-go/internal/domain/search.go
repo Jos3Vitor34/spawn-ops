@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -56,19 +57,66 @@ func SearchCurrencies() []string { return append([]string(nil), searchCurrencies
 // ValidSearchCurrency reports whether code is a currency supported by on-demand search.
 func ValidSearchCurrency(code string) bool { return slices.Contains(searchCurrencies, code) }
 
-// ValidAllowlistedStoreURL reports whether raw is an https URL on storefront's exact host,
-// without userinfo or an explicit port.
+// ValidAllowlistedStoreURL reports whether raw is an https URL on storefront's exact host
+// (case-insensitive; no userinfo, explicit port or trailing dot) with a non-root product path,
+// no malformed percent-escapes, and no "." or ".." path segment, mirroring analytics-py's
+// is_allowlisted_store_url in strict parity (data-model.md §4.B, research.md R-007).
 func ValidAllowlistedStoreURL(storefront Storefront, raw string) bool {
 	host, ok := StorefrontHost(storefront)
-	if !ok || raw == "" || len(raw) > maxStoreURLLength {
+	if !ok || raw == "" || len(raw) > maxStoreURLLength || !printableASCII(raw) || hasMalformedPercent(raw) {
 		return false
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}
-	return parsed.Scheme == "https" && parsed.User == nil && parsed.Port() == "" &&
-		parsed.Host == host
+	// Host keeps any port, so the exact comparison also rejects ":443", an empty port and a
+	// trailing dot; userinfo is parsed out of Host and checked separately.
+	path := parsed.EscapedPath()
+	return parsed.Scheme == "https" && parsed.User == nil &&
+		strings.ToLower(parsed.Host) == host &&
+		path != "" && path != "/" && !hasDotSegment(parsed.Path)
+}
+
+// printableASCII reports whether raw holds only printable non-space ASCII (0x21..0x7e).
+func printableASCII(raw string) bool {
+	for i := range len(raw) {
+		if raw[i] < 0x21 || raw[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// hasMalformedPercent reports whether raw contains a '%' not followed by two hex digits
+// (RFC 3986, research.md R-007). url.Parse validates percent-escapes in path/fragment but not
+// in query strings, so this check keeps Go and Python in exact parity across the whole URL.
+func hasMalformedPercent(raw string) bool {
+	for i := range len(raw) {
+		if raw[i] != '%' {
+			continue
+		}
+		if i+2 >= len(raw) || !isHexDigit(raw[i+1]) || !isHexDigit(raw[i+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+// hasDotSegment reports whether the decoded path has a "." or ".." segment, also with "\" as a
+// separator (browsers read it as "/" in https URLs), which would normalize to a page outside
+// the product path while the host still matches.
+func hasDotSegment(decodedPath string) bool {
+	for segment := range strings.SplitSeq(strings.ReplaceAll(decodedPath, `\`, "/"), "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // SearchStatusCode is the per-storefront outcome of an on-demand search.

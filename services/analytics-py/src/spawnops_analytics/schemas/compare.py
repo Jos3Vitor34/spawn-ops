@@ -13,6 +13,7 @@ Two families live here:
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import datetime
 from typing import Annotated, Final, Self
@@ -57,6 +58,9 @@ OfferCount = Annotated[StrictInt, Field(ge=0, le=MAX_OFFERS_PER_STOREFRONT)]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 
 
+_MALFORMED_PERCENT_RE: Final = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
 def _is_printable_ascii(url: str) -> bool:
     # urlsplit silently drops tab/CR/LF and strips leading C0 controls and spaces, so validating
     # its parts alone would accept (and persist verbatim) URLs that collector-go's url.Parse
@@ -77,11 +81,18 @@ def is_allowlisted_store_url(storefront: str, url: str) -> bool:
     Scheme and host compare case-insensitively (``urlsplit`` lowercases the scheme); the whole
     ``netloc`` must equal the host, so userinfo, any explicit port, a trailing dot, and spoofed
     prefixes or suffixes are rejected (``data-model.md`` §4.B, R-007). A bare host (missing or
-    ``/`` path) is not a product page and is rejected too, and so is a path with ``.`` or ``..``
-    segments, plain or percent-encoded.
+    ``/`` path) is not a product page and is rejected too, and so are malformed percent-escapes
+    (``%`` not followed by two hex digits) and paths with ``.`` or ``..`` segments, plain or
+    percent-encoded.
     """
     host = STOREFRONT_HOSTS.get(storefront)
-    if host is None or not url or len(url) > MAX_URL_LENGTH or not _is_printable_ascii(url):
+    if (
+        host is None
+        or not url
+        or len(url) > MAX_URL_LENGTH
+        or not _is_printable_ascii(url)
+        or _MALFORMED_PERCENT_RE.search(url) is not None
+    ):
         return False
     try:
         parts = urlsplit(url)

@@ -23,7 +23,8 @@ from spawnops_analytics.schemas.catalog import (
     TrackedGameResponse,
     UpdateListingRequest,
 )
-from spawnops_analytics.schemas.common import PG_INTEGER_MAX
+from spawnops_analytics.schemas.common import MAX_URL_LENGTH, PG_INTEGER_MAX
+from spawnops_analytics.schemas.compare import STOREFRONT_HOSTS, is_allowlisted_store_url
 from spawnops_analytics.schemas.deals import (
     AlertDeliveryResponse,
     CurrencyDealsGroup,
@@ -38,8 +39,14 @@ from spawnops_analytics.schemas.events import (
 )
 
 CONTRACTS = Path(__file__).resolve().parents[4] / "specs" / "001-game-price-radar" / "contracts"
+PHASE2_CONTRACTS = (
+    Path(__file__).resolve().parents[4] / "specs" / "002-multistore-price-comparison" / "contracts"
+)
 EVENT_SCHEMA = json.loads((CONTRACTS / "pubsub-raw-game-prices.schema.json").read_text("utf-8"))
 MANIFEST_SCHEMA = json.loads((CONTRACTS / "catalog-manifest.schema.json").read_text("utf-8"))
+STORE_URL_ALLOWLIST_CASES: list[dict[str, Any]] = json.loads(
+    (PHASE2_CONTRACTS / "store-url-allowlist.cases.json").read_text("utf-8")
+)["cases"]
 
 Mode = Literal["json", "python"]
 MODES: tuple[Mode, ...] = ("json", "python")
@@ -321,7 +328,9 @@ def test_invalid_create_listing_request(mode: Mode, overrides: dict[str, Any]) -
         _validate(CreateListingRequest, _listing(**overrides), mode)
 
 
-# Strict HTTPS per-storefront store_url allowlist (T036, FR-019, data-model.md §4.B).
+# Strict HTTPS per-storefront store_url allowlist (T036, FR-019, data-model.md §4.B, R-007).
+# Parity cases live in store-url-allowlist.cases.json (Phase 2 contracts) and are executed
+# identically by collector-go (domain.ValidAllowlistedStoreURL).
 ALLOWLISTED_URLS: dict[str, str] = {
     "steam": "https://store.steampowered.com/app/1245620/",
     "gog": "https://www.gog.com/en/game/the_witcher_3",
@@ -329,94 +338,59 @@ ALLOWLISTED_URLS: dict[str, str] = {
 }
 
 
+@pytest.mark.parametrize(
+    "case",
+    [pytest.param(case, id=case["name"]) for case in STORE_URL_ALLOWLIST_CASES],
+)
+def test_is_allowlisted_store_url_matches_shared_parity_fixture(case: dict[str, Any]) -> None:
+    assert is_allowlisted_store_url(case["storefront"], case["url"]) is case["valid"]
+
+
+def test_is_allowlisted_store_url_enforces_max_length_boundary() -> None:
+    prefix = "https://store.steampowered.com/app/"
+    exact_max = prefix + "a" * (MAX_URL_LENGTH - len(prefix))
+    assert is_allowlisted_store_url("steam", exact_max) is True
+    assert is_allowlisted_store_url("steam", exact_max + "a") is False
+
+
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize(("storefront", "url"), sorted(ALLOWLISTED_URLS.items()))
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, id=case["name"])
+        for case in STORE_URL_ALLOWLIST_CASES
+        if case["valid"] and case["storefront"] in STOREFRONT_HOSTS
+    ],
+)
 def test_create_listing_accepts_allowlisted_https_store_url(
-    mode: Mode, storefront: str, url: str
+    mode: Mode, case: dict[str, Any]
 ) -> None:
-    request = _validate(CreateListingRequest, _listing(storefront=storefront, store_url=url), mode)
+    request = _validate(
+        CreateListingRequest,
+        _listing(storefront=case["storefront"], store_url=case["url"]),
+        mode,
+    )
 
     assert isinstance(request, CreateListingRequest)
-    assert request.store_url == url
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        pytest.param("HTTPS://store.steampowered.com/app/1/", id="uppercase-scheme"),
-        pytest.param("https://Store.SteamPowered.com/app/1/", id="mixed-case-host"),
-        pytest.param("https://store.steampowered.com/app/1/?l=brazilian#top", id="query"),
-    ],
-)
-def test_create_listing_allowlist_is_case_insensitive_on_scheme_and_host(url: str) -> None:
-    assert CreateListingRequest.model_validate(_listing(store_url=url)).store_url == url
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        pytest.param("https://store.steampowered.com/app/1/Half.Life/", id="dot-in-segment"),
-        pytest.param("https://store.steampowered.com/app/1/...", id="three-dots"),
-    ],
-)
-def test_create_listing_accepts_dots_that_are_not_dot_segments(url: str) -> None:
-    assert CreateListingRequest.model_validate(_listing(store_url=url)).store_url == url
+    assert request.store_url == case["url"]
 
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(
-    ("storefront", "url"),
+    "case",
     [
-        pytest.param("steam", "http://store.steampowered.com/app/1/", id="http-downgrade"),
-        pytest.param("epic", "http://store.epicgames.com/p/x", id="http-downgrade-epic"),
-        pytest.param(
-            "steam", "https://store.steampowered.com.evil.com/app/1/", id="spoofed-suffix"
-        ),
-        pytest.param("epic", "https://store.steampowered.com.evil.com/item/x", id="spoofed-cross"),
-        pytest.param("steam", "https://evilstore.steampowered.com/app/1/", id="spoofed-prefix"),
-        pytest.param("steam", "https://steampowered.com/app/1/", id="parent-domain"),
-        pytest.param("gog", "https://gog.com/en/game/x", id="bare-domain"),
-        pytest.param("steam", "https://store.steampowered.com./app/1/", id="trailing-dot"),
-        pytest.param("steam", "https://user:pw@store.steampowered.com/app/1/", id="userinfo"),
-        pytest.param("steam", "https://store.steampowered.com@evil.com/app/1/", id="userinfo-host"),
-        pytest.param("steam", "https://store.steampowered.com:8443/app/1/", id="custom-port"),
-        pytest.param("steam", "https://store.steampowered.com:443/app/1/", id="explicit-port"),
-        pytest.param("gog", "https://store.steampowered.com/app/1/", id="cross-storefront-gog"),
-        pytest.param("epic", "https://www.nuuvem.com/br-pt/item/x", id="cross-storefront-epic"),
-        pytest.param("steam", "https://store.epicgames.com/p/hades", id="cross-storefront-steam"),
-        pytest.param("epic", "https://www.gog.com/en/game/x", id="cross-storefront-epic-gog"),
-        pytest.param("steam", "https://store.steampowered.com", id="missing-path"),
-        pytest.param("steam", "https://store.steampowered.com/", id="root-path"),
-        pytest.param("steam", "javascript://store.steampowered.com/app/1", id="javascript"),
-        pytest.param("steam", "ftp://store.steampowered.com/app/1/", id="ftp"),
-        # urlsplit silently drops tab/CR/LF and strips leading C0/space, so these must be
-        # rejected explicitly: collector-go's url.Parse refuses some of them (failing the whole
-        # manifest) and the n8n dispatcher skips alerts whose URL contains whitespace.
-        pytest.param("steam", " https://store.steampowered.com/app/1/", id="leading-space"),
-        pytest.param("steam", "https://store.steampowered.com/app/1/ ", id="trailing-space"),
-        pytest.param("steam", "\x01https://store.steampowered.com/app/1/", id="leading-c0"),
-        pytest.param("steam", "https://store.steam\tpowered.com/app/1/", id="tab-in-host"),
-        pytest.param("steam", "https://store.steampowered.com/app/1/\n", id="trailing-newline"),
-        pytest.param("steam", "https://store.steampowered.com/app/1\r/", id="cr-in-path"),
-        pytest.param("steam", "https://store.steampowered.com/app/1\x7f", id="del"),
-        pytest.param("steam", "https://store.steampowered.com/app/\u202e1", id="rtl-override"),
-        pytest.param("steam", "https://store.steampowered.com/app/\u00e91", id="non-ascii"),
-        # Dot segments would resolve to a path outside the product page once normalized.
-        pytest.param("steam", "https://store.steampowered.com/..", id="dot-dot-root"),
-        pytest.param("steam", "https://store.steampowered.com/app/../../x", id="dot-dot-segments"),
-        pytest.param("steam", "https://store.steampowered.com/app/1/..", id="dot-dot-trailing"),
-        pytest.param("gog", "https://www.gog.com/./en/game/x", id="single-dot-segment"),
-        pytest.param("epic", "https://store.epicgames.com/%2e%2e/p/x", id="encoded-dot-dot"),
-        pytest.param("epic", "https://store.epicgames.com/p/%2E%2e", id="encoded-mixed-case"),
-        pytest.param("epic", "https://store.epicgames.com/p/.%2e/x", id="half-encoded"),
-        pytest.param("steam", "https://store.steampowered.com/app\\..\\x", id="backslash-dots"),
+        pytest.param(case, id=case["name"])
+        for case in STORE_URL_ALLOWLIST_CASES
+        if not case["valid"] and case["storefront"] in STOREFRONT_HOSTS
     ],
 )
-def test_create_listing_rejects_non_allowlisted_store_url(
-    mode: Mode, storefront: str, url: str
-) -> None:
-    with pytest.raises(ValidationError, match=r"allowlisted|URL"):
-        _validate(CreateListingRequest, _listing(storefront=storefront, store_url=url), mode)
+def test_create_listing_rejects_non_allowlisted_store_url(mode: Mode, case: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match=r"allowlisted|URL|at least 1 character"):
+        _validate(
+            CreateListingRequest,
+            _listing(storefront=case["storefront"], store_url=case["url"]),
+            mode,
+        )
 
 
 @pytest.mark.parametrize("mode", MODES)
