@@ -93,7 +93,7 @@ por chamador e cache de 20 minutos.
 flowchart TD
     SCHED["Cloud Scheduler<br/>0 */6 * * * (OIDC)"] -->|POST /internal/collect| COL
     GCS[("GCS<br/>active-listings.json")] -->|lê o catálogo| COL
-    COL["collector-go<br/>Go 1.26, Cloud Run min=0, max=2, concurrency=8"] -->|HTTPS com rate limit| STORES["Steam / GOG / Epic<br/>BRL + USD"]
+    COL["collector-go<br/>Go 1.27, Cloud Run min=0, max=2, concurrency=8"] -->|HTTPS com rate limit| STORES["Steam / GOG / Epic<br/>BRL + USD"]
     COL -->|PriceCollectedEvent v1.0| TOPIC[["Pub/Sub: raw-game-prices"]]
     TOPIC -->|push com OIDC| ANA["analytics-py<br/>Python 3.12, FastAPI, Cloud Run min=0"]
     TOPIC -.->|após 5 tentativas com falha| DLQ[["raw-game-prices-dlq"]]
@@ -144,7 +144,7 @@ orçamento como `google_billing_budget` em
 
 | Camada | Tecnologias |
 | --- | --- |
-| Linguagens | Go 1.26, Python 3.12, HCL (Terraform), SQL |
+| Linguagens | Go 1.27, Python 3.12, HCL (Terraform), SQL |
 | Serviço coletor (`collector-go`) | Biblioteca padrão do Go (`net/http`, `log/slog`), `golang.org/x/time/rate` (rate limiting por loja), `golang.org/x/sync/errgroup` (worker pools limitados), `google/uuid` |
 | API de análise (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.0 (async) + asyncpg, Alembic, structlog, httpx |
 | Dados | PostgreSQL 16 (Neon serverless em produção), Google Cloud Storage (manifesto do catálogo) |
