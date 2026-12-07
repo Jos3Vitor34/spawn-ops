@@ -2,7 +2,7 @@
 # collector-go: static Go 1.26 binary on distroless, non-root, for Cloud Run (min-instances=0).
 
 # ---------------------------------------------------------------------------- build stage
-FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
