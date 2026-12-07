@@ -91,7 +91,7 @@ for 20 minutes.
 flowchart TD
     SCHED["Cloud Scheduler<br/>0 */6 * * * (OIDC)"] -->|POST /internal/collect| COL
     GCS[("GCS<br/>active-listings.json")] -->|reads catalog| COL
-    COL["collector-go<br/>Go 1.26, Cloud Run min=0, max=2, concurrency=8"] -->|rate-limited HTTPS| STORES["Steam / GOG / Epic<br/>BRL + USD"]
+    COL["collector-go<br/>Go 1.27, Cloud Run min=0, max=2, concurrency=8"] -->|rate-limited HTTPS| STORES["Steam / GOG / Epic<br/>BRL + USD"]
     COL -->|PriceCollectedEvent v1.0| TOPIC[["Pub/Sub: raw-game-prices"]]
     TOPIC -->|OIDC push| ANA["analytics-py<br/>Python 3.12, FastAPI, Cloud Run min=0"]
     TOPIC -.->|after 5 failed attempts| DLQ[["raw-game-prices-dlq"]]
@@ -141,7 +141,7 @@ in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/
 
 | Layer | Technologies |
 | --- | --- |
-| Languages | Go 1.26, Python 3.12, HCL (Terraform), SQL |
+| Languages | Go 1.27, Python 3.12, HCL (Terraform), SQL |
 | Collector service (`collector-go`) | Go standard library (`net/http`, `log/slog`), `golang.org/x/time/rate` (per-storefront rate limiting), `golang.org/x/sync/errgroup` (bounded worker pools), `google/uuid` |
 | Analytics API (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.0 (async) + asyncpg, Alembic, structlog, httpx |
 | Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |

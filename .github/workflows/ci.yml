@@ -51,9 +51,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # go.mod's `go` directive is the minimum language version (1.26.0);
-          # CI always runs the latest 1.26.x patch so govulncheck does not flag
+          # CI always runs the latest 1.27.x patch (the Dockerfile builder image) so
+          # production is built with the toolchain CI tests and govulncheck does not flag
           # standard-library CVEs that are already fixed upstream.
-          go-version: "1.26"
+          go-version: "1.27"
           check-latest: true
           cache-dependency-path: services/collector-go/go.sum
 

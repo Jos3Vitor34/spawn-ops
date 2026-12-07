@@ -99,7 +99,7 @@ _Last updated: 2026-12-06. This section can lag behind: check `git log`, `gh pr 
 
 ```text
 Cloud Scheduler (0 */6 * * *, OIDC)
-  └─► POST /internal/collect ──► collector-go (Go 1.26, Cloud Run min=0, max=2, concurrency 8)
+  └─► POST /internal/collect ──► collector-go (Go 1.27, Cloud Run min=0, max=2, concurrency 8)
                                     │ reads active-listings.json from GCS (R-001)
                                     │ rate-limited HTTP: Steam (2s), GOG (500ms), Epic (1s); BRL/USD
                                     ▼ publishes PriceCollectedEvent
