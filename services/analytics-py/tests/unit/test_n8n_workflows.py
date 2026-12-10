@@ -37,10 +37,26 @@ WATCH: Final = "Register watch"
 FORMAT_PRICE: Final = "Format price reply"
 FORMAT_WATCH: Final = "Format watch reply"
 REPLY: Final = "Send reply"
+CHECK: Final = "Check update_id"
+VALID: Final = "Valid update_id?"
+FIND: Final = "Find update_id"
+IS_NEW: Final = "New update?"
+SAVE: Final = "Save update_id"
+PRUNE: Final = "Prune old update_ids"
+DEDUP_TABLE: Final = "spawnops_telegram_dedup"
+DATA_TABLE_NODES: Final = (FIND, SAVE, PRUNE)
+# What "Prune old update_ids" (a Data Table delete) emits; "Parse command" must not read it as
+# the update.
+PRUNED_ROW: Final = {"id": 1, "updateId": 7, "createdAt": "2026-12-08T10:00:00.000Z"}
 
 OWNER_CHAT_ID: Final = "123456789"
 SIDE_EFFECT_TYPES: Final = frozenset(
-    {"n8n-nodes-base.httpRequest", "n8n-nodes-base.telegram", "n8n-nodes-base.code"}
+    {
+        "n8n-nodes-base.httpRequest",
+        "n8n-nodes-base.telegram",
+        "n8n-nodes-base.code",
+        "n8n-nodes-base.dataTable",
+    }
 )
 
 # Locally the JS logic tests skip without Node.js; in CI (GitHub sets CI=true) they must run.
@@ -255,13 +271,17 @@ def test_bot_is_triggered_by_a_header_auth_post_webhook(bot: dict[str, Any]) -> 
     versions = {node["name"]: node["typeVersion"] for node in bot["nodes"]}
     assert versions[TRIGGER] == 2
     assert versions[GATE] == 2.2
+    assert versions[VALID] == 2.2
+    assert versions[IS_NEW] == 2.2
+    for name in DATA_TABLE_NODES:
+        assert versions[name] == 1.1
     assert versions[RESPOND] == 1.1
     assert _outputs(bot, TRIGGER) == [[CONFIG]]
     assert _outputs(bot, CONFIG) == [[GATE]]
 
 
 def test_owner_gate_guards_every_side_effect(bot: dict[str, Any]) -> None:
-    assert _outputs(bot, GATE) == [[PARSE], [RESPOND]]
+    assert _outputs(bot, GATE) == [[CHECK], [RESPOND]]
 
     # Everything reachable from the trigger without passing the gate's "true" output.
     seen = _reachable(bot, TRIGGER, skip=(GATE, 0))
@@ -307,6 +327,10 @@ def test_setup_notes_describe_the_webhook_setup(bot: dict[str, Any]) -> None:
         "Deactivate any older copy",
         # Rotating the credential without setWebhook would 403 every update.
         "Rotate",
+        # The update_id check needs this Data Table (002 research.md R-008).
+        DEDUP_TABLE,
+        "updateId",
+        "N8N_CONCURRENCY_PRODUCTION_LIMIT",
     ):
         assert fragment in notes
     assert "Restrict to Chat IDs" not in notes
@@ -378,7 +402,192 @@ def test_owner_gate_prefers_the_webhook_body(bot: dict[str, Any]) -> None:
     assert result is False
 
 
+# --------------------------------------------------------------------------- update_id dedup
+# Telegram re-delivers an update it has not seen answered within ~60 s, which every n8n cold start
+# exceeds, and it does not promise in-order delivery (002 research.md R-008, 003 R-005,
+# contracts/n8n-webhooks.md §2). Behind the owner gate, the bot keeps one Data Table row per
+# update_id it has seen (pruned after 24 h) and answers an exact repeat with HTTP 200 only.
+
+
+def test_dedup_runs_between_the_owner_gate_and_parse(bot: dict[str, Any]) -> None:
+    assert _outputs(bot, GATE)[0] == [CHECK]
+    assert _outputs(bot, CHECK) == [[VALID]]
+    # An absent or invalid update_id answers 200 without touching the Data Table.
+    assert _outputs(bot, VALID) == [[FIND], [RESPOND]]
+    assert _outputs(bot, FIND) == [[IS_NEW]]
+    # New update: record it before any API call or reply (at most once). Repeat: answer 200 only.
+    assert _outputs(bot, IS_NEW) == [[SAVE], [RESPOND]]
+    assert _outputs(bot, SAVE) == [[PRUNE]]
+    assert _outputs(bot, PRUNE) == [[PARSE]]
+    assert _reachable(bot, VALID, skip=(VALID, 0)) == {VALID, RESPOND}
+    assert _reachable(bot, IS_NEW, skip=(IS_NEW, 0)) == {IS_NEW, RESPOND}
+
+
+def test_dedup_nodes_use_the_data_table_by_name(bot: dict[str, Any]) -> None:
+    for name in DATA_TABLE_NODES:
+        node = _node(bot, name)
+        assert node["type"] == "n8n-nodes-base.dataTable"
+        parameters = node["parameters"]
+        assert parameters["resource"] == "row"
+        # By name, so no instance-specific table ID is committed or has to be mapped after import.
+        assert parameters["dataTableId"] == {"__rl": True, "mode": "name", "value": DEDUP_TABLE}
+    uuid = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    parameters = [_node(bot, name)["parameters"] for name in DATA_TABLE_NODES]
+    assert not re.search(uuid, json.dumps(parameters))
+    assert "cachedResult" not in BOT_PATH.read_text("utf-8")
+
+
+def test_find_update_id_looks_up_the_exact_id(bot: dict[str, Any]) -> None:
+    node = _node(bot, FIND)
+    parameters = node["parameters"]
+    assert parameters["operation"] == "get"
+    assert parameters["matchType"] == "allConditions"
+    assert parameters["filters"] == {
+        "conditions": [
+            {"keyName": "updateId", "condition": "eq", "keyValue": "={{ $json.update_id }}"}
+        ]
+    }
+    assert parameters.get("returnAll", False) is False
+    assert parameters["limit"] == 1
+    # No match returns no rows; one empty item keeps the run going to "New update?".
+    assert node["alwaysOutputData"] is True
+    # A failed lookup stops the run without a 200, so Telegram re-delivers the update later.
+    assert node.get("onError", "stopWorkflow") == "stopWorkflow"
+
+
+def test_save_update_id_inserts_one_row_before_any_side_effect(bot: dict[str, Any]) -> None:
+    node = _node(bot, SAVE)
+    parameters = node["parameters"]
+    assert parameters["operation"] == "insert"
+    columns = parameters["columns"]
+    assert columns["mappingMode"] == "defineBelow"
+    assert columns["value"] == {"updateId": "={{ $('Check update_id').first().json.update_id }}"}
+    assert [(column["id"], column["type"]) for column in columns["schema"]] == [
+        ("updateId", "number")
+    ]
+    # A failed write stops the run before the API call or the reply.
+    assert node.get("onError", "stopWorkflow") == "stopWorkflow"
+
+
+def test_prune_is_best_effort_and_keeps_the_new_row(bot: dict[str, Any]) -> None:
+    node = _node(bot, PRUNE)
+    parameters = node["parameters"]
+    assert parameters["operation"] == "deleteRows"
+    assert parameters["matchType"] == "allConditions"
+    # Only rows created more than 24 h ago: never the row "Save update_id" just wrote.
+    assert parameters["filters"] == {
+        "conditions": [
+            {
+                "keyName": "createdAt",
+                "condition": "lt",
+                "keyValue": "={{ $now.minus({ hours: 24 }).toISO() }}",
+            }
+        ]
+    }
+    assert parameters.get("options", {}).get("dryRun", False) is False
+    # Deleting nothing, or failing, still lets the command run.
+    assert node["alwaysOutputData"] is True
+    assert node["onError"] == "continueRegularOutput"
+
+
+def test_parse_command_runs_once_per_update(bot: dict[str, Any]) -> None:
+    # The prune can emit several deleted rows: the command must still run (and reply) once.
+    assert _node(bot, PARSE)["executeOnce"] is True
+
+
+def _if_expression(bot: dict[str, Any], name: str) -> str:
+    conditions = _node(bot, name)["parameters"]["conditions"]
+    assert conditions["combinator"] == "and"
+    assert conditions["options"]["typeValidation"] == "strict"
+    (condition,) = conditions["conditions"]
+    assert condition["operator"] == {"type": "boolean", "operation": "true", "singleValue": True}
+    return _expression(condition["leftValue"])
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("value", "expected"), [(True, True), (False, False), ("true", False), (None, False)]
+)
+def test_valid_update_id_gate_requires_a_strict_boolean(
+    bot: dict[str, Any], value: Any, expected: bool
+) -> None:
+    result = _run_js(f"return ({_if_expression(bot, VALID)});", json_input={"valid": value})
+
+    assert result is expected
+
+
+@requires_node
+@pytest.mark.parametrize(
+    ("found", "expected"),
+    [
+        ({}, True),  # no row: the Get node's alwaysOutputData item
+        ({"id": 3, "updateId": 100, "createdAt": "2026-12-10T10:00:00.000Z"}, False),
+    ],
+)
+def test_new_update_gate_is_true_only_without_a_stored_row(
+    bot: dict[str, Any], found: dict[str, Any], expected: bool
+) -> None:
+    result = _run_js(f"return ({_if_expression(bot, IS_NEW)});", json_input=found)
+
+    assert result is expected
+
+
+def _with_id(update_id: Any) -> dict[str, Any]:
+    update = _update({"chat": {"id": int(OWNER_CHAT_ID)}, "text": "/price hades"})
+    update["body"]["update_id"] = update_id
+    return update
+
+
+@requires_node
+@pytest.mark.parametrize("update_id", [1, 100, 2**53 - 1])
+def test_check_update_id_accepts_positive_safe_integers(
+    bot: dict[str, Any], update_id: int
+) -> None:
+    result = _run_js(_code(bot, CHECK), json_input=_with_id(update_id))
+
+    assert result == {"json": {"update_id": update_id, "valid": True}}
+
+
+@requires_node
+@pytest.mark.parametrize("update_id", [None, 0, -5, "100", 1.5, 2**53, True, {"id": 1}], ids=repr)
+def test_check_update_id_rejects_missing_or_invalid_ids(
+    bot: dict[str, Any], update_id: Any
+) -> None:
+    update = _with_id(update_id)
+    if update_id is None:
+        del update["body"]["update_id"]
+
+    result = _run_js(_code(bot, CHECK), json_input=update)
+
+    # Not valid, so the run only answers 200: no lookup, no write, no reply.
+    assert result == {"json": {"update_id": None, "valid": False}}
+
+
+@requires_node
+def test_check_update_id_prefers_the_webhook_body(bot: dict[str, Any]) -> None:
+    update = _with_id(100)
+    update["update_id"] = 5
+
+    result = _run_js(_code(bot, CHECK), json_input=update)
+
+    assert result == {"json": {"update_id": 100, "valid": True}}
+
+
+@requires_node
+def test_check_update_id_accepts_a_top_level_update_id(bot: dict[str, Any]) -> None:
+    update = {"update_id": 100, "message": {"text": "/price hades"}}
+
+    result = _run_js(_code(bot, CHECK), json_input=update)
+
+    assert result == {"json": {"update_id": 100, "valid": True}}
+
+
 # --------------------------------------------------------------------------- command parsing
+
+
+def _parse(bot: dict[str, Any], update: dict[str, Any]) -> Any:
+    """Runs "Parse command" after the dedup nodes: the update comes from the trigger node."""
+    return _run_js(_code(bot, PARSE), json_input=PRUNED_ROW, nodes={TRIGGER: update})
 
 
 @requires_node
@@ -393,7 +602,7 @@ def test_owner_gate_prefers_the_webhook_body(bot: dict[str, Any]) -> None:
     ],
 )
 def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> None:
-    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
+    result = _parse(bot, _update({"text": text}))
 
     assert result == {"json": {"command": "price", "query": query}}
 
@@ -432,7 +641,7 @@ def test_parse_price_commands(bot: dict[str, Any], text: str, query: str) -> Non
     ],
 )
 def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
+    result = _parse(bot, _update({"text": text}))
 
     assert result == {"json": {"command": "watch", "body": body}}
     assert isinstance(result["json"]["body"]["target_price_cents"], int)
@@ -464,7 +673,7 @@ def test_parse_watch_commands(bot: dict[str, Any], text: str, body: dict[str, An
     ],
 )
 def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) -> None:
-    result = _run_js(_code(bot, PARSE), json_input=_update({"text": text}))
+    result = _parse(bot, _update({"text": text}))
 
     assert result["json"]["command"] == "usage"
     hint = result["json"]["reply_text"]
@@ -476,7 +685,7 @@ def test_invalid_commands_reply_with_usage_hint(bot: dict[str, Any], text: str) 
 
 @requires_node
 def test_non_text_messages_get_usage_hint(bot: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input=_update({"sticker": {"file_id": "x"}}))
+    result = _parse(bot, _update({"sticker": {"file_id": "x"}}))
 
     assert result["json"]["command"] == "usage"
 
@@ -486,14 +695,14 @@ def test_parse_command_reads_the_webhook_body_first(bot: dict[str, Any]) -> None
     update = _update({"text": "/price hades"})
     update["message"] = {"text": "/watch steam 1091500 BRL 100"}
 
-    result = _run_js(_code(bot, PARSE), json_input=update)
+    result = _parse(bot, update)
 
     assert result == {"json": {"command": "price", "query": "hades"}}
 
 
 @requires_node
 def test_parse_command_accepts_a_top_level_message(bot: dict[str, Any]) -> None:
-    result = _run_js(_code(bot, PARSE), json_input={"message": {"text": "/preco hades"}})
+    result = _parse(bot, {"message": {"text": "/preco hades"}})
 
     assert result == {"json": {"command": "price", "query": "hades"}}
 
@@ -549,7 +758,7 @@ def test_reply_node_answers_the_owner_chat_in_plain_text(bot: dict[str, Any]) ->
     assert "parse_mode" not in reply["parameters"].get("additionalFields", {})
 
 
-@pytest.mark.parametrize("name", [PARSE, FORMAT_PRICE, FORMAT_WATCH])
+@pytest.mark.parametrize("name", [PARSE, CHECK, FORMAT_PRICE, FORMAT_WATCH])
 def test_code_nodes_use_integer_arithmetic_only(bot: dict[str, Any], name: str) -> None:
     code = _code(bot, name)
     for forbidden in ("parseFloat", "toFixed", "/ 100", "/100", "Math.round", "toLocaleString"):

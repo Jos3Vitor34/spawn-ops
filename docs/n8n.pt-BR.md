@@ -25,7 +25,13 @@ depois de cada cold start, então o agendador durável também fica desligado
 agente, que estes workflows não usam; desligado, o n8n volta ao agendador legado em memória, e a
 limpeza de execuções continua em timers em memória enquanto há uma instância de pé. O n8n 3.4.4
 marca essa variável como obsoleta, então remova-a antes de atualizar para uma versão que descarte o
-agendador em memória. Os Code nodes rodam no task runner embutido do n8n (modo interno), que o n8n
+agendador em memória. As execuções de produção (as iniciadas por um webhook) rodam uma de cada vez
+(`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`): as outras esperam numa fila, por ordem de chegada, então
+uma atualização do Telegram reenviada só roda depois que a primeira gravou o `update_id` dela (veja
+[Atualizações repetidas](#atualizações-repetidas)). Por isso, um comando do Telegram enviado durante
+um dispatch de alertas espera o dispatch terminar, e um dispatch pode esperar até cerca de um minuto
+atrás de um comando do Telegram antes de o timeout de execução de 300 s começar. O editor, o `/healthz/readiness` e as requisições
+recusadas pelo Header Auth nunca esperam. Os Code nodes rodam no task runner embutido do n8n (modo interno), que o n8n
 não recomenda para produção: código que escapa do sandbox dele tem o mesmo acesso do próprio n8n.
 Aqui, só a conta de dono edita workflows. Code nodes e expressões não conseguem ler variáveis de
 ambiente (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), e o diagnóstico e a verificação de versão ficam
@@ -79,7 +85,8 @@ determinística: `https://n8n-<project_number>.<region>.run.app`.
    gravar a execução com erro e o Cloud Scheduler sinalizar a falha (sem retentativa).
 
 O timeout de execução é de 300 s, dentro do prazo de 330 s do Scheduler e do timeout de
-requisição de 360 s do Cloud Run. Com os canais saudáveis, um lote cheio (20 alertas × 2 canais
+requisição de 360 s do Cloud Run. O n8n roda uma execução de produção de cada vez, então um dispatch que chega
+durante um comando do Telegram primeiro espera por ele (até cerca de um minuto). Com os canais saudáveis, um lote cheio (20 alertas × 2 canais
 com a pausa) leva cerca de 1–2 minutos. Uma queda de preço qualificada encontrada por uma coleta é
 notificada cerca de 15–20 minutos depois. O que a execução deixar para trás (uma entrega em backoff
 de retentativa, ou alertas além do `limit=20`) espera a próxima execução, 6 horas depois. O despacho
@@ -169,12 +176,16 @@ Configuração antes de publicar:
    - **Header Auth** `SpawnOps operator API token` (para o `/watch`);
    - **Header Auth** chamada `SpawnOps Telegram webhook secret`: nome
      `X-Telegram-Bot-Api-Secret-Token`, valor o secret do passo 1.
-3. Em **Workflow configuration**, defina `api_base_url` e `owner_chat_id` (o ID numérico do seu
+3. Crie a Data Table `spawnops_telegram_dedup` (**Overview** > **Data tables**, no mesmo projeto do
+   workflow) com uma coluna: `updateId` (number). Os nós a encontram pelo nome, então nenhum ID
+   precisa ser copiado para o workflow; enquanto ela não existir, todo comando do dono falha antes
+   da chamada à API (os outros chats continuam recebendo HTTP 200).
+4. Em **Workflow configuration**, defina `api_base_url` e `owner_chat_id` (o ID numérico do seu
    chat). Confirme que o nó **Telegram webhook** usa `SpawnOps Telegram webhook secret`.
-4. Se uma instância antiga do n8n (por exemplo, uma local) ainda roda este bot com o Telegram
+5. Se uma instância antiga do n8n (por exemplo, uma local) ainda roda este bot com o Telegram
    Trigger anterior, desative-o lá primeiro. O trigger antigo registra a própria URL de webhook no
    Telegram sempre que é ativado, e isso tiraria o bot do Cloud Run.
-5. **Publique** o workflow e registre o webhook no Telegram uma única vez. O token e o
+6. **Publique** o workflow e registre o webhook no Telegram uma única vez. O token e o
    secret são lidos do prompt e passados ao `curl` por descritores de arquivo, então ficam fora do
    histórico do shell e da lista de processos:
 
@@ -194,6 +205,36 @@ Configuração antes de publicar:
    `last_error_message`. Em caso de falha, o `--fail-with-body` mostra a descrição do erro do
    Telegram, que nunca contém o token.
 
+### Atualizações repetidas
+
+O Telegram reenvia uma atualização quando não recebe um HTTP 2xx em cerca de 60 segundos. Um cold
+start do n8n demora mais que isso (cerca de 90 a 100 segundos até o workflow rodar), então o
+primeiro comando depois de um período parado chegava duas vezes e recebia duas respostas. O
+Telegram também não promete entregar as atualizações em ordem. Depois do filtro do dono, o workflow
+guarda uma linha por `update_id` já visto na Data Table do n8n `spawnops_telegram_dedup`:
+
+1. **Check update_id** só aceita um `update_id` inteiro positivo; **Valid update_id?** manda
+   qualquer outra atualização direto para **Respond 200 OK**, sem consulta, sem gravação e sem
+   resposta;
+2. **Find update_id** procura exatamente esse `update_id`, e **New update?** manda uma repetição
+   direto para **Respond 200 OK**, sem chamada à API e sem resposta;
+3. **Save update_id** grava um `update_id` novo antes de qualquer chamada à API ou resposta, então
+   cada comando é respondido no máximo uma vez;
+4. **Prune old update_ids** apaga as linhas criadas há mais de 24 horas, para a tabela continuar
+   minúscula. A limpeza é best effort: quando não apaga nada ou falha, o comando roda do mesmo
+   jeito, e ela nunca toca a linha recém-gravada. O **Parse command** roda uma vez só, mesmo quando
+   a limpeza devolve várias linhas apagadas.
+
+Só uma repetição exata é descartada, então dois comandos diferentes são respondidos em qualquer
+ordem de chegada (por exemplo, um `/watch` e um `/price` enviados enquanto o n8n subia), e o
+`update_id` aleatório que o Telegram escolhe depois de uma semana sem atualizações é só mais um id
+novo. As duas entregas da mesma atualização chegam ao n8n no mesmo instante, e o n8n roda as
+execuções de produção uma de cada vez (`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`), então a segunda
+entrega encontra a linha que a primeira gravou. Se a consulta ou a gravação na Data Table falhar, a
+execução para sem HTTP 200, e o Telegram reenvia a atualização mais tarde. O primeiro comando
+depois de um período parado ainda leva cerca de dois minutos, o preço de o n8n escalar a zero.
+
+
 ### Smoke test ao vivo
 
 1. **Sem o secret.** Esta requisição precisa retornar HTTP 403:
@@ -204,9 +245,9 @@ Configuração antes de publicar:
    ```
 
 2. **Dono, com cold start.** Espere o serviço `n8n` escalar a zero (cerca de 15 minutos sem
-   requisições) e envie `/price hades` do chat do dono. A resposta chega em cerca de 30 segundos;
-   com a instância quente, em poucos segundos. Depois teste `/watch ...` e uma mensagem de texto
-   comum (dica de uso).
+   requisições) e envie `/price hades` do chat do dono. Chega exatamente uma resposta, em cerca de
+   dois minutos; com a instância quente, em poucos segundos. A Data Table passa a ter uma linha com o
+   `update_id` da atualização. Depois teste `/watch ...` e uma mensagem de texto comum (dica de uso).
 3. **Outro chat.** Envie `/price hades` de um segundo chat. Ele não pode receber resposta nem
    causar chamada à API.
 

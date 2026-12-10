@@ -71,7 +71,9 @@ resource "google_cloud_scheduler_job" "n8n_dispatch_alerts" {
   # lifetime plus the Neon auto-suspend delay), so the cadence is aligned with the collections.
   paused = var.n8n_dispatch_paused
 
-  # The attempt must outlive the workflow's execution timeout.
+  # The attempt must outlive the workflow's execution timeout. n8n runs one production execution at
+  # a time (N8N_CONCURRENCY_PRODUCTION_LIMIT=1, R-005), so a dispatch can first wait up to ~60 s
+  # behind a Telegram command; typical dispatches take far less than the 300 s timeout.
   attempt_deadline = "${local.n8n_dispatch_attempt_deadline_seconds}s"
 
   # Zero retries (the default, so no retry_config block; see the collect job): pending deliveries

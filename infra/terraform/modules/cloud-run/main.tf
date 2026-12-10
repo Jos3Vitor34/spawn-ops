@@ -394,6 +394,15 @@ resource "google_cloud_run_v2_service" "n8n" {
         name  = "N8N_SCHEDULER_ENABLED"
         value = "false"
       }
+      # One production execution at a time (R-005). Telegram re-delivers an update it has not seen
+      # answered within ~60 s, which every cold start exceeds; queued behind the first run, the
+      # re-delivery finds the update_id row it stored in the bot's dedup Data Table (002
+      # research.md R-008).
+      # Manual runs, the editor and /healthz are not production executions and never wait.
+      env {
+        name  = "N8N_CONCURRENCY_PRODUCTION_LIMIT"
+        value = "1"
+      }
       env {
         # Never add a new version to rotate this key: env secrets resolve at instance start, and
         # n8n could no longer decrypt the credentials it already stored in Neon.

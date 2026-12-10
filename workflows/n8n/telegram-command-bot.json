@@ -3,8 +3,8 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## SpawnOps Telegram command bot\n\nOwner-only interactive commands (FR-012 to FR-014, research.md R-008):\n- `/price <game>` or `/preco <game>`: `GET /api/v1/prices/compare` (public, rate limited); replies with the top 5 ranked offers per currency (BRL and USD never mixed), badges, degraded storefronts and direct links.\n- `/watch <storefront> <external_id> <BRL|USD> <target_price_cents>`: `POST /api/v1/catalog/watch` (idempotent create/update).\n- Anything else from the owner gets a short usage hint.\n\n**Trigger:** the Telegram Bot API POSTs each update to `POST /webhook/spawnops-telegram-bot` on the n8n Cloud Run service. The **Telegram webhook** node uses Header Auth (credential `SpawnOps Telegram webhook secret`, header `X-Telegram-Bot-Api-Secret-Token`), so n8n answers HTTP 403 to any request without the exact secret before a single node runs. Every update that passes auth and runs without a workflow error ends in **Respond 200 OK** (`{\"ok\": true}`), which stops Telegram from redelivering; on the owner path it is sent only after the reply, so Cloud Run keeps the CPU allocated until the run completes.\n\n**Owner gate:** every message whose `chat.id` differs from `owner_chat_id` goes from **Owner chat only** straight to **Respond 200 OK**, with no API call, no reply and no mutation. A placeholder or non-numeric `owner_chat_id` matches nothing.\n\n**Setup before activating** (no secrets live in this file):\n1. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `owner_chat_id` (your numeric Telegram chat ID).\n2. Credentials: *Telegram API* named `SpawnOps Telegram bot` (bot token); *Header Auth* named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`; *Header Auth* named `SpawnOps Telegram webhook secret` with name `X-Telegram-Bot-Api-Secret-Token` and a random value of 32+ characters from `A-Z`, `a-z`, `0-9`, `_` and `-` (the set Telegram accepts).\n3. Deactivate any older copy of this bot that uses the Telegram Trigger node on every other n8n instance first: that trigger calls `setWebhook` when activated and `deleteWebhook` when deactivated, which would take the webhook away from this workflow.\n4. Activate the workflow, then register the webhook once with the Bot API `setWebhook` method: `url` = `<n8n_uri>/webhook/spawnops-telegram-bot`, `secret_token` = the same secret, `allowed_updates` = `[\"message\"]`. Confirm with `getWebhookInfo` (`url` must be this n8n, with no `last_error_message`).\n\n**Rotate** the secret by updating the credential and calling `setWebhook` with the new `secret_token` right after; until both match, every update gets HTTP 403.\n\nReplies are plain text (no parse mode). Error bodies from the API are never echoed to the chat.",
-        "height": 680,
+        "content": "## SpawnOps Telegram command bot\n\nOwner-only interactive commands (FR-012 to FR-014, research.md R-008):\n- `/price <game>` or `/preco <game>`: `GET /api/v1/prices/compare` (public, rate limited); replies with the top 5 ranked offers per currency (BRL and USD never mixed), badges, degraded storefronts and direct links.\n- `/watch <storefront> <external_id> <BRL|USD> <target_price_cents>`: `POST /api/v1/catalog/watch` (idempotent create/update).\n- Anything else from the owner gets a short usage hint.\n\n**Trigger:** the Telegram Bot API POSTs each update to `POST /webhook/spawnops-telegram-bot` on the n8n Cloud Run service. The **Telegram webhook** node uses Header Auth (credential `SpawnOps Telegram webhook secret`, header `X-Telegram-Bot-Api-Secret-Token`), so n8n answers HTTP 403 to any request without the exact secret before a single node runs. Every update that passes auth and runs without a workflow error ends in **Respond 200 OK** (`{\"ok\": true}`), which stops Telegram from redelivering; on the owner path it is sent only after the reply, so Cloud Run keeps the CPU allocated until the run completes.\n\n**Owner gate:** every message whose `chat.id` differs from `owner_chat_id` goes from **Owner chat only** straight to **Respond 200 OK**, with no API call, no reply and no mutation. A placeholder or non-numeric `owner_chat_id` matches nothing.\n\n**Repeated updates:** Telegram re-sends an update it has not seen answered within about 60 s, which every n8n cold start exceeds, and it may deliver updates out of order. Behind the owner gate, **Check update_id** accepts only a positive whole `update_id`, **Find update_id** looks it up in the Data Table `spawnops_telegram_dedup` (one row per update), and an exact repeat or an invalid id goes straight to **Respond 200 OK**. A new id is stored by **Save update_id** before any API call or reply; **Prune old update_ids** then deletes rows older than 24 h (best effort). The n8n service runs with `N8N_CONCURRENCY_PRODUCTION_LIMIT=1`, so a re-delivery waits for the first run and finds its row.\n\n**Setup before activating** (no secrets live in this file):\n1. Create the Data Table `spawnops_telegram_dedup` (Overview > Data tables, in the project of this workflow) with one column: `updateId` (number). The nodes find it by name, and every owner command fails until it exists.\n2. Edit **Workflow configuration**: `api_base_url` (analytics-py Cloud Run URL) and `owner_chat_id` (your numeric Telegram chat ID).\n3. Credentials: *Telegram API* named `SpawnOps Telegram bot` (bot token); *Header Auth* named `SpawnOps operator API token` with `Authorization: Bearer <OPERATOR_API_TOKEN>`; *Header Auth* named `SpawnOps Telegram webhook secret` with name `X-Telegram-Bot-Api-Secret-Token` and a random value of 32+ characters from `A-Z`, `a-z`, `0-9`, `_` and `-` (the set Telegram accepts).\n4. Deactivate any older copy of this bot that uses the Telegram Trigger node on every other n8n instance first: that trigger calls `setWebhook` when activated and `deleteWebhook` when deactivated, which would take the webhook away from this workflow.\n5. Activate the workflow, then register the webhook once with the Bot API `setWebhook` method: `url` = `<n8n_uri>/webhook/spawnops-telegram-bot`, `secret_token` = the same secret, `allowed_updates` = `[\"message\"]`. Confirm with `getWebhookInfo` (`url` must be this n8n, with no `last_error_message`).\n\n**Rotate** the secret by updating the credential and calling `setWebhook` with the new `secret_token` right after; until both match, every update gets HTTP 403.\n\nReplies are plain text (no parse mode). Error bodies from the API are never echoed to the chat.",
+        "height": 940,
         "width": 560
       },
       "name": "Setup notes",
@@ -12,7 +12,7 @@
       "typeVersion": 1,
       "position": [
         -420,
-        -480
+        -740
       ],
       "id": "d0541f38-38bc-56d2-8c75-00967e2f7b9d"
     },
@@ -107,16 +107,202 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// Parses the owner's Telegram command (research.md R-008). Arguments are validated here, so the\n// analytics API only receives well-formed requests; anything else gets a short usage hint and\n// causes no HTTP call. Integers come from digit-only strings: no floats (Principle II).\nconst USAGE = [\n  'Usage:',\n  '/price <game> or /preco <game> - compare live prices (top 5 per currency)',\n  '/watch <storefront> <external_id> <BRL|USD> <target_price_cents>',\n  'Storefronts: steam, gog, epic',\n  'Example: /watch epic cyberpunk-2077 BRL 7500',\n].join('\\n');\nconst MAX_QUERY_LENGTH = 120;\nconst MAX_CENTS = 2147483647;\nconst EXTERNAL_ID_PATTERNS = {\n  steam: /^[1-9][0-9]{0,9}$/,\n  gog: /^[1-9][0-9]{0,11}$/,\n  epic: /^[a-z0-9][a-z0-9-]{0,127}$/,\n};\nconst CURRENCIES = { steam: ['BRL', 'USD'], gog: ['BRL', 'USD'], epic: ['BRL', 'USD'] };\n\nconst usage = () => ({ json: { command: 'usage', reply_text: USAGE } });\n\n// The Webhook node nests Telegram's update under `body`; a top-level `message` is the fallback.\nconst message = $json.body?.message ?? $json.message;\nconst raw = message?.text;\nconst text = typeof raw === 'string' ? raw.trim() : '';\nconst match = /^\\/(price|preco|preço|watch)(?:@[A-Za-z0-9_]{1,64})?(?:\\s+([\\s\\S]*))?$/iu.exec(text);\nif (!match) {\n  return usage();\n}\nconst command = match[1].toLowerCase();\nconst args = (match[2] ?? '').trim();\n\nif (command !== 'watch') {\n  const query = args.replace(/\\s+/g, ' ');\n  if (query.length === 0 || [...query].length > MAX_QUERY_LENGTH) {\n    return usage();\n  }\n  return { json: { command: 'price', query } };\n}\n\nconst parts = args.split(/\\s+/).filter(Boolean);\nif (parts.length !== 4) {\n  return usage();\n}\nconst storefront = parts[0].toLowerCase();\nconst externalId = parts[1];\nconst currency = parts[2].toUpperCase();\nconst target = parts[3];\nconst known = Object.prototype.hasOwnProperty.call(EXTERNAL_ID_PATTERNS, storefront);\nif (\n  !known\n  || !EXTERNAL_ID_PATTERNS[storefront].test(externalId)\n  || !CURRENCIES[storefront].includes(currency)\n  || !/^[0-9]{1,10}$/.test(target)\n  || Number(target) > MAX_CENTS\n) {\n  return usage();\n}\nreturn {\n  json: {\n    command: 'watch',\n    body: { storefront, external_id: externalId, currency, target_price_cents: Number(target) },\n  },\n};"
+        "jsCode": "// Validates the Telegram update_id (002 research.md R-008). Telegram re-sends an update it has not\n// seen answered within ~60 s, which every n8n cold start exceeds, so the next nodes drop an exact\n// repeat of an update_id already stored in the Data Table. Only a positive safe integer is valid:\n// an absent or invalid update_id only gets HTTP 200, with no lookup, no write and no reply.\n// The Webhook node nests Telegram's update under `body`; a top-level `update_id` is the fallback.\nconst id = $json.body?.update_id ?? $json.update_id;\nconst valid = Number.isSafeInteger(id) && id > 0;\nreturn { json: { update_id: valid ? id : null, valid } };\n"
+      },
+      "name": "Check update_id",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        100
+      ],
+      "id": "7cd2e971-9936-4113-b773-51e37a8ea3bb"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "53d52875-bc68-4cd2-9447-16ebb8ed43e1",
+              "leftValue": "={{ $json.valid === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Valid update_id?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        500,
+        100
+      ],
+      "id": "64e4aae1-ce60-4ee3-8dd9-7eb58b8525da"
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "spawnops_telegram_dedup"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "updateId",
+              "condition": "eq",
+              "keyValue": "={{ $json.update_id }}"
+            }
+          ]
+        },
+        "limit": 1
+      },
+      "name": "Find update_id",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        80
+      ],
+      "alwaysOutputData": true,
+      "id": "69f3c128-1cc6-449f-a39c-3ac61f9c4b81"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cd2428fa-9d45-4903-87b9-799bd05ae652",
+              "leftValue": "={{ $json.updateId === undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "New update?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        80
+      ],
+      "id": "8a7a1e64-1b6f-4867-b1da-72adcde5d1a4"
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "spawnops_telegram_dedup"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "updateId": "={{ $('Check update_id').first().json.update_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "updateId",
+              "displayName": "updateId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "name": "Save update_id",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1160,
+        60
+      ],
+      "id": "d0bcf0cf-954a-403f-a5f4-428e25dee501"
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "spawnops_telegram_dedup"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "createdAt",
+              "condition": "lt",
+              "keyValue": "={{ $now.minus({ hours: 24 }).toISO() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Prune old update_ids",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1380,
+        60
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "id": "f645f575-5f9c-4f2e-9a60-8b196550a293"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Parses the owner's Telegram command (research.md R-008). Arguments are validated here, so the\n// analytics API only receives well-formed requests; anything else gets a short usage hint and\n// causes no HTTP call. Integers come from digit-only strings: no floats (Principle II).\nconst USAGE = [\n  'Usage:',\n  '/price <game> or /preco <game> - compare live prices (top 5 per currency)',\n  '/watch <storefront> <external_id> <BRL|USD> <target_price_cents>',\n  'Storefronts: steam, gog, epic',\n  'Example: /watch epic cyberpunk-2077 BRL 7500',\n].join('\\n');\nconst MAX_QUERY_LENGTH = 120;\nconst MAX_CENTS = 2147483647;\nconst EXTERNAL_ID_PATTERNS = {\n  steam: /^[1-9][0-9]{0,9}$/,\n  gog: /^[1-9][0-9]{0,11}$/,\n  epic: /^[a-z0-9][a-z0-9-]{0,127}$/,\n};\nconst CURRENCIES = { steam: ['BRL', 'USD'], gog: ['BRL', 'USD'], epic: ['BRL', 'USD'] };\n\nconst usage = () => ({ json: { command: 'usage', reply_text: USAGE } });\n\n// The dedup nodes run first, so the update comes from the trigger. The Webhook node nests\n// Telegram's update under `body`; a top-level `message` is the fallback.\nconst update = $('Telegram webhook').first().json;\nconst message = update.body?.message ?? update.message;\nconst raw = message?.text;\nconst text = typeof raw === 'string' ? raw.trim() : '';\nconst match = /^\\/(price|preco|preço|watch)(?:@[A-Za-z0-9_]{1,64})?(?:\\s+([\\s\\S]*))?$/iu.exec(text);\nif (!match) {\n  return usage();\n}\nconst command = match[1].toLowerCase();\nconst args = (match[2] ?? '').trim();\n\nif (command !== 'watch') {\n  const query = args.replace(/\\s+/g, ' ');\n  if (query.length === 0 || [...query].length > MAX_QUERY_LENGTH) {\n    return usage();\n  }\n  return { json: { command: 'price', query } };\n}\n\nconst parts = args.split(/\\s+/).filter(Boolean);\nif (parts.length !== 4) {\n  return usage();\n}\nconst storefront = parts[0].toLowerCase();\nconst externalId = parts[1];\nconst currency = parts[2].toUpperCase();\nconst target = parts[3];\nconst known = Object.prototype.hasOwnProperty.call(EXTERNAL_ID_PATTERNS, storefront);\nif (\n  !known\n  || !EXTERNAL_ID_PATTERNS[storefront].test(externalId)\n  || !CURRENCIES[storefront].includes(currency)\n  || !/^[0-9]{1,10}$/.test(target)\n  || Number(target) > MAX_CENTS\n) {\n  return usage();\n}\nreturn {\n  json: {\n    command: 'watch',\n    body: { storefront, external_id: externalId, currency, target_price_cents: Number(target) },\n  },\n};"
       },
       "name": "Parse command",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        280,
+        1600,
         80
       ],
-      "id": "7cc447fd-5eb2-5bc0-82a0-9a6b32d4fecd"
+      "id": "7cc447fd-5eb2-5bc0-82a0-9a6b32d4fecd",
+      "executeOnce": true
     },
     {
       "parameters": {
@@ -202,7 +388,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        500,
+        1820,
         80
       ],
       "id": "4b7a4e6c-b1be-5d56-a737-eb93aa0276ca"
@@ -234,7 +420,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        740,
+        2060,
         -60
       ],
       "onError": "continueRegularOutput",
@@ -264,7 +450,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        740,
+        2060,
         100
       ],
       "onError": "continueRegularOutput",
@@ -284,7 +470,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        960,
+        2280,
         -60
       ],
       "id": "6c657535-b807-51c7-b70a-12b55af33521"
@@ -298,7 +484,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        960,
+        2280,
         100
       ],
       "id": "19757376-090a-55bb-af30-513907a04819"
@@ -318,7 +504,7 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        1200,
+        2520,
         100
       ],
       "credentials": {
@@ -341,7 +527,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1440,
+        2760,
         100
       ],
       "id": "4cfb1b01-9530-58e2-85b0-0be3177dadb8"
@@ -374,7 +560,7 @@
       "main": [
         [
           {
-            "node": "Parse command",
+            "node": "Check update_id",
             "type": "main",
             "index": 0
           }
@@ -382,6 +568,86 @@
         [
           {
             "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check update_id": {
+      "main": [
+        [
+          {
+            "node": "Valid update_id?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid update_id?": {
+      "main": [
+        [
+          {
+            "node": "Find update_id",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find update_id": {
+      "main": [
+        [
+          {
+            "node": "New update?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New update?": {
+      "main": [
+        [
+          {
+            "node": "Save update_id",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save update_id": {
+      "main": [
+        [
+          {
+            "node": "Prune old update_ids",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prune old update_ids": {
+      "main": [
+        [
+          {
+            "node": "Parse command",
             "type": "main",
             "index": 0
           }
