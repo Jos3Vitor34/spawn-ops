@@ -173,20 +173,28 @@ This document resolves all technical unknowns and records the architectural, Fin
 ## R-008: Interactive Telegram Commands Architecture (`workflows/n8n/`)
 
 - **Decision**: Create a dedicated companion n8n workflow file `workflows/n8n/telegram-command-bot.json` (keeping `workflows/n8n/deal-alert-dispatcher.json` focused exclusively on outbound alert polling/dispatching).
-  - **Trigger**: `n8n-nodes-base.telegramTrigger` listening for `message` updates.
-  - **Owner-only gate (`FR-012`)**: First node after trigger strictly checks `String($json.message?.chat?.id ?? '') === String(config.owner_chat_id)`. Any non-matching chat ID terminates immediately on the false branch with zero HTTP calls, zero replies, and zero mutations.
+  - **Trigger**: Originally `n8n-nodes-base.telegramTrigger`, superseded in Feature `003` (`specs/003-n8n-cloud-run/research.md` R-002/R-004 and `contracts/n8n-webhooks.md` §2) by a Header-Auth `POST /webhook/spawnops-telegram-bot` webhook with `responseMode: "responseNode"` under Cloud Run `cpu_idle = true`.
+  - **Owner-only gate (`FR-012`)**: First gate after configuration strictly checks `/^-?[0-9]{1,20}$/.test(owner)` and `String(message?.chat?.id ?? '') === owner`. Any non-matching chat ID terminates immediately on the false branch (`Respond 200 OK`) with zero DB writes, zero HTTP calls, zero replies, and zero mutations.
+  - **Exact `update_id` deduplication (hardened 2026-12-10)**: Because n8n Cloud Run cold starts (~95 s) exceed Telegram's ~60 s webhook timeout, Telegram redelivers the same `update_id` while the container boots and Cloud Run releases both deliveries together once `/healthz/readiness` passes. Immediately after `Owner chat only` and before `Parse command`:
+    - Validate `update_id` strictly as a positive safe integer (`Number.isSafeInteger(id) && id > 0`, read from `body.update_id ?? update_id`; absent/invalid IDs return `200 OK` without DB writes or side effects).
+    - Look up exact equality for `update_id` in the n8n Data Table named `spawnops_telegram_dedup` (referenced by name, never by environment-specific UUID, storing one row per seen `update_id`).
+    - If a matching row already exists, route directly to `Respond 200 OK` with zero API calls and zero Telegram replies.
+    - Otherwise, persist the `update_id` row **before** invoking `Parse command` / `analytics-py` / `Send reply` (at-most-once semantics) and prune rows older than 24 hours so table storage stays negligible in Neon's free tier.
+    - Pair with `N8N_CONCURRENCY_PRODUCTION_LIMIT=1` on the n8n Cloud Run service (`specs/003-n8n-cloud-run/research.md` R-005) so concurrent redeliveries serialize through the read-check-write sequence without racing, and set `executeOnce` on `Parse command` so duplicate table rows can never produce multiple replies.
   - **Command parser**:
     - `/price <game>` or `/preco <game>`: trims and validates query (1–120 chars), calls `GET {api_base_url}/api/v1/prices/compare?q={encoded_query}`, formats up to the top 5 ranked offers per currency (`BRL` and `USD` separately) using integer-cent string formatting (zero floats), showing storefront, final price, discount %, tracked/historical-low badges, degraded storefront notices (if any), and direct links.
-    - `/watch <storefront> <external_id> <currency> <target_price_cents>`: validates 4 positional arguments (`storefront` in `steam|gog|nuuvem|epic`, `external_id` non-empty slug/digits, `currency` in `BRL|USD`, `target_price_cents` non-negative integer). Calls `POST {api_base_url}/api/v1/catalog/watch` (a dedicated idempotent operator-authenticated endpoint on `analytics-py`!) using the `SpawnOps operator API token` Header Auth credential.
+    - `/watch <storefront> <external_id> <currency> <target_price_cents>`: validates 4 positional arguments (`storefront` in `steam|gog|epic`, `external_id` non-empty slug/digits, `currency` in `BRL|USD`, `target_price_cents` non-negative integer). Calls `POST {api_base_url}/api/v1/catalog/watch` (a dedicated idempotent operator-authenticated endpoint on `analytics-py`!) using the `SpawnOps operator API token` Header Auth credential.
     - Invalid syntax/args: replies in chat with a concise usage hint without mutating state.
   - **Why a dedicated `POST /api/v1/catalog/watch` endpoint on `analytics-py`?**
     - `FR-014` requires resolving `store_url` and game title from recent comparison cache (`price_search_cache`) when available, falling back to canonical allowlisted HTTPS URL templates + `<storefront>:<external_id>`, and idempotently creating or reactivating/updating the listing if `(storefront, external_id, currency)` already exists.
     - Putting that resolution + idempotent upsert + GCS manifest export inside `analytics-py` (protected by `OperatorBearerAuth`) keeps business logic, URL allowlist validation, and database access strictly inside Python (Constitution Principle I) rather than duplicating complex cache/SQL logic in n8n JavaScript!
 - **Rationale**:
-  - Separating `telegram-command-bot.json` from `deal-alert-dispatcher.json` isolates interactive webhook/polling triggers from the 30-minute alert schedule trigger and simplifies testing and operational rollback.
+  - Separating `telegram-command-bot.json` from `deal-alert-dispatcher.json` isolates interactive webhook handling from the 6-hourly alert dispatcher and simplifies testing and operational rollback.
   - Adding `POST /api/v1/catalog/watch` makes `/watch` atomic, idempotent, cache-aware, and 100% unit/integration tested with `pytest`.
+  - Exact `update_id` matching with 24-hour pruning avoids silently dropping valid commands when Telegram delivers updates out of order across parallel webhook connections (e.g., `/watch` id 100 queued behind `/price` id 101 during a cold start) or randomizes `update_id` after a week of inactivity.
 - **Alternatives Considered**:
   - *Orchestrating 4 sequential API calls inside n8n for `/watch`*: Rejected because n8n cannot inspect `price_search_cache` directly and multi-step create-or-update orchestration in n8n risks partial state and race conditions.
+  - *Single-row high-water-mark deduplication (`update_id <= last_update_id`)*: Rejected during code review because Telegram explicitly does not guarantee in-order webhook delivery (up to 40 parallel connections) and resets `update_id` randomly after ~1 week without updates; an out-of-order `/price` (id 101) completing before `/watch` (id 100) during a cold start would silently drop the state-mutating `/watch` command and all its retries.
 
 ---
 
