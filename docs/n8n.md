@@ -24,7 +24,13 @@ alone still left a few minutes of 503s after each cold start, so the durable sch
 these workflows do not use; with it off, n8n falls back to its legacy in-memory scheduler, and
 execution pruning keeps running on in-memory timers while an instance is up. n8n 3.4.4 marks this
 variable as deprecated, so remove it before upgrading to a release that drops the in-memory
-scheduler. Code nodes run in n8n's built-in task runner (internal mode), which n8n does not
+scheduler. Production executions (those started by a webhook) run one at a time
+(`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`): the others wait in a queue, in arrival order, so a
+re-delivered Telegram update runs only after the first one has stored its `update_id` (see
+[Repeated updates](#repeated-updates)). A Telegram command sent during an alert dispatch therefore
+waits for the dispatch to finish, and a dispatch can wait up to about a minute behind a Telegram
+command before its 300 s execution timeout starts. The editor, `/healthz/readiness` and requests rejected by Header
+Auth never wait. Code nodes run in n8n's built-in task runner (internal mode), which n8n does not
 recommend for production: code that escapes its sandbox has n8n's own access. Only the owner account
 can edit workflows here. Code nodes and expressions cannot read environment variables
 (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and diagnostics and version checks are off. Bootstrap: Steps
@@ -76,7 +82,8 @@ is deterministic: `https://n8n-<project_number>.<region>.run.app`.
    execution, and Cloud Scheduler marks the run as failed (without retrying).
 
 The execution timeout is 300 s, inside the 330 s Scheduler deadline and the 360 s Cloud Run
-request timeout. With healthy channels, a full batch (20 alerts × 2 channels with the pause) takes
+request timeout. n8n runs one production execution at a time, so a dispatch that arrives during a
+Telegram command first waits for it (up to about a minute). With healthy channels, a full batch (20 alerts × 2 channels with the pause) takes
 about 1–2 minutes. A qualifying price drop found by a collection is notified about 15–20 minutes
 later. Anything the run leaves behind (a delivery in retry backoff, or alerts beyond `limit=20`)
 waits for the next run, 6 hours later. The dispatch runs only 4 times a day because each run wakes
@@ -165,12 +172,16 @@ Setup before publishing:
    - **Header Auth** `SpawnOps operator API token` (for `/watch`);
    - **Header Auth** named `SpawnOps Telegram webhook secret`: name
      `X-Telegram-Bot-Api-Secret-Token`, value the secret from step 1.
-3. In **Workflow configuration**, set `api_base_url` and `owner_chat_id` (your numeric chat ID).
+3. Create the Data Table `spawnops_telegram_dedup` (**Overview** > **Data tables**, in the same
+   project as the workflow) with one column: `updateId` (number). The nodes find it by name, so no
+   ID has to be copied into the workflow; until it exists, every owner command fails before the API
+   call (other chats still get HTTP 200).
+4. In **Workflow configuration**, set `api_base_url` and `owner_chat_id` (your numeric chat ID).
    Confirm that the **Telegram webhook** node uses `SpawnOps Telegram webhook secret`.
-4. If an older n8n instance (for example a local one) still runs this bot with the previous
+5. If an older n8n instance (for example a local one) still runs this bot with the previous
    Telegram trigger, deactivate it there first. The old trigger registers its own webhook URL
    with Telegram whenever it is activated, which would take the bot away from Cloud Run.
-5. **Publish** the workflow, then register the webhook with Telegram once. The token
+6. **Publish** the workflow, then register the webhook with Telegram once. The token
    and the secret are read from the prompt and passed to `curl` through file descriptors, so they
    stay out of shell history and the process list:
 
@@ -190,6 +201,35 @@ Setup before publishing:
    `last_error_message`. On failure, `--fail-with-body` prints Telegram's error description,
    which never contains the token.
 
+### Repeated updates
+
+Telegram re-sends an update when it gets no HTTP 2xx within about 60 seconds. An n8n cold start
+takes longer than that (about 90 to 100 seconds before the workflow runs), so the first command
+after an idle period used to arrive twice and get two replies. Telegram also does not promise to
+deliver updates in order. Behind the owner gate, the workflow keeps one row per `update_id` it has
+seen in the n8n Data Table `spawnops_telegram_dedup`:
+
+1. **Check update_id** accepts only a positive whole `update_id`; **Valid update_id?** sends any
+   other update straight to **Respond 200 OK**, with no lookup, no write and no reply;
+2. **Find update_id** looks up that exact `update_id`, and **New update?** sends a repeat straight
+   to **Respond 200 OK**, with no API call and no reply;
+3. **Save update_id** stores a new `update_id` before any API call or reply, so each command is
+   answered at most once;
+4. **Prune old update_ids** deletes rows created more than 24 hours ago, so the table stays tiny.
+   It is best effort: when it deletes nothing or fails, the command still runs, and it never
+   touches the row just stored. **Parse command** runs once even when the prune emits several
+   deleted rows.
+
+Only an exact repeat is dropped, so two different commands are both answered whatever order they
+arrive in (for example a `/watch` and a `/price` sent while n8n was starting), and the random
+`update_id` Telegram picks after a week without updates is just another new id. The two
+deliveries of the same update reach n8n at the same moment, and n8n runs production executions one
+at a time (`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`), so the second delivery finds the row the first one
+stored. If the Data Table lookup or write fails, the run stops without HTTP 200, and Telegram
+re-sends the update later. The first command after an idle period still takes about two minutes,
+the price of scaling n8n to zero.
+
+
 ### Live smoke test
 
 1. **Missing secret.** This request must return HTTP 403:
@@ -200,9 +240,9 @@ Setup before publishing:
    ```
 
 2. **Owner, cold start.** Wait until the `n8n` service has scaled to zero (about 15 minutes
-   without requests), then send `/price hades` from the owner chat. The reply arrives within about
-   30 seconds; warm replies take a few seconds. Then try `/watch ...` and a plain text message
-   (usage hint).
+   without requests), then send `/price hades` from the owner chat. Exactly one reply arrives,
+   within about two minutes; warm replies take a few seconds. The Data Table now has a row with the
+   update's `update_id`. Then try `/watch ...` and a plain text message (usage hint).
 3. **Other chat.** Send `/price hades` from a second chat. It must get no reply and cause no API
    call.
 
