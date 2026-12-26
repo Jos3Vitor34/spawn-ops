@@ -1,16 +1,16 @@
 # Automated supply-chain updates across all SpawnOps ecosystems.
-# Weekly cadence with minor/patch grouping keeps PR volume low while ensuring
-# SHA-pinned Actions, Go/Python dependencies, Docker base images and Terraform
-# providers stay ahead of CI security gates (govulncheck, pip-audit, Trivy).
+# Monthly cadence: minor and patch releases share one pull request per entry,
+# majors arrive one by one, and the limit of 2 open pull requests per entry keeps
+# CI runs bounded. Between runs, the CI security gates (govulncheck, pip-audit,
+# Trivy) still flag vulnerable dependencies.
 version: 2
 
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(ci)"
     groups:
@@ -22,9 +22,8 @@ updates:
   - package-ecosystem: "gomod"
     directory: "/services/collector-go"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(collector-go)"
     groups:
@@ -36,9 +35,8 @@ updates:
   - package-ecosystem: "uv"
     directory: "/services/analytics-py"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(analytics-py)"
     groups:
@@ -50,20 +48,28 @@ updates:
   - package-ecosystem: "docker"
     directory: "/services/collector-go"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(collector-go)"
+    groups:
+      collector-image-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "docker"
     directory: "/services/analytics-py"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(analytics-py)"
+    groups:
+      analytics-image-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
     ignore:
       # Keep runtime image aligned with PYTHON_VERSION=3.12 in CI/Deploy.
       - dependency-name: "python"
@@ -74,9 +80,8 @@ updates:
   - package-ecosystem: "terraform"
     directory: "/infra/terraform/environments/prod"
     schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(terraform)"
     groups:
