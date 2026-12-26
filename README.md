@@ -33,11 +33,11 @@ Telegram bot (`/price`, `/watch`).
 <sub>The same alerts in both channels from a real run on 2026-12-02. The cross-store line shows
 Cyberpunk 2077 at R$ 59,97 on Steam and R$ 59,95 on GOG.</sub>
 
-<p align="center"><img src="docs/assets/telegram-price-command.gif" alt="The /price Cyberpunk 2077 command in Telegram: the command is sent, n8n starts from zero for 1 minute 40 seconds (sped up), and one reply lists the prices per store in BRL and USD" width="420"></p>
+<p align="center"><img src="docs/assets/telegram-price-command.gif" alt="The /price cyberpunk 2077 command in Telegram: about 6 seconds after it is sent, one reply lists the prices per store in BRL and USD, with links" width="420"></p>
 
-<sub>`/price` on the owner's Telegram bot, recorded on 2026-12-26. n8n was scaled to zero, so the reply
-took 1 min 40 s (the wait is sped up here). Telegram re-sent the command after 60 s, and the bot still
-answered once (see [Lessons from production](#lessons-from-production)).</sub>
+<sub>`/price` on the owner's Telegram bot, recorded in real time on 2026-12-26. n8n was already awake and
+the prices came from the 20-minute cache, so the reply took about 6 s. After an idle period the first
+reply takes up to about two minutes (see [Known limitations](#known-limitations)).</sub>
 
 ## Try it live
 

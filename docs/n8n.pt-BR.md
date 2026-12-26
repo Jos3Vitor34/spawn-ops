@@ -236,6 +236,12 @@ entrega encontra a linha que a primeira gravou. Se a consulta ou a gravação na
 execução para sem HTTP 200, e o Telegram reenvia a atualização mais tarde. O primeiro comando
 depois de um período parado ainda leva cerca de dois minutos, o preço de o n8n escalar a zero.
 
+### Formato da resposta
+
+O **Send reply** define o parse mode como `HTML` e escapa `&`, `<` e `>`, então o Telegram mostra
+cada resposta exatamente como o workflow a escreveu. Não remova o parse mode: sem ele, o nó do
+Telegram no n8n envia Markdown legado, que transforma os sublinhados de um link da GOG em itálico e
+quebra o link.
 
 ### Smoke test ao vivo
 
@@ -250,6 +256,7 @@ depois de um período parado ainda leva cerca de dois minutos, o preço de o n8n
    requisições) e envie `/price hades` do chat do dono. Chega exatamente uma resposta, em cerca de
    dois minutos; com a instância quente, em poucos segundos. A Data Table passa a ter uma linha com o
    `update_id` da atualização. Depois teste `/watch ...` e uma mensagem de texto comum (dica de uso).
+   Nada nas respostas aparece em itálico, e o `/price cyberpunk` mostra um link da GOG que abre o jogo.
 3. **Outro chat.** Envie `/price hades` de um segundo chat. Ele não pode receber resposta nem
    causar chamada à API.
 
