@@ -22,7 +22,9 @@ de um minuto depois que o tráfego para, e toda requisição passa a receber HTT
 ready` até a instância escalar a zero. Só os ajustes do pool ainda deixavam alguns minutos de 503
 depois de cada cold start, então o agendador durável também fica desligado
 (`N8N_SCHEDULER_ENABLED=false`). Ele só roda Schedule Triggers, triggers de polling e tarefas de
-agente, que estes workflows não usam; desligado, o n8n volta ao agendador legado em memória, e a
+agente, que estes workflows não usam. Isso torna os 503 raros, não impossíveis: em 2026-12-22 um
+despacho encontrou uma instância ociosa com as conexões do banco expiradas e recebeu um, e a execução
+seguinte funcionou. Com o agendador desligado, o n8n volta ao agendador legado em memória, e a
 limpeza de execuções continua em timers em memória enquanto há uma instância de pé. O n8n 3.4.4
 marca essa variável como obsoleta, então remova-a antes de atualizar para uma versão que descarte o
 agendador em memória. As execuções de produção (as iniciadas por um webhook) rodam uma de cada vez

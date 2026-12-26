@@ -97,18 +97,21 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | Cloud Scheduler | 2 jobs (`0 */6 * * *` collection, `15 */6 * * *` n8n dispatch) | 2 jobs | $0.00 (3 free jobs) |
 | Pub/Sub | topic + DLQ + DLQ pull subscription | < 100 MB/month | $0.00 (10 GB free) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0.00 |
-| Secret Manager | 5 active secret versions | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
-| Artifact Registry | 3 images (`collector-go`, `analytics-py` and the `n8n` mirror), keep the 3 latest versions | target < 0.5 GB; ~0.9 GB on 2026-12-06, while it still held the n8n 1.123.103 mirror (deleted that day) | $0.00 under the 0.5 GB free tier |
+| Secret Manager | target: 5 active secret versions; 8 on 2026-12-26 (3 old ones not destroyed yet) | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
+| Artifact Registry | 3 images (`collector-go`, `analytics-py` and the `n8n` mirror), keep the 3 latest versions | target < 0.5 GB; 0.78 GB on 2026-12-26, half of it the `n8n` mirror | $0.00 under the 0.5 GB free tier |
 | Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~15–20 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
 | **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
 
-The table is the steady-state target. Measured: 1–6 December 2026 cost R$ 2,49 gross (R$ 1,93
-for Cloud Run, R$ 0,56 for Artifact Registry), covered by the free-trial credit. That window was
-not steady state: it included the n8n 3.x upgrade and its redeploys, the dispatcher running every
-30 minutes until 2026-12-05, and an Artifact Registry repository above the free tier. Its run
-rate, about R$ 12/month, is above the table and far below the US$ 10 ceiling. The estimate will
-be checked against the first full month on the current schedule.
+The table is the steady-state target, net of the free tiers. Measured: 1–26 December 2026 used
+R$ 10,64 at list price (R$ 9,05 for Cloud Run, R$ 0,87 for Secret Manager, R$ 0,72 for Artifact
+Registry), and free tier discounts and credits brought it to R$ 0,00. Cloud Run billed about 33,000
+instance-seconds in that window, and its free tier is 180,000 vCPU-seconds a month, shared by the
+whole billing account. That window was not steady state: it included the n8n 3.x upgrade and its
+redeploys, the dispatcher running every 30 minutes until 2026-12-05, and secret versions and
+Artifact Registry storage above their free tiers. The list-price run rate, about R$ 13/month, is far
+below the US$ 10 ceiling. The estimate will be checked against the first full month on the current
+schedule.
 
 Guardrails: every Cloud Run service runs with `min-instances=0`. `deploy.yml` fails a deployment
 that leaves `collector-go` or `analytics-py` with a non-zero minimum, and Terraform pins `n8n` to
