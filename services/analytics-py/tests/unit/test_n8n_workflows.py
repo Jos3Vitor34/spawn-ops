@@ -11,6 +11,7 @@ expressions) under Node.js with stubbed n8n globals.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -747,15 +748,56 @@ def test_http_nodes_call_the_analytics_api(bot: dict[str, Any]) -> None:
         assert node["parameters"]["options"]["timeout"] <= 15000
 
 
-def test_reply_node_answers_the_owner_chat_in_plain_text(bot: dict[str, Any]) -> None:
+def test_reply_node_answers_the_owner_chat_as_html(bot: dict[str, Any]) -> None:
     reply = _node(bot, REPLY)
     assert reply["type"] == "n8n-nodes-base.telegram"
     assert (
         reply["parameters"]["chatId"]
         == "={{ $('Workflow configuration').first().json.owner_chat_id }}"
     )
-    assert reply["parameters"]["text"] == "={{ $json.reply_text }}"
-    assert "parse_mode" not in reply["parameters"].get("additionalFields", {})
+    # Without a parse mode, the n8n 3.4.4 Telegram node sends legacy Markdown, not plain text.
+    assert reply["parameters"]["additionalFields"]["parse_mode"] == "HTML"
+    assert reply["parameters"]["additionalFields"]["appendAttribution"] is False
+
+
+def _sent_text(bot: dict[str, Any], reply_text: str) -> str:
+    """The text "Send reply" passes to Telegram for ``reply_text``."""
+    expression = _expression(_node(bot, REPLY)["parameters"]["text"])
+    sent = _run_js(f"return {expression}", json_input={"reply_text": reply_text})
+    assert isinstance(sent, str)
+    return sent
+
+
+def _assert_shown_literally(sent: str, reply_text: str) -> None:
+    """Telegram parses ``sent`` as HTML: no tags, only known entities, and the original text."""
+    assert "<" not in sent
+    assert ">" not in sent
+    assert re.sub(r"&(?:amp|lt|gt);", "", sent).count("&") == 0
+    assert html.unescape(sent) == reply_text
+
+
+@requires_node
+@pytest.mark.parametrize(
+    "reply_text",
+    [
+        "https://www.gog.com/en/game/cyberpunk_2077",
+        "Tom & Jerry <b>_*[`",
+        "already escaped: &lt;b&gt; &amp;",
+        "\u2b50 tracked\nR$ 59,95",
+    ],
+)
+def test_reply_text_is_shown_literally(bot: dict[str, Any], reply_text: str) -> None:
+    _assert_shown_literally(_sent_text(bot, reply_text), reply_text)
+
+
+@requires_node
+def test_usage_hints_are_shown_literally(bot: dict[str, Any]) -> None:
+    usage = _parse(bot, _update({"text": "/start"}))["json"]["reply_text"]
+    invalid_watch = _run_js(_code(bot, FORMAT_WATCH), json_input=_http(422, {}))["json"]
+
+    for reply_text in (usage, invalid_watch["reply_text"]):
+        assert "<external_id>" in reply_text
+        _assert_shown_literally(_sent_text(bot, reply_text), reply_text)
 
 
 @pytest.mark.parametrize("name", [PARSE, CHECK, FORMAT_PRICE, FORMAT_WATCH])

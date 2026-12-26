@@ -231,6 +231,11 @@ stored. If the Data Table lookup or write fails, the run stops without HTTP 200,
 re-sends the update later. The first command after an idle period still takes about two minutes,
 the price of scaling n8n to zero.
 
+### Reply format
+
+**Send reply** sets the parse mode to `HTML` and escapes `&`, `<` and `>`, so Telegram shows every
+reply exactly as the workflow wrote it. Do not remove the parse mode: without one, the n8n Telegram
+node sends legacy Markdown, which turns the underscores of a GOG link into italics and breaks it.
 
 ### Live smoke test
 
@@ -245,6 +250,7 @@ the price of scaling n8n to zero.
    without requests), then send `/price hades` from the owner chat. Exactly one reply arrives,
    within about two minutes; warm replies take a few seconds. The Data Table now has a row with the
    update's `update_id`. Then try `/watch ...` and a plain text message (usage hint).
+   Nothing in the replies is in italics, and `/price cyberpunk` shows a GOG link that opens the game.
 3. **Other chat.** Send `/price hades` from a second chat. It must get no reply and cause no API
    call.
 
