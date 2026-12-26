@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml)
 [![Deploy](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml)
+[![Cobertura Python: no mínimo 85%, exigida no CI](https://img.shields.io/badge/Python_coverage-%E2%89%A5_85%25_(CI_gate)-brightgreen)](.github/workflows/ci.yml)
 [![Licença: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](services/collector-go/)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](services/analytics-py/)
@@ -13,6 +14,9 @@
 **O SpawnOps acompanha preços de jogos na Steam, GOG e Epic Games Store, encontra promoções reais e
 avisa no Discord e no Telegram. Ele roda em uma stack 100% serverless e orientada a eventos no
 Google Cloud (Go, Python, Pub/Sub, Cloud Run, Terraform) por menos de US$ 10 por mês.**
+
+Uma etiqueta de "-70%" não diz se aquele é o menor preço já registrado nem se outra loja vende o
+mesmo jogo mais barato. O SpawnOps responde às duas perguntas.
 
 Ele mantém um histórico de preços exato em centavos inteiros por moeda, detecta três tipos de
 promoção (menor preço histórico, preço-alvo atingido, grande desconto), nunca envia o mesmo alerta
@@ -29,6 +33,12 @@ bot do Telegram restrito ao dono (`/price`, `/watch`).
 <sub>Os mesmos alertas nos dois canais, de uma execução real em 2026-12-02. A linha de comparação
 entre lojas mostra o Cyberpunk 2077 a R$ 59,97 na Steam e a R$ 59,95 na GOG.</sub>
 
+<p align="center"><img src="docs/assets/telegram-price-command.gif" alt="O comando /price Cyberpunk 2077 no Telegram: o comando é enviado, o n8n sobe do zero por 1 minuto e 40 segundos (acelerado) e uma única resposta lista os preços por loja em BRL e USD" width="420"></p>
+
+<sub>O `/price` no bot do Telegram do dono, gravado em 2026-12-26. O n8n estava escalado a zero, então a
+resposta levou 1 min 40 s (a espera está acelerada aqui). O Telegram reenviou o comando depois de 60 s,
+e mesmo assim o bot respondeu uma vez só (veja [Lições da produção](#lições-da-produção)).</sub>
+
 ## Teste ao vivo
 
 A API pública roda em produção no Cloud Run. Compare um jogo entre lojas (os preços são centavos
@@ -42,11 +52,11 @@ curl -s "https://analytics-py-eckzrbtrta-uc.a.run.app/api/v1/prices/compare?q=Cy
 
 ```text
 gog	5995	70% off
+epic	5997	70% off
 steam	5997	70% off
-epic	19990	0% off
 ```
 
-<sub>Capturado em 2026-12-02; os preços mudam. Sem o `select`, a resposta também traz DLCs,
+<sub>Capturado em 2026-12-26; os preços mudam. Sem o `select`, a resposta também traz DLCs,
 trilhas sonoras e edições, ordenadas depois dos títulos exatos (veja
 [Limitações conhecidas](#limitações-conhecidas)).</sub>
 
@@ -83,9 +93,11 @@ por chamador e cache de 20 minutos.
   `analytics-py` ficar com mínimo de instâncias diferente de zero, e o Terraform fixa o n8n em 0.
 - **Quality gates.** O projeto foi feito com testes primeiro, com cerca de 15 mil linhas de teste
   para cerca de 7,8 mil linhas de código dos serviços. O CI roda `go test -race`, `mypy --strict`,
-  um gate de cobertura de 85%, um teste de contrato OpenAPI que falha em qualquer divergência,
-  testes dos módulos Terraform (`terraform test`) e os scanners govulncheck, pip-audit, gitleaks e
-  Trivy.
+  um gate de cobertura de 85% para Python (97% em dezembro de 2026), testes dos módulos Terraform
+  (`terraform test`) e os scanners govulncheck, pip-audit, gitleaks e Trivy.
+- **Testes de contrato nos dois lados.** O publicador em Go e o consumidor em Python são testados
+  contra o mesmo schema de evento do Pub/Sub, então uma mudança de contrato que chegue a só um deles
+  quebra o CI. A API pública é comparada com o contrato OpenAPI nos dois sentidos.
 
 ## Arquitetura
 
@@ -115,21 +127,34 @@ Como as fronteiras, os invariantes, os custos e o modelo de segurança se encaix
 
 ![O workflow deal-alert-dispatcher no editor do n8n: webhook, verificação do OIDC do Google, um ramo 401 e um loop cadenciado que envia cada entrega ao Discord ou ao Telegram e informa o status](docs/assets/n8n-deal-alert-dispatcher.png)
 
-![O workflow telegram-command-bot no editor do n8n: webhook, checagem do chat do dono, /price para a API de comparação ou /watch para o catálogo, e uma resposta no Telegram](docs/assets/n8n-telegram-command-bot.png)
+![O workflow telegram-command-bot no editor do n8n: webhook, checagem do chat do dono, checagem de atualização repetida, /price para a API de comparação ou /watch para o catálogo, e uma resposta no Telegram](docs/assets/n8n-telegram-command-bot.png)
 
 <sub>Os dois workflows de produção no n8n 3.x no Cloud Run. O `deal-alert-dispatcher` (em cima) só
 roda para uma chamada do Cloud Scheduler com token OIDC do Google verificado, envia cada entrega
 pendente ao Discord ou ao Telegram, uma por segundo, e confirma cada uma por canal. O
-`telegram-command-bot` (embaixo) só responde ao chat do dono: `/price` consulta a API de
-comparação e `/watch` adiciona um jogo ao catálogo.</sub>
+`telegram-command-bot` (embaixo) só responde ao chat do dono e descarta atualizações repetidas do
+Telegram: `/price` consulta a API de comparação e `/watch` adiciona um jogo ao catálogo.</sub>
+
+## Trade-offs de design
+
+| Decisão | Em vez de | Custo aceito |
+| --- | --- | --- |
+| [Push do Pub/Sub, com idempotência garantida por um `UNIQUE (event_id)` no PostgreSQL](docs/decisions.pt-BR.md#2-push-do-pubsub-com-idempotência-garantida-pelo-banco) | Um lock no Redis (sempre ligado) ou deduplicação em memória (perdida ao escalar a zero) | Um lock de linha serializa os snapshots de cada listing |
+| [PostgreSQL serverless no Neon](docs/decisions.pt-BR.md#4-postgresql-serverless-no-neon-em-vez-do-cloud-sql) | Cloud SQL, cerca de US$ 9–15 por mês porque nunca desliga | A primeira consulta depois de um período ocioso é mais lenta |
+| [Cache de comparação em uma tabela do PostgreSQL](docs/decisions.pt-BR.md#6-o-cache-da-comparação-é-uma-tabela-no-postgresql) | Memorystore para Redis, cerca de US$ 35 por mês | Um cache hit custa uma consulta ao banco (menos de 50 ms) |
+| [Uma chamada síncrona, só na comparação sob demanda](docs/decisions.pt-BR.md#5-uma-única-exceção-síncrona-limitada-criada-por-emenda-à-constituição) | Request/reply via Pub/Sub, lento demais para uma chamada interativa | Uma dependência em tempo de execução, limitada a 4 s por loja e a cache miss |
+
+[docs/decisions.pt-BR.md](docs/decisions.pt-BR.md) traz as onze, com as opções rejeitadas e links
+para a pesquisa por trás delas.
 
 ## Custo em produção
 
-A fatura de produção de 1–6 de dezembro de 2026 ficou em R$ 2,49 bruto: R$ 1,93 de Cloud Run e
-R$ 0,56 de Artifact Registry. Isso inclui tudo o que rodou nesses seis dias: os três serviços do Cloud Run (`collector-go`, `analytics-py` e n8n), a
-coleta agendada a cada 6 horas, as comparações sob demanda, o despacho de alertas e o upgrade do
-n8n para a 3.x. O crédito de teste gratuito da conta cobriu esse valor, então o custo líquido foi
-R$ 0,00. O n8n não acrescenta custo fixo: ele só é cobrado enquanto atende um despacho do Cloud
+De 1 a 26 de dezembro de 2026, a produção usou R$ 10,64 de Google Cloud a preço de tabela: R$ 9,05
+de Cloud Run, R$ 0,87 de Secret Manager e R$ 0,72 de Artifact Registry, um ritmo de cerca de R$ 13
+por mês. Isso inclui tudo o que rodou nesses 26 dias: os três serviços do Cloud Run
+(`collector-go`, `analytics-py` e n8n), a coleta agendada a cada 6 horas, as comparações sob
+demanda, o despacho de alertas e o upgrade do n8n para a 3.x. Os descontos do free tier e os
+créditos cobriram tudo, então o custo líquido foi R$ 0,00. O n8n não acrescenta custo fixo: ele só é cobrado enquanto atende um despacho do Cloud
 Scheduler (15 minutos depois de cada coleta, 120 por mês) ou um comando do Telegram, e o banco
 dele divide o free tier do Neon que já existia (estimativa por componente em
 [docs/architecture.pt-BR.md](docs/architecture.pt-BR.md#finops-serverless-abaixo-de-us-10mês)).
@@ -138,7 +163,7 @@ de fora, então o crédito de teste gratuito não esconde o uso real. O Terrafor
 orçamento como `google_billing_budget` em
 [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 
-<p align="center"><img src="docs/assets/gcp-billing.png" alt="Visão geral do faturamento no Google Cloud de 1–6 de dezembro de 2026: custo de R$ 2,49 compensado por R$ 2,49 de crédito, total de R$ 0,00" width="420"></p>
+<p align="center"><img src="docs/assets/gcp-billing.png" alt="Relatório de faturamento do Google Cloud por serviço de 1–26 de dezembro de 2026: custo de uso de R$ 9,05 no Cloud Run, R$ 0,87 no Secret Manager, R$ 0,72 no Artifact Registry e R$ 0,00 no Cloud Logging, Cloud Storage e Pub/Sub; as economias levam todos os subtotais a R$ 0,00" width="800"></p>
 
 ## Stack tecnológica
 
@@ -146,7 +171,7 @@ orçamento como `google_billing_budget` em
 | --- | --- |
 | Linguagens | Go 1.27, Python 3.12, HCL (Terraform), SQL |
 | Serviço coletor (`collector-go`) | Biblioteca padrão do Go (`net/http`, `log/slog`), `golang.org/x/time/rate` (rate limiting por loja), `golang.org/x/sync/errgroup` (worker pools limitados), `google/uuid` |
-| API de análise (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.0 (async) + asyncpg, Alembic, structlog, httpx |
+| API de análise (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.1 (async) + asyncpg, Alembic, structlog, httpx |
 | Dados | PostgreSQL 16 (Neon serverless em produção), Google Cloud Storage (manifesto do catálogo) |
 | Mensageria | Google Cloud Pub/Sub (assinatura push com OIDC, tópico de dead-letter) |
 | Nuvem (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
@@ -175,17 +200,30 @@ specs/002-multistore-price-comparison/ artefatos de design da Fase 2 (mesma estr
 specs/003-n8n-cloud-run/   artefatos de design do n8n serverless no Cloud Run (sem modelo de dados)
 docs/                      Guias de arquitetura, API, desenvolvimento local, n8n e deploy (EN + PT-BR)
 docker-compose.yml         PostgreSQL 16 + emulador do Pub/Sub para desenvolvimento local e testes de integração
+.env.example               Configurações locais dos dois serviços (copie para .env.local)
 ```
 
 ## Início rápido (local)
 
+Você precisa do Docker com Compose e do [`uv`](https://docs.astral.sh/uv/), que instala o Python
+3.12 se ele faltar. No Windows, rode os comandos no Git Bash.
+
 ```bash
-docker compose up -d   # PostgreSQL 16 + emulador do Pub/Sub
+git clone https://github.com/Jos3Vitor34/spawn-ops.git
+cd spawn-ops
+cp .env.example .env.local              # padrões só para uso local, sem credenciais reais
+docker compose up -d --wait             # PostgreSQL 16 + emulador do Pub/Sub
+set -a; . ./.env.local; set +a          # exporta as configurações para este terminal
+
+cd services/analytics-py
+uv sync
+uv run alembic upgrade head
+uv run uvicorn spawnops_analytics.main:app --host 127.0.0.1 --port 8000
 ```
 
-Depois siga [docs/local-development.pt-BR.md](docs/local-development.pt-BR.md) para configurar o
-`.env.local`, rodar as migrações, subir os dois serviços, disparar uma coleta e rodar os quality
-gates.
+Abra <http://127.0.0.1:8000/docs> para ver o Swagger UI. Para subir o coletor em Go (Go 1.26+),
+rodar uma coleta real pelo emulador do Pub/Sub e rodar os quality gates, siga
+[docs/local-development.pt-BR.md](docs/local-development.pt-BR.md).
 
 ## Documentação
 
@@ -212,8 +250,15 @@ Rodar a stack em produção revelou problemas que as suítes de teste não tinha
   requisições, os jobs em segundo plano do n8n 3.x esgotavam o pool de conexões padrão enquanto a
   CPU estava limitada, e os webhooks respondiam HTTP 503 `Database is not ready`. Um pool maior
   com timeouts mais longos ([#24](https://github.com/Jos3Vitor34/spawn-ops/pull/24)) e o scheduler durável do n8n desligado, sem uso
-  porque o Cloud Scheduler dispara os workflows ([#25](https://github.com/Jos3Vitor34/spawn-ops/pull/25)), acabaram com os erros. CPU
-  sempre alocada também resolveria, e foi rejeitada pelo custo.
+  porque o Cloud Scheduler dispara os workflows ([#25](https://github.com/Jos3Vitor34/spawn-ops/pull/25)), tornaram os erros raros, mas não os
+  eliminaram: em 22 de dezembro um despacho bateu no mesmo timeout e recebeu um 503, o único 5xx em
+  produção entre 7 e 26 de dezembro. O despacho seguinte, seis horas depois, funcionou. CPU sempre
+  alocada evitaria o problema, e foi rejeitada pelo custo.
+- **Um comando no Telegram, duas respostas.** O n8n leva 90–100 s para subir do zero, mas o Telegram
+  reenvia uma atualização quando não recebe resposta em cerca de 60 s, então o primeiro comando
+  depois de um período ocioso rodava duas vezes. O bot agora grava cada `update_id` antes de agir e
+  descarta repetições exatas ([#32](https://github.com/Jos3Vitor34/spawn-ops/pull/32)). Guardar só o maior id já visto seria mais simples, mas o
+  Telegram pode entregar atualizações fora de ordem, e um comando válido poderia se perder.
 - **Um gatilho barato mantinha o banco acordado.** Cada vez que o n8n acorda, o compute do Neon
   fica ativo por cerca de 20 minutos, então um despacho a cada 30 minutos o mantinha ativo quase o
   dia todo. O dispatcher agora roda 15 minutos depois de cada coleta (cerca de 10 horas de compute
@@ -231,14 +276,24 @@ Rodar a stack em produção revelou problemas que as suítes de teste não tinha
   busca parcial como `cyberpunk` uma DLC mais barata pode ficar acima do jogo base.
 - **Os preços do catálogo podem ter até 6 horas.** A coleta agendada roda a cada 6 horas; só o
   endpoint de comparação consulta as lojas ao vivo.
-- **Cold starts.** O scale-to-zero troca a latência da primeira requisição por custo. Um comando
-  do Telegram que acorda o n8n, o `analytics-py` e o `collector-go` em sequência pode levar até
-  cerca de 30 s.
+- **Cold starts.** O scale-to-zero troca a latência da primeira requisição por custo. O primeiro
+  comando do Telegram depois de um período ocioso precisa subir o n8n, o `analytics-py` e o
+  `collector-go`, e a resposta leva até cerca de dois minutos. As seguintes levam segundos.
+- **Ainda sem alertas de falha.** Um despacho que falha ou uma mensagem no tópico de dead-letter só
+  aparece nos logs e no console (veja o [Roadmap](#roadmap)).
 - **O n8n roda em uma única instância.** Sem um broker de fila, o n8n guarda estado em processo,
   então o serviço fica limitado a uma instância. O Terraform provisiona o serviço, mas os
   workflows e as credenciais deles são importados e configurados no editor do n8n.
 - **O rate limit por chamador usa o IP do cliente.** Quem está atrás do mesmo NAT divide o mesmo
   limite.
+
+## Roadmap
+
+- **Monitoramento como código.** Políticas de alerta do Cloud Monitoring no Terraform para mensagens
+  no tópico de dead-letter, respostas 5xx e execuções do Scheduler com falha, mais um dashboard.
+- **Testes de carga.** Medir o endpoint de comparação com cache frio e quente, e o rate limit dele
+  sob pressão.
+- **Um gate de cobertura para Go.** O CI só exige um mínimo para Python.
 
 ## Desenvolvimento orientado a especificação
 

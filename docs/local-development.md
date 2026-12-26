@@ -27,31 +27,12 @@ first, every new database connection otherwise waits for an IPv4 fallback.
 
 ### 2. Configure the environment
 
-Keep local values in `.env.local`, which git ignores. Never commit real credentials.
-
-`analytics-py`:
-
 ```bash
-DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/spawnops
-DIRECT_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/spawnops
-OPERATOR_API_TOKEN=local-dev-operator-token
-CATALOG_MANIFEST_LOCAL_PATH=../../.local/active-listings.json
-PUBSUB_OIDC_VERIFY=false          # local emulator only; production always verifies OIDC
-MAJOR_DISCOUNT_THRESHOLD=50
-COLLECTOR_SEARCH_URL=http://127.0.0.1:8080   # collector-go origin for /api/v1/prices/compare
-COLLECTOR_OIDC_ENABLED=false      # local only; production always sends an OIDC ID token
+cp .env.example .env.local   # from the repository root
 ```
 
-`collector-go`:
-
-```bash
-CATALOG_MANIFEST_PATH=../../.local/active-listings.json
-PUBSUB_EMULATOR_HOST=127.0.0.1:8085
-GCP_PROJECT_ID=spawnops-local
-PUBSUB_TOPIC_ID=raw-game-prices
-MAX_CONCURRENCY=10
-SEARCH_STOREFRONT_TIMEOUT=4s      # per storefront, at most 4s
-```
+[`.env.example`](../.env.example) lists the settings of both services, with local-only defaults that
+work with `docker-compose.yml`. Git ignores `.env.local`. Never commit real credentials.
 
 Neither service reads `.env.local` by itself. Export it into each terminal before you start a
 service; the relative manifest paths assume that you then `cd` into the service directory:

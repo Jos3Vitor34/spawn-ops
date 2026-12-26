@@ -27,31 +27,13 @@ para IPv6, cada nova conexão com o banco fica esperando o fallback para IPv4.
 
 ### 2. Configure o ambiente
 
-Guarde os valores locais em `.env.local`, que o git ignora. Nunca commite credenciais reais.
-
-`analytics-py`:
-
 ```bash
-DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/spawnops
-DIRECT_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/spawnops
-OPERATOR_API_TOKEN=local-dev-operator-token
-CATALOG_MANIFEST_LOCAL_PATH=../../.local/active-listings.json
-PUBSUB_OIDC_VERIFY=false          # só com o emulador local; produção sempre verifica OIDC
-MAJOR_DISCOUNT_THRESHOLD=50
-COLLECTOR_SEARCH_URL=http://127.0.0.1:8080   # origem do collector-go para /api/v1/prices/compare
-COLLECTOR_OIDC_ENABLED=false      # só local; produção sempre envia um ID token OIDC
+cp .env.example .env.local   # a partir da raiz do repositório
 ```
 
-`collector-go`:
-
-```bash
-CATALOG_MANIFEST_PATH=../../.local/active-listings.json
-PUBSUB_EMULATOR_HOST=127.0.0.1:8085
-GCP_PROJECT_ID=spawnops-local
-PUBSUB_TOPIC_ID=raw-game-prices
-MAX_CONCURRENCY=10
-SEARCH_STOREFRONT_TIMEOUT=4s      # por loja, no máximo 4s
-```
+O [`.env.example`](../.env.example) lista as configurações dos dois serviços, com padrões só para uso
+local que funcionam com o `docker-compose.yml`. O git ignora o `.env.local`. Nunca commite
+credenciais reais.
 
 Nenhum dos serviços lê o `.env.local` sozinho. Exporte-o em cada terminal antes de iniciar um
 serviço; os caminhos relativos do manifesto supõem que você depois entre no diretório do serviço:

@@ -99,18 +99,21 @@ no Pub/Sub.
 | Cloud Scheduler | 2 jobs (`0 */6 * * *` coleta, `15 */6 * * *` despacho do n8n) | 2 jobs | $0,00 (3 jobs grátis) |
 | Pub/Sub | tópico + DLQ + assinatura pull da DLQ | < 100 MB/mês | $0,00 (10 GB grátis) |
 | Cloud Storage | `active-listings.json` | < 1 MB | $0,00 |
-| Secret Manager | 5 versões de secret ativas | < 7.000 acessos/mês (secrets em variáveis de ambiente são lidos a cada início de instância) | $0,00 (6 versões e 10.000 acessos grátis) |
-| Artifact Registry | 3 imagens (`collector-go`, `analytics-py` e o espelho do `n8n`), mantém as 3 versões mais recentes | meta < 0,5 GB; ~0,9 GB em 2026-12-06, quando ainda guardava o espelho do n8n 1.123.103 (apagado no mesmo dia) | $0,00 abaixo do free tier de 0,5 GB |
+| Secret Manager | meta: 5 versões de secret ativas; 8 em 2026-12-26 (3 antigas ainda não destruídas) | < 7.000 acessos/mês (secrets em variáveis de ambiente são lidos a cada início de instância) | $0,00 (6 versões e 10.000 acessos grátis) |
+| Artifact Registry | 3 imagens (`collector-go`, `analytics-py` e o espelho do `n8n`), mantém as 3 versões mais recentes | meta < 0,5 GB; 0,78 GB em 2026-12-26, metade disso do espelho do `n8n` | $0,00 abaixo do free tier de 0,5 GB |
 | Neon PostgreSQL 16 | free tier; `analytics-py` no endpoint `-pooler`, banco `n8n` no endpoint direto | ~35 MB mais um pequeno `price_search_cache` e o banco do n8n (execuções bem-sucedidas não são salvas), ~15–20 CU-h/mês | $0,00 (0,5 GB / 100 CU-h grátis) |
 | Contingência | logging / egress | mínimo | $0,00–1,50 |
 | **Total** | **scale-to-zero em tudo** | | **$0,00–1,50** |
 
-A tabela é a meta em regime. Medido: 1–6 de dezembro de 2026 custou R$ 2,49 bruto (R$ 1,93 de
-Cloud Run, R$ 0,56 de Artifact Registry), coberto pelo crédito de teste gratuito. Essa janela não
-foi de regime: incluiu o upgrade do n8n para a 3.x e seus redeploys, o dispatcher rodando a cada
-30 minutos até 2026-12-05 e um repositório do Artifact Registry acima do free tier. O ritmo de
-gasto dela, cerca de R$ 12/mês, fica acima da tabela e bem abaixo do teto de US$ 10. A estimativa
-será conferida com o primeiro mês inteiro no agendamento atual.
+A tabela é a meta em regime, já descontados os free tiers. Medido: 1–26 de dezembro de 2026 usou
+R$ 10,64 a preço de tabela (R$ 9,05 de Cloud Run, R$ 0,87 de Secret Manager, R$ 0,72 de Artifact
+Registry), e os descontos do free tier e os créditos levaram isso a R$ 0,00. O Cloud Run cobrou
+cerca de 33.000 segundos de instância nessa janela, e o free tier dele é de 180.000 vCPU-segundos
+por mês, divididos por toda a conta de faturamento. Essa janela não foi de regime: incluiu o upgrade
+do n8n para a 3.x e seus redeploys, o dispatcher rodando a cada 30 minutos até 2026-12-05, e versões
+de secret e armazenamento do Artifact Registry acima dos free tiers. O ritmo a preço de tabela,
+cerca de R$ 13/mês, fica bem abaixo do teto de US$ 10. A estimativa será conferida com o primeiro
+mês inteiro no agendamento atual.
 
 Proteções: todo serviço Cloud Run roda com `min-instances=0`. O `deploy.yml` falha se um deploy
 deixar o `collector-go` ou o `analytics-py` com mínimo diferente de zero, e o Terraform fixa o

@@ -21,7 +21,9 @@ background jobs of n8n 3.x exhaust the pool about a minute after traffic stops, 
 then gets HTTP 503 `Database is not ready` until the instance scales to zero. The pool settings
 alone still left a few minutes of 503s after each cold start, so the durable scheduler is off too
 (`N8N_SCHEDULER_ENABLED=false`). It runs only Schedule and polling triggers and agent tasks, which
-these workflows do not use; with it off, n8n falls back to its legacy in-memory scheduler, and
+these workflows do not use. This makes the 503s rare, not impossible: a dispatch on 2026-12-22 reached
+an idle instance whose database connections had timed out and got one, and the next run succeeded.
+With the scheduler off, n8n falls back to its legacy in-memory scheduler, and
 execution pruning keeps running on in-memory timers while an instance is up. n8n 3.4.4 marks this
 variable as deprecated, so remove it before upgrading to a release that drops the in-memory
 scheduler. Production executions (those started by a webhook) run one at a time
