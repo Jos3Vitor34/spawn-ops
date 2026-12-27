@@ -103,10 +103,12 @@ backoff, `dead_letter` and the URL allowlist) are in
 ## Quality gates
 
 All gates must pass before a commit or merge. CI enforces them in `.github/workflows/ci.yml`.
+CodeQL runs only on GitHub (`.github/workflows/codeql.yml`) and reports to code scanning.
 
 ```bash
 # Go (services/collector-go/)
-go vet ./... && golangci-lint run && go test -race ./... && govulncheck ./...
+# CI also requires at least 85% total statement coverage
+go vet ./... && golangci-lint run && go test -race -cover ./... && govulncheck ./...
 
 # Python (services/analytics-py/, with PostgreSQL from docker compose running)
 uv sync --extra dev

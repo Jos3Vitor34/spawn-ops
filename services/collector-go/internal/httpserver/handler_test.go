@@ -273,6 +273,44 @@ func TestRequestLogsAreCloudLoggingJSONWithCorrelation(t *testing.T) {
 	}
 }
 
+// The CodeQL go/log-injection query is excluded in .github/workflows/codeql.yml because of what
+// this test proves: request data cannot forge a log entry.
+func TestRequestDataCannotForgeLogEntries(t *testing.T) {
+	const (
+		traceID = "105445aa7843bc8bf206b12000100000"
+		forged  = `{"severity":"ERROR","message":"forged"}`
+	)
+	tests := map[string]struct {
+		header      string
+		keepTraceID bool
+	}{
+		"malformed trace ID is replaced":       {header: traceID + "\n" + forged},
+		"suffix after the trace ID is dropped": {header: traceID + "/\n" + forged, keepTraceID: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			handler, logs := newServer(&fakeCollector{})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody)
+			req.URL.Path = "/missing\r\n" + forged
+			req.Header["X-Cloud-Trace-Context"] = []string{tt.header}
+
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			lines := logLines(t, logs)
+			if len(lines) != 1 {
+				t.Fatalf("got %d log entries, want 1: %s", len(lines), logs)
+			}
+			if lines[0]["message"] != "http_request_completed" || lines[0]["path"] != req.URL.Path {
+				t.Errorf("log entry = %v", lines[0])
+			}
+			id, _ := lines[0]["trace_id"].(string)
+			if !hex32.MatchString(id) || (id == traceID) != tt.keepTraceID {
+				t.Errorf("trace_id = %q, kept from the header = %t, want %t", id, id == traceID, tt.keepTraceID)
+			}
+		})
+	}
+}
+
 func TestNewLoggerMapsLevelsToCloudLoggingSeverity(t *testing.T) {
 	buf := &bytes.Buffer{}
 	logger := httpserver.NewLogger(buf, slog.LevelDebug)

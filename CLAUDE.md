@@ -127,7 +127,7 @@ Source layout:
 - `services/analytics-py/` — package `src/spawnops_analytics/{api/routes,core,db,schemas,services}`, `alembic/versions/` (`0001_initial_schema`, `0002_phase2_comparison_and_delivery`), `tests/{unit,integration}`, `pyproject.toml` + `uv.lock`. Routes: games/listings catalog (operator Bearer writes), `POST /api/v1/catalog/watch`, `GET /api/v1/prices/compare`, `/deals`, `/games/{id}/history`, `/alerts`, `/alerts/pending`, delivery acks, `/health` + `/healthz`, `POST /internal/pubsub/price-collected`. Deps: fastapi, uvicorn[standard], pydantic v2 (strict) + pydantic-settings, sqlalchemy[asyncio] 2.0, asyncpg, alembic, structlog, google-auth, google-cloud-storage, httpx; dev: pytest, pytest-asyncio, pytest-cov, ruff, mypy, pip-audit. Non-root `python:3.12-slim` Dockerfile.
 - `workflows/n8n/` — `deal-alert-dispatcher.json` (polls `/api/v1/alerts/pending?limit=20` 15 minutes after each collection, `15 */6 * * *`, one delivery at a time with a 1s Wait, per-channel acks with sanitized `error_message`, `delivered` only on a verified Telegram response, cross-store line in both channels) and `telegram-command-bot.json` (owner-chat IF gate before any side effect, plain-text replies). Both ship unpublished (`"active": false`) and are published in the n8n UI after import; endpoint URLs and chat IDs live in a "Workflow configuration" node and secrets in n8n credentials. `tests/unit/test_n8n_workflows.py` runs their Code nodes under Node.js.
 - `infra/terraform/` — modules `iam-wif`, `storage-secrets`, `pubsub`, `cloud-run`, `scheduler`; root `environments/prod/` (GCS backend via `-backend-config`, google provider `~> 8.12`, `budget.tf`).
-- `.github/` — `workflows/ci.yml` (Go, Python, Terraform jobs plus gitleaks and Trivy fs; a final "CI success" job), `workflows/deploy.yml` (keyless WIF: build → `trivy image` gate on both images → push → migrate → deploy collector-go, then analytics-py → post-deploy smoke check), `dependabot.yml`.
+- `.github/` — `workflows/ci.yml` (Go, Python, Terraform jobs plus gitleaks and Trivy fs; a final "CI success" job), `workflows/codeql.yml` (CodeQL `security-extended` for Go, Python and the workflows, on PRs, `main` and weekly; not part of "CI success"), `workflows/deploy.yml` (keyless WIF: build → `trivy image` gate on both images → push → migrate → deploy collector-go, then analytics-py → post-deploy smoke check), `dependabot.yml`.
 - `docs/` — bilingual guides (`architecture`, `api`, `deployment`, `local-development`, `n8n`, `decisions`, each with a `.pt-BR.md` twin) and `assets/` (production screenshots).
 - Root — `README.md` / `README.pt-BR.md` (portfolio overview), `SECURITY.md`, `LICENSE` (Apache 2.0), `docker-compose.yml`, `.gitignore`, `.gitleaksignore`, `GEMINI.md` (Architect).
 
@@ -153,7 +153,7 @@ The full guide is `docs/local-development.md` (EN) / `docs/local-development.pt-
 
 ## Quality Gates (all must pass before a task is marked done / before commit)
 
-- **Go** (`services/collector-go/`): `go vet ./...`, `golangci-lint run`, `go test -race ./...`, `govulncheck ./...`
+- **Go** (`services/collector-go/`): `go vet ./...`, `golangci-lint run`, `go test -race ./...` (CI requires ≥ 85% total statement coverage, `GO_COVERAGE_MIN`), `govulncheck ./...`
   - Single test: `go test -race -run TestName ./internal/pkg`
 - **Python** (`services/analytics-py/`, run through `uv run --frozen`): `ruff check .`, `ruff format --check .`, `mypy --strict .`, `pytest --cov --cov-fail-under=85`, `pip-audit`
   - Single test: `uv run --frozen pytest tests/unit/test_file.py::test_name`

@@ -2,7 +2,8 @@
 
 [![CI](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml)
 [![Deploy](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml)
-[![Python coverage: at least 85%, enforced in CI](https://img.shields.io/badge/Python_coverage-%E2%89%A5_85%25_(CI_gate)-brightgreen)](.github/workflows/ci.yml)
+[![CodeQL](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/codeql.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/codeql.yml)
+[![Go and Python coverage: at least 85%, enforced in CI](https://img.shields.io/badge/Go_%7C_Python_coverage-%E2%89%A5_85%25_(CI_gate)-brightgreen)](.github/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](services/collector-go/)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](services/analytics-py/)
@@ -91,9 +92,10 @@ for 20 minutes.
   Telegram webhook. The deploy pipeline fails if `collector-go` or `analytics-py` is left with a
   non-zero minimum instance count, and Terraform pins n8n to 0.
 - **Quality gates.** The project was built test-first, with about 15k lines of tests for about
-  7.8k lines of service code. CI runs `go test -race`, `mypy --strict`, an 85% coverage gate for
-  Python (97% in December 2026), Terraform module tests (`terraform test`), and the govulncheck,
-  pip-audit, gitleaks and Trivy scanners.
+  7.8k lines of service code. CI runs `go test -race`, `mypy --strict`, 85% coverage gates for
+  Go and Python (94% and 97% in December 2026), Terraform module tests (`terraform test`), and the
+  govulncheck, pip-audit, gitleaks and Trivy scanners. CodeQL analyzes both services and the
+  workflows.
 - **Contract tests on both sides.** The Go publisher and the Python consumer are tested against the
   same Pub/Sub event schema, so a contract change that reaches only one of them fails CI. The
   public API is compared with its OpenAPI contract in both directions.
@@ -178,8 +180,8 @@ in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/
 | Infrastructure as Code | Terraform ≥ 1.9 (`google` provider `~> 8.12`), reusable modules |
 | Containers | Docker multi-stage builds (distroless non-root image for Go, `python:3.12-slim` for Python), Docker Compose for local development (PostgreSQL + Pub/Sub emulator) |
 | CI/CD | GitHub Actions (keyless deploy through WIF), uv (Python dependency management) |
-| Testing and quality | pytest, pytest-asyncio, pytest-cov (≥ 85% coverage), `go test -race`, `terraform test`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
-| Security scanning | govulncheck, pip-audit, gitleaks, Trivy (filesystem, IaC and container images) |
+| Testing and quality | pytest, pytest-asyncio, pytest-cov, `go test -race` (≥ 85% coverage in both languages), `terraform test`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
+| Security scanning | CodeQL, govulncheck, pip-audit, gitleaks, Trivy (filesystem, IaC and container images) |
 | Process | Spec-driven development ([Spec Kit](https://github.com/github/spec-kit)), TDD, Conventional Commits |
 
 Dependency manifests: [`services/analytics-py/pyproject.toml`](services/analytics-py/pyproject.toml)

@@ -25,6 +25,7 @@ concurrency:
 
 env:
   GOLANGCI_LINT_VERSION: v2.15.0
+  GO_COVERAGE_MIN: "85" # percent of statements, the same floor as analytics-py
   GOVULNCHECK_VERSION: v1.10.0
   GITLEAKS_VERSION: v8.30.1
   PYTHON_VERSION: "3.12"
@@ -82,9 +83,20 @@ jobs:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: services/collector-go
 
-      - name: go test -race
+      # Fails closed: a missing or unreadable total does not pass the coverage gate.
+      - name: go test -race (coverage >= 85%)
         if: steps.detect.outputs.has_go == 'true'
-        run: go test -race -count=1 ./...
+        shell: bash
+        run: |
+          profile="$RUNNER_TEMP/go-coverage.out"
+          go test -race -count=1 -covermode=atomic -coverprofile="$profile" ./...
+          total=$(go tool cover -func="$profile" | awk '$1 == "total:" { sub(/%$/, "", $NF); print $NF }')
+          echo "Total Go statement coverage: ${total:-unknown}% (minimum ${GO_COVERAGE_MIN}%)"
+          if ! awk -v total="$total" -v min="$GO_COVERAGE_MIN" \
+            'BEGIN { exit !(total ~ /^[0-9]+(\.[0-9]+)?$/ && total + 0 >= min + 0) }'; then
+            echo "::error::Go statement coverage (${total:-unknown}%) is below ${GO_COVERAGE_MIN}%."
+            exit 1
+          fi
 
       - name: govulncheck
         if: steps.detect.outputs.has_go == 'true'

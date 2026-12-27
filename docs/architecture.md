@@ -153,5 +153,5 @@ minutes before suspending), so the dispatch runs only 4 times a day, with `limit
 - **Abuse protection.** The public comparison endpoint is rate limited per caller and cached for
   20 minutes, so it cannot be used to hammer the storefronts. The Telegram bot ignores every chat
   except the owner's.
-- **Supply chain.** The pipelines run `govulncheck`, `pip-audit`, `gitleaks`, `trivy fs`,
-  `trivy config` and `trivy image`. Containers run as non-root (the collector on distroless).
+- **Supply chain.** The pipelines run CodeQL, `govulncheck`, `pip-audit`, `gitleaks`,
+  `trivy fs`, `trivy config` and `trivy image`. Containers run as non-root (the collector on distroless).
