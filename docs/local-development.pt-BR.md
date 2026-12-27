@@ -106,11 +106,13 @@ de novas tentativas, `dead_letter` e a allowlist de URLs) estão em
 ## Quality gates
 
 Todos os gates precisam passar antes de um commit ou merge. O CI os aplica em
-`.github/workflows/ci.yml`.
+`.github/workflows/ci.yml`. O CodeQL roda só no GitHub (`.github/workflows/codeql.yml`) e envia os
+resultados para o code scanning.
 
 ```bash
 # Go (services/collector-go/)
-go vet ./... && golangci-lint run && go test -race ./... && govulncheck ./...
+# O CI também exige pelo menos 85% de cobertura total de statements
+go vet ./... && golangci-lint run && go test -race -cover ./... && govulncheck ./...
 
 # Python (services/analytics-py/, com o PostgreSQL do docker compose rodando)
 uv sync --extra dev

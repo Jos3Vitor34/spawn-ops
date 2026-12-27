@@ -157,6 +157,6 @@ mais recentes de cada imagem (`keep-latest-3`, `cleanup_policy_dry_run = false`)
 - **Proteção contra abuso.** O endpoint público de comparação tem rate limit por chamador e cache
   de 20 minutos, então não serve para martelar as lojas. O bot do Telegram ignora todo chat que
   não seja o do dono.
-- **Cadeia de suprimentos.** Os pipelines rodam `govulncheck`, `pip-audit`, `gitleaks`,
-  `trivy fs`, `trivy config` e `trivy image`. Os containers rodam como non-root (o coletor em
+- **Cadeia de suprimentos.** Os pipelines rodam CodeQL, `govulncheck`, `pip-audit`,
+  `gitleaks`, `trivy fs`, `trivy config` e `trivy image`. Os containers rodam como non-root (o coletor em
   distroless).

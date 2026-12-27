@@ -1,0 +1,80 @@
+# CodeQL static analysis (Constitution Principles IV & V).
+#
+# Scans the Go and Python services and the GitHub Actions workflows for security flaws, and
+# reports them under Security > Code scanning. It is separate from ci.yml because it also runs
+# weekly, so that new CodeQL queries reach code that has not changed.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1" # Mondays, 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  # A merge must not cancel the weekly scan of main, or the other way round.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload the results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: go
+            build-mode: manual
+          - language: python
+            build-mode: none
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
+          cache-dependency-path: services/collector-go/go.sum
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          # go/log-injection is excluded as a false positive: collector-go logs only through slog's
+          # JSON handler, which escapes line breaks. TestRequestDataCannotForgeLogEntries and the
+          # forbidigo rules in services/collector-go/.golangci.yml keep it that way.
+          config: |
+            queries:
+              - uses: security-extended
+            query-filters:
+              - exclude:
+                  id: go/log-injection
+
+      # The Go module is not at the repository root, so the build is explicit.
+      - name: Build collector-go
+        if: matrix.language == 'go'
+        working-directory: services/collector-go
+        run: go build ./...
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

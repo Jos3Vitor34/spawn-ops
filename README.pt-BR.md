@@ -2,7 +2,8 @@
 
 [![CI](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/ci.yml)
 [![Deploy](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/deploy.yml)
-[![Cobertura Python: no mínimo 85%, exigida no CI](https://img.shields.io/badge/Python_coverage-%E2%89%A5_85%25_(CI_gate)-brightgreen)](.github/workflows/ci.yml)
+[![CodeQL](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/codeql.yml/badge.svg)](https://github.com/Jos3Vitor34/spawn-ops/actions/workflows/codeql.yml)
+[![Cobertura de Go e Python: no mínimo 85%, exigida no CI](https://img.shields.io/badge/Go_%7C_Python_coverage-%E2%89%A5_85%25_(CI_gate)-brightgreen)](.github/workflows/ci.yml)
 [![Licença: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](services/collector-go/)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](services/analytics-py/)
@@ -93,8 +94,9 @@ por chamador e cache de 20 minutos.
   `analytics-py` ficar com mínimo de instâncias diferente de zero, e o Terraform fixa o n8n em 0.
 - **Quality gates.** O projeto foi feito com testes primeiro, com cerca de 15 mil linhas de teste
   para cerca de 7,8 mil linhas de código dos serviços. O CI roda `go test -race`, `mypy --strict`,
-  um gate de cobertura de 85% para Python (97% em dezembro de 2026), testes dos módulos Terraform
-  (`terraform test`) e os scanners govulncheck, pip-audit, gitleaks e Trivy.
+  gates de cobertura de 85% para Go e Python (94% e 97% em dezembro de 2026), testes dos módulos
+  Terraform (`terraform test`) e os scanners govulncheck, pip-audit, gitleaks e Trivy. O CodeQL
+  analisa os dois serviços e os workflows.
 - **Testes de contrato nos dois lados.** O publicador em Go e o consumidor em Python são testados
   contra o mesmo schema de evento do Pub/Sub, então uma mudança de contrato que chegue a só um deles
   quebra o CI. A API pública é comparada com o contrato OpenAPI nos dois sentidos.
@@ -179,8 +181,8 @@ orçamento como `google_billing_budget` em
 | Infraestrutura como código | Terraform ≥ 1.9 (provider `google` `~> 8.12`), módulos reutilizáveis |
 | Contêineres | Builds Docker multi-stage (imagem distroless não-root para Go, `python:3.12-slim` para Python), Docker Compose para desenvolvimento local (PostgreSQL + emulador do Pub/Sub) |
 | CI/CD | GitHub Actions (deploy sem chaves via WIF), uv (gerenciamento de dependências Python) |
-| Testes e qualidade | pytest, pytest-asyncio, pytest-cov (cobertura ≥ 85%), `go test -race`, `terraform test`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
-| Varredura de segurança | govulncheck, pip-audit, gitleaks, Trivy (sistema de arquivos, IaC e imagens de contêiner) |
+| Testes e qualidade | pytest, pytest-asyncio, pytest-cov, `go test -race` (cobertura ≥ 85% nas duas linguagens), `terraform test`, Ruff, mypy `--strict`, `go vet`, golangci-lint |
+| Varredura de segurança | CodeQL, govulncheck, pip-audit, gitleaks, Trivy (sistema de arquivos, IaC e imagens de contêiner) |
 | Processo | Desenvolvimento orientado a especificação ([Spec Kit](https://github.com/github/spec-kit)), TDD, Conventional Commits |
 
 Manifestos de dependências: [`services/analytics-py/pyproject.toml`](services/analytics-py/pyproject.toml)
