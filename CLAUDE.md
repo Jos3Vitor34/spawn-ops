@@ -64,7 +64,7 @@ Design-oriented skills (`superpowers:brainstorming`, `superpowers:writing-plans`
 
 ## Project Status
 
-_Last updated: 2026-12-26. This section can lag behind: check `git log`, `gh pr list` and the `tasks.md` `[X]` marks for the real state. Incident timelines and measurements live in the PR descriptions and in each feature's `research.md`._
+_Last updated: 2026-12-27. This section can lag behind: check `git log`, `gh pr list` and the `tasks.md` `[X]` marks for the real state. Incident timelines and measurements live in the PR descriptions and in each feature's `research.md`._
 
 - **Stage:** all three Spec Kit features are merged into `main` and live in production on GCP. New work starts from `main` on a short-lived branch and lands through a PR with green CI; a new feature starts with a new Spec Kit spec from the Architect.
   - **001 — game price radar** (`specs/001-game-price-radar/`, `T001`–`T066`): PR #1 (2026-11-26), post-smoke hardening in PR #2.
@@ -82,6 +82,7 @@ _Last updated: 2026-12-26. This section can lag behind: check `git log`, `gh pr 
 - **Known open items:**
   - The repository is public since 2026-12-26. `main` is protected (PR required, "CI success" required, admins included, no force push or deletion); secret scanning with push protection, Dependabot alerts, private vulnerability reporting and approval for all external fork workflows are on. Dependabot automatic security PRs are off on purpose.
   - Telegram bot reply format (branch `fix/telegram-reply-format`, 2026-12-26): without a `parse_mode`, the n8n 3.4.4 Telegram node sends legacy Markdown, which broke GOG links (`cyberpunk_2077`). "Send reply" now sets `HTML` and escapes `&`, `<`, `>`. Published in production and verified in Telegram on 2026-12-26. In n8n 3.x, saving in the editor only updates the draft: the webhook runs the published version until **Publish** is confirmed.
+  - analytics-py cold start (branch `perf/analytics-cold-start`, 2026-12-27): over 20 days the first request after idle took a median 9.4 s, 7.7 s of it container boot. The official Python image has no stdlib `.pyc` files, so the Dockerfile now precompiles them (local import CPU −33%), and Terraform sets `startup_cpu_boost` on `analytics-py` (needs a `terraform apply`). The effect in production is not measured yet. The same slow boots explain all 19 Pub/Sub deliveries that took over 60 s.
   - Production has no Cloud Monitoring alert policies or dashboards: nobody is notified of DLQ messages, 5xx responses or failed Scheduler runs. It needs a spec from the Architect (candidate feature 004).
   - `uv.lock` resolves SQLAlchemy 2.1.x (`pyproject.toml` allows `<2.2`), while the constitution and `plan.md` say 2.0: the Architect should confirm or amend.
   - A `nuuvem` listing in Neon would make the whole catalog manifest invalid (there were none on 2026-12-03). The superseded 001 OpenAPI contract still lists `nuuvem`; the user marked this as settled.
