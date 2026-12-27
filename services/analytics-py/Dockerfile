@@ -29,6 +29,10 @@ RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
+# The official image ships the standard library without .pyc files and the non-root runtime cannot
+# write them, so every cold start would recompile each stdlib module it imports.
+RUN python -m compileall -q -j 0 -x site-packages /usr/local/lib/python3.12
+
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
 

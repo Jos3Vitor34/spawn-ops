@@ -174,7 +174,8 @@ resource "google_cloud_run_v2_service" "analytics" {
           cpu    = "1"
           memory = "512Mi"
         }
-        cpu_idle = true
+        cpu_idle          = true
+        startup_cpu_boost = true # 2 vCPU while booting: a visitor waits for every cold start
       }
 
       env {
