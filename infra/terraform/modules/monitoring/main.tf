@@ -323,3 +323,276 @@ resource "google_monitoring_alert_policy" "collection_publish_absence" {
     ])
   }
 }
+
+# ---------------------------------------------------------------------------
+# Operations dashboard (US5, contracts/monitoring-policies-and-dashboard.md §3)
+#
+# Four sections on one page: a Markdown note, then its charts. The API drops zero-valued and empty
+# fields, and the provider reports a key that exists only here as a change, so those keys are
+# omitted; otherwise every plan would show a false diff.
+# ---------------------------------------------------------------------------
+
+locals {
+  pubsub_backlog_metric    = "metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\" AND resource.type = \"pubsub_subscription\""
+  cloud_run_revision_scope = "resource.type = \"cloud_run_revision\" AND ${local.cloud_run_services_filter}"
+
+  dashboard_sections = [
+    {
+      y       = 0
+      title   = "Section 1 — Pub/Sub Ingestion & DLQ"
+      content = "Price events flow from `${var.pubsub_topic_id}` through `${var.push_subscription_id}` to `analytics-py`. After 5 failed deliveries they wait up to 7 days in `${var.dlq_subscription_id}`, which should always be at 0."
+    },
+    {
+      y       = 10
+      title   = "Section 2 — Cloud Run Requests & 5xx Server Errors"
+      content = "Requests of ${join(", ", [for name in var.cloud_run_service_names : "`${name}`"])}. 4xx answers (bad tokens, unknown paths, rate limits) are expected on public services and never open the 5xx alert."
+    },
+    {
+      y       = 16
+      title   = "Section 3 — Cloud Run Latency, Scale-to-Zero & Resource Utilization"
+      content = "Every service scales to zero (`min=0`): the instance count must return to 0 when idle, or the service costs money while nobody uses it. The first request after idle includes the container boot."
+    },
+    {
+      y       = 26
+      title   = "Section 4 — Cloud Scheduler Execution Log Entries"
+      content = "Raw log entries, not runs. **Succeeded run = 2 INFO (start and finish), 0 ERROR. Failed run = 1 INFO (start) + 1 ERROR (finish).** Do not compute successes as INFO / 2. On any ERROR, first check what Cloud Run answered: on 2026-12-18 Cloud Scheduler logged a 502 while `n8n` completed the same request with a 200."
+    },
+  ]
+
+  dashboard_charts = [
+    {
+      x     = 0
+      y     = 2
+      width = 6
+      title = "DLQ Unacknowledged Messages (${var.dlq_subscription_id})"
+      unit  = "messages"
+      data_sets = [{
+        plot     = "LINE"
+        filter   = "${local.pubsub_backlog_metric} AND resource.labels.subscription_id = \"${var.dlq_subscription_id}\""
+        period   = "60s"
+        aligner  = "ALIGN_MAX"
+        reducer  = "REDUCE_MAX"
+        group_by = []
+      }]
+    },
+    {
+      x     = 6
+      y     = 2
+      width = 6
+      title = "Successful Price Publishes (${var.pubsub_topic_id})"
+      unit  = "publish requests per 5 min"
+      data_sets = [{
+        plot     = "STACKED_BAR"
+        filter   = "metric.type = \"pubsub.googleapis.com/topic/send_request_count\" AND resource.type = \"pubsub_topic\" AND resource.labels.topic_id = \"${var.pubsub_topic_id}\" AND metric.labels.response_class = \"success\""
+        period   = "300s"
+        aligner  = "ALIGN_SUM"
+        reducer  = "REDUCE_SUM"
+        group_by = []
+      }]
+    },
+    {
+      x     = 0
+      y     = 6
+      width = 6
+      title = "Push Delivery Attempts by Response (${var.push_subscription_id})"
+      unit  = "deliveries per 5 min"
+      data_sets = [{
+        plot     = "STACKED_BAR"
+        filter   = "metric.type = \"pubsub.googleapis.com/subscription/push_request_count\" AND resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = \"${var.push_subscription_id}\""
+        period   = "300s"
+        aligner  = "ALIGN_SUM"
+        reducer  = "REDUCE_SUM"
+        group_by = ["metric.label.response_class"]
+      }]
+    },
+    {
+      x     = 6
+      y     = 6
+      width = 6
+      title = "Push Subscription Unacked Backlog"
+      unit  = "messages"
+      data_sets = [{
+        plot     = "LINE"
+        filter   = "${local.pubsub_backlog_metric} AND resource.labels.subscription_id = \"${var.push_subscription_id}\""
+        period   = "60s"
+        aligner  = "ALIGN_MAX"
+        reducer  = "REDUCE_MAX"
+        group_by = []
+      }]
+    },
+    {
+      x     = 0
+      y     = 12
+      width = 6
+      title = "Cloud Run Requests by Service & Response Class"
+      unit  = "requests per 5 min"
+      data_sets = [{
+        plot     = "STACKED_BAR"
+        filter   = "metric.type = \"run.googleapis.com/request_count\" AND ${local.cloud_run_revision_scope}"
+        period   = "300s"
+        aligner  = "ALIGN_SUM"
+        reducer  = "REDUCE_SUM"
+        group_by = ["resource.label.service_name", "metric.label.response_code_class"]
+      }]
+    },
+    {
+      x     = 6
+      y     = 12
+      width = 6
+      title = "Cloud Run 5xx Server Errors by Service"
+      unit  = "5xx responses per 5 min"
+      data_sets = [{
+        plot     = "STACKED_BAR"
+        filter   = "metric.type = \"run.googleapis.com/request_count\" AND ${local.cloud_run_revision_scope} AND metric.labels.response_code_class = \"5xx\""
+        period   = "300s"
+        aligner  = "ALIGN_SUM"
+        reducer  = "REDUCE_SUM"
+        group_by = ["resource.label.service_name"]
+      }]
+    },
+    {
+      x     = 0
+      y     = 18
+      width = 6
+      title = "Cloud Run Request Latency (p50 & p95)"
+      unit  = "milliseconds"
+      data_sets = [for percentile in ["95", "50"] : {
+        plot     = "LINE"
+        filter   = "metric.type = \"run.googleapis.com/request_latencies\" AND ${local.cloud_run_revision_scope}"
+        period   = "300s"
+        aligner  = "ALIGN_DELTA"
+        reducer  = "REDUCE_PERCENTILE_${percentile}"
+        group_by = ["resource.label.service_name"]
+        legend   = "p${percentile} $${resource.labels.service_name}"
+      }]
+    },
+    {
+      x     = 6
+      y     = 18
+      width = 6
+      title = "Cloud Run Container Instances (Scale-to-Zero)"
+      unit  = "instances"
+      data_sets = [{
+        plot     = "LINE"
+        filter   = "metric.type = \"run.googleapis.com/container/instance_count\" AND ${local.cloud_run_revision_scope}"
+        period   = "60s"
+        aligner  = "ALIGN_MAX"
+        reducer  = "REDUCE_SUM"
+        group_by = ["resource.label.service_name", "metric.label.state"]
+      }]
+    },
+    {
+      x     = 0
+      y     = 22
+      width = 6
+      title = "Cloud Run CPU Utilization (p95)"
+      unit  = "share of the CPU limit"
+      data_sets = [{
+        plot     = "LINE"
+        filter   = "metric.type = \"run.googleapis.com/container/cpu/utilizations\" AND ${local.cloud_run_revision_scope}"
+        period   = "300s"
+        aligner  = "ALIGN_DELTA"
+        reducer  = "REDUCE_PERCENTILE_95"
+        group_by = ["resource.label.service_name"]
+      }]
+    },
+    {
+      x     = 6
+      y     = 22
+      width = 6
+      title = "Cloud Run Memory Utilization (p95)"
+      unit  = "share of the memory limit"
+      data_sets = [{
+        plot     = "LINE"
+        filter   = "metric.type = \"run.googleapis.com/container/memory/utilizations\" AND ${local.cloud_run_revision_scope}"
+        period   = "300s"
+        aligner  = "ALIGN_DELTA"
+        reducer  = "REDUCE_PERCENTILE_95"
+        group_by = ["resource.label.service_name"]
+      }]
+    },
+    {
+      x     = 0
+      y     = 28
+      width = 12
+      title = "Cloud Scheduler Log Entries by Job & Severity"
+      unit  = "log entries per 5 min"
+      data_sets = [{
+        plot     = "STACKED_BAR"
+        filter   = "metric.type = \"logging.googleapis.com/log_entry_count\" AND resource.type = \"cloud_scheduler_job\" AND ${local.scheduler_jobs_filter}"
+        period   = "300s"
+        aligner  = "ALIGN_SUM"
+        reducer  = "REDUCE_SUM"
+        group_by = ["resource.label.job_id", "metric.label.severity"]
+      }]
+    },
+  ]
+
+  # Keyed by zero-padded row and column, so values() returns the tiles in reading order.
+  dashboard_tiles = merge(
+    {
+      for section in local.dashboard_sections : format("%03d-%03d", section.y, 0) => {
+        x      = 0
+        y      = section.y
+        width  = 12
+        height = 2
+        widget = {
+          title = section.title
+          text  = { content = section.content, format = "MARKDOWN" }
+        }
+      }
+    },
+    {
+      for chart in local.dashboard_charts : format("%03d-%03d", chart.y, chart.x) => {
+        x      = chart.x
+        y      = chart.y
+        width  = chart.width
+        height = 4
+        widget = {
+          title = chart.title
+          xyChart = {
+            dataSets = [
+              for data_set in chart.data_sets : merge(
+                {
+                  plotType = data_set.plot
+                  timeSeriesQuery = {
+                    timeSeriesFilter = {
+                      filter = data_set.filter
+                      aggregation = merge(
+                        {
+                          alignmentPeriod    = data_set.period
+                          perSeriesAligner   = data_set.aligner
+                          crossSeriesReducer = data_set.reducer
+                        },
+                        { for key, fields in { groupByFields = data_set.group_by } : key => fields if length(fields) > 0 },
+                      )
+                    }
+                  }
+                },
+                { for key, template in { legendTemplate = try(data_set.legend, "") } : key => template if template != "" },
+              )
+            ]
+            yAxis = { label = chart.unit, scale = "LINEAR" }
+          }
+        }
+      }
+    },
+  )
+}
+
+resource "google_monitoring_dashboard" "operations" {
+  project = var.project_id
+
+  dashboard_json = jsonencode({
+    displayName = var.dashboard_display_name
+    mosaicLayout = {
+      columns = 12
+      tiles = [
+        for tile in values(local.dashboard_tiles) : merge(
+          { width = tile.width, height = tile.height, widget = tile.widget },
+          { for key, position in { xPos = tile.x, yPos = tile.y } : key => position if position > 0 },
+        )
+      ]
+    }
+  })
+}

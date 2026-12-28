@@ -19,3 +19,13 @@ output "alert_policy_names" {
     collection_publish_absence = google_monitoring_alert_policy.collection_publish_absence.name
   }
 }
+
+output "dashboard_id" {
+  description = "Resource ID of the operations dashboard."
+  value       = google_monitoring_dashboard.operations.id
+}
+
+output "dashboard_url" {
+  description = "Console URL of the operations dashboard."
+  value       = "https://console.cloud.google.com/monitoring/dashboards/builder/${basename(google_monitoring_dashboard.operations.id)}?project=${var.project_id}"
+}
