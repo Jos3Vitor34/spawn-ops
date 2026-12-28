@@ -64,6 +64,7 @@ environments/prod/main.tf
 
 ### `infra/terraform/modules/monitoring/outputs.tf`
 - `email_notification_channel_name`: `try(google_monitoring_notification_channel.email[0].name, null)`
+- `notification_channels`: `local.notification_channels` (effective list of attached notification channel resource names combining the optional email channel and `var.additional_notification_channels`; enables offline `terraform test` assertions in `notifications.tftest.hcl` without accessing module locals directly)
 - `alert_policy_names`: Map of all 4 policy keys (`dlq_messages`, `cloud_run_5xx`, `scheduler_failures`, `collection_publish_absence`) to their GCP resource `name` (`projects/<project>/alertPolicies/<id>`).
 - `dashboard_id`: `google_monitoring_dashboard.operations.id`
 - `dashboard_url`: Console deep-link `"https://console.cloud.google.com/monitoring/dashboards/builder/${basename(google_monitoring_dashboard.operations.id)}?project=${var.project_id}"`

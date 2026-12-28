@@ -14,6 +14,7 @@ This contract defines the exact metric filters, aggregations, thresholds, absenc
   - `display_name = "SpawnOps Operator Email"`
   - `type = "email"`
   - `labels = { email_address = var.alert_email }`
+  - `user_labels = local.common_user_labels` (`{ app = "spawnops", component = "monitoring", managed-by = "terraform" }`)
   - `force_delete = false`
 - **Combined Channel List**: `local.notification_channels = concat(google_monitoring_notification_channel.email[*].name, var.additional_notification_channels)`
 - **Privacy Invariant**: `alert_email` defaults to `null`, is supplied only via gitignored `monitoring.auto.tfvars`, resides in the private GCS Terraform state bucket, and MUST NEVER appear in committed files, defaults, docs, or CI logs.
@@ -47,7 +48,7 @@ All four policies share:
 | `trigger` | `count = 1` |
 | `alert_strategy.auto_close` | `"604800s"` (7 days — matches `raw-game-prices-dlq-pull` retention; closes immediately once drained to `0`) |
 | `documentation.subject` | `"[SpawnOps] DLQ backlog detected on ${resource.label.subscription_id}"` |
-| `documentation.content` | Must cover: (1) meaning (price event failed 5 push delivery attempts to `analytics-py`), (2) inspect command (`gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=5 --format=json` without `--auto-ack`), (3) Cloud Logging correlation by `event_id` and `trace_id` on `analytics-py`, (4) replay/ack guidance after root cause fix. |
+| `documentation.content` | Must cover: (1) meaning (price event failed 5 push delivery attempts to `analytics-py`), (2) inspect command (`gcloud pubsub subscriptions pull ${var.dlq_subscription_id} --limit=5 --format=json` without `--auto-ack`), (3) Cloud Logging correlation by `event_id` and `trace_id` on `analytics-py`, (4) replay/ack guidance after root cause fix. |
 
 ### Policy B — Cloud Run `5xx` Server Errors (`cloud_run_5xx`)
 
@@ -85,7 +86,7 @@ All four policies share:
 
 | Field | Exact Contract Value |
 | --- | --- |
-| `display_name` | `"SpawnOps — No Price Events Published (raw-game-prices)"` |
+| `display_name` | `"SpawnOps — No Price Events Published (${var.pubsub_topic_id})"` |
 | Condition Type | `condition_absent` |
 | `filter` | `metric.type = "pubsub.googleapis.com/topic/send_request_count" AND resource.type = "pubsub_topic" AND resource.labels.topic_id = "${var.pubsub_topic_id}" AND metric.labels.response_class = "success"` |
 | `duration` | `"${var.publish_absence_duration_seconds}s"` (default `"25200s"` = 7 hours; 21-day production max normal gap = `5.98 h`) |
@@ -126,4 +127,4 @@ All four policies share:
 | `26` | `0` | `12` | `2` | **Section 4 — Cloud Scheduler Execution Log Entries** (`text` / Markdown) | Explicit operator guide: uses free system metric `logging.googleapis.com/log_entry_count` (`cloud_scheduler_job`). **Succeeded run = `2 INFO` (start + finish), `0 ERROR`; Failed run = `1 INFO` (start) + `1 ERROR` (finish)** — do NOT compute successes as `INFO / 2`. On any `ERROR`, verify actual HTTP status in Cloud Run before acting (`2026-12-18` `502`/`200` precedent). |
 | `28` | `0` | `12` | `4` | **Cloud Scheduler Log Entries by Job & Severity** (`xyChart`, `STACKED_BAR`) | `logging.googleapis.com/log_entry_count`, `resource.type = "cloud_scheduler_job"`, 2 jobs (`OR` filter on `resource.labels.job_id`), `ALIGN_SUM` (`300s`), `REDUCE_SUM`, `groupByFields = ["resource.label.job_id", "metric.label.severity"]`. |
 
-Every tile's horizontal span (`xPos + width <= 12`) and vertical coordinates (`yPos`, `height`) are non-overlapping and verifiable programmatically in `dashboard.tftest.hcl`.
+Every tile's horizontal span (`try(tile.xPos, 0) + tile.width <= 12`) and vertical coordinates (`try(tile.yPos, 0)`, `height`) are non-overlapping and verifiable programmatically in `dashboard.tftest.hcl`.
