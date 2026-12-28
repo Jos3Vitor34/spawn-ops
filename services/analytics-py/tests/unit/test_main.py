@@ -231,3 +231,72 @@ def test_compare_rate_limiter_uses_configured_limits() -> None:
     settings = _settings().model_copy(update={"compare_rate_limit_requests": 2})
     limiter = create_app(settings).state.compare_rate_limiter
     assert [limiter.hit("caller").allowed for _ in range(3)] == [True, True, False]
+
+
+# --------------------------------------------------------------------------- security headers
+
+COMMON_SECURITY_HEADERS = {
+    "strict-transport-security": "max-age=31536000",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+}
+
+
+def _csp(response: httpx.Response) -> dict[str, list[str]]:
+    directives = [d.split() for d in response.headers["content-security-policy"].split(";")]
+    return {name: sources for name, *sources in directives}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status_code"),
+    [
+        ("GET", "/health", 200),
+        ("GET", "/openapi.json", 200),
+        ("GET", "/no-such-path", 404),
+        ("POST", "/probe/body", 422),
+        # Starlette builds this one outside every installed middleware.
+        ("GET", "/probe/boom", 500),
+        ("GET", "/probe/db", 503),
+    ],
+)
+async def test_api_responses_carry_security_headers(
+    stream: io.StringIO, method: str, path: str, status_code: int
+) -> None:
+    response = await _request(method, path)
+
+    assert response.status_code == status_code
+    assert {k: response.headers.get(k) for k in COMMON_SECURITY_HEADERS} == COMMON_SECURITY_HEADERS
+    # JSON needs no sub-resources: deny everything a browser could load from it.
+    assert _csp(response) == {
+        "default-src": ["'none'"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'none'"],
+    }
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc"])
+async def test_docs_pages_may_load_only_the_assets_they_use(path: str) -> None:
+    response = await _request("GET", path)
+
+    assert response.status_code == 200
+    assert {k: response.headers.get(k) for k in COMMON_SECURITY_HEADERS} == COMMON_SECURITY_HEADERS
+    csp = _csp(response)
+    links = re.findall(r"<link[^>]+>", response.text)
+    used = {
+        "script-src": re.findall(r'<script[^>]+src="(https://[^/"]+)', response.text),
+        "style-src": re.findall(
+            r'href="(https://[^/"]+)', "".join(tag for tag in links if "stylesheet" in tag)
+        ),
+        "img-src": re.findall(
+            r'href="(https://[^/"]+)', "".join(tag for tag in links if "icon" in tag)
+        ),
+    }
+    for directive, origins in used.items():
+        assert origins, directive
+        assert set(origins) <= set(csp[directive]), directive
+    assert csp["default-src"] == ["'none'"]
+    # The page reads the spec and "Try it out" calls this API, and nothing else.
+    assert csp["connect-src"] == ["'self'"]
+    assert csp["frame-ancestors"] == ["'none'"]

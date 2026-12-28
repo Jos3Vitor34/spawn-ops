@@ -126,6 +126,7 @@ def test_oidc_verification_cannot_be_disabled_on_cloud_run(
     clean_env: pytest.MonkeyPatch, k_service: str
 ) -> None:
     clean_env.setenv("K_SERVICE", k_service)
+    clean_env.setenv("OPERATOR_API_TOKEN", "t" * 32)
 
     with pytest.raises(ValidationError, match="K_SERVICE"):
         Settings()
@@ -135,6 +136,7 @@ def test_oidc_verification_enabled_on_cloud_run_is_accepted(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
     clean_env.setenv("K_SERVICE", "analytics-py")
+    clean_env.setenv("OPERATOR_API_TOKEN", "t" * 32)
     clean_env.setenv("PUBSUB_OIDC_VERIFY", "true")
     clean_env.setenv("PUBSUB_OIDC_AUDIENCE", "https://analytics.example.run.app")
     clean_env.setenv("PUBSUB_PUSH_SA_EMAIL", "push@proj.iam.gserviceaccount.com")
@@ -220,6 +222,7 @@ def test_collector_oidc_cannot_be_disabled_on_cloud_run(
     clean_env: pytest.MonkeyPatch, k_service: str
 ) -> None:
     clean_env.setenv("K_SERVICE", k_service)
+    clean_env.setenv("OPERATOR_API_TOKEN", "t" * 32)
     clean_env.setenv("PUBSUB_OIDC_VERIFY", "true")
     clean_env.setenv("PUBSUB_OIDC_AUDIENCE", "https://analytics.example.run.app")
     clean_env.setenv("PUBSUB_PUSH_SA_EMAIL", "push@proj.iam.gserviceaccount.com")
@@ -315,3 +318,57 @@ def test_compare_rate_limit_cannot_exceed_one_request_per_second_on_average(
 
     with pytest.raises(ValidationError, match="COMPARE_RATE_LIMIT_REQUESTS"):
         Settings()
+
+
+# --------------------------------------------------------------------------- operator token
+
+
+def _cloud_run_env(clean_env: pytest.MonkeyPatch, *, token: str, k_service: str) -> None:
+    clean_env.setenv("K_SERVICE", k_service)
+    clean_env.setenv("PUBSUB_OIDC_VERIFY", "true")
+    clean_env.setenv("PUBSUB_OIDC_AUDIENCE", "https://analytics.example.run.app")
+    clean_env.setenv("PUBSUB_PUSH_SA_EMAIL", "push@proj.iam.gserviceaccount.com")
+    clean_env.setenv("OPERATOR_API_TOKEN", token)
+
+
+@pytest.mark.parametrize("k_service", ["analytics-py", ""])
+def test_short_operator_token_is_rejected_on_cloud_run(
+    clean_env: pytest.MonkeyPatch, k_service: str
+) -> None:
+    """The token is the only guard of the public write endpoints, so it must not be guessable."""
+    _cloud_run_env(clean_env, token="t" * 31, k_service=k_service)
+
+    with pytest.raises(ValidationError, match="OPERATOR_API_TOKEN"):
+        Settings()
+
+
+def test_operator_token_of_32_characters_is_accepted_on_cloud_run(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    _cloud_run_env(clean_env, token="t" * 32, k_service="analytics-py")
+
+    assert Settings().operator_api_token.get_secret_value() == "t" * 32
+
+
+@pytest.mark.parametrize("token", ["t" * 64 + "\r", "t" * 64 + "\n", " " + "t" * 64])
+def test_operator_token_with_surrounding_whitespace_is_rejected_on_cloud_run(
+    clean_env: pytest.MonkeyPatch, token: str
+) -> None:
+    """No HTTP header can carry it, so every operator request would fail with a 401."""
+    _cloud_run_env(clean_env, token=token, k_service="analytics-py")
+
+    with pytest.raises(ValidationError, match="OPERATOR_API_TOKEN"):
+        Settings()
+
+
+def test_rejected_settings_never_show_secrets(clean_env: pytest.MonkeyPatch) -> None:
+    """Pydantic errors quote the raw input by default, and a failed startup logs the error."""
+    clean_env.setenv("DATABASE_URL", "pg://DbSecretPw")
+    _cloud_run_env(clean_env, token="ShortSecretToken", k_service="analytics-py")
+    clean_env.setenv("PUBSUB_OIDC_VERIFY", "false")
+
+    with pytest.raises(ValidationError) as excinfo:
+        Settings()
+
+    assert "input_value" not in str(excinfo.value)
+    assert "pg://" not in str(excinfo.value)
