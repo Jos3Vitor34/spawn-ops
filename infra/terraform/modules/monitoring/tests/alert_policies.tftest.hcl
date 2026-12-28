@@ -369,3 +369,162 @@ run "scheduler_runbook_checks_cloud_run_before_anything_else" {
     error_message = "The Scheduler policy name must be exported."
   }
 }
+
+# --- Policy D: no price event published (US4) ---
+
+run "absence_alert_fires_after_seven_hours_without_a_publish" {
+  command = plan
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.collection_publish_absence.project == "spawnops-test" &&
+      google_monitoring_alert_policy.collection_publish_absence.display_name == "SpawnOps — No Price Events Published (test-prices)" &&
+      google_monitoring_alert_policy.collection_publish_absence.combiner == "OR" &&
+      google_monitoring_alert_policy.collection_publish_absence.enabled == true &&
+      google_monitoring_alert_policy.collection_publish_absence.user_labels == tomap({
+        app        = "spawnops"
+        component  = "monitoring"
+        managed-by = "terraform"
+      })
+    )
+    error_message = "The absence policy must be enabled and carry the contract name, combiner and labels."
+  }
+
+  assert {
+    condition = google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].filter == join(" AND ", [
+      "metric.type = \"pubsub.googleapis.com/topic/send_request_count\"",
+      "resource.type = \"pubsub_topic\"",
+      "resource.labels.topic_id = \"test-prices\"",
+      "metric.labels.response_class = \"success\"",
+    ])
+    error_message = "The filter must watch the successful publishes to the wired price topic."
+  }
+
+  assert {
+    condition = (
+      length(google_monitoring_alert_policy.collection_publish_absence.conditions) == 1 &&
+      length(google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_threshold) == 0 &&
+      google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].duration == "25200s" &&
+      google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].trigger[0].count == 1
+    )
+    error_message = "The condition must be an absence of 7 hours, longer than the 6-hour collection interval."
+  }
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].aggregations[0].alignment_period == "300s" &&
+      google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].aggregations[0].per_series_aligner == "ALIGN_SUM" &&
+      google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].aggregations[0].cross_series_reducer == "REDUCE_SUM" &&
+      google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].aggregations[0].group_by_fields == tolist(["resource.label.topic_id"])
+    )
+    error_message = "The absence aggregation must match the contract."
+  }
+}
+
+run "absence_window_is_tunable" {
+  command = plan
+
+  variables {
+    publish_absence_duration_seconds = 46800
+  }
+
+  assert {
+    condition     = google_monitoring_alert_policy.collection_publish_absence.conditions[0].condition_absent[0].duration == "46800s"
+    error_message = "The absence window must follow publish_absence_duration_seconds."
+  }
+
+  assert {
+    condition = (
+      endswith(google_monitoring_alert_policy.collection_publish_absence.documentation[0].subject, "for ~13h") &&
+      strcontains(google_monitoring_alert_policy.collection_publish_absence.documentation[0].content, "13 hours")
+    )
+    error_message = "The notification must state the configured window, not a fixed one."
+  }
+}
+
+# While the collection is down no data arrives: a short auto_close would hide a live outage.
+run "absence_incident_stays_open_during_a_long_outage" {
+  command = plan
+
+  assert {
+    condition     = google_monitoring_alert_policy.collection_publish_absence.alert_strategy[0].auto_close == "604800s"
+    error_message = "The absence incident must stay open for days, not minutes."
+  }
+
+  assert {
+    condition     = length(google_monitoring_alert_policy.collection_publish_absence.alert_strategy[0].notification_rate_limit) == 0
+    error_message = "notification_rate_limit only works on LogMatch policies and must be omitted."
+  }
+
+  assert {
+    condition     = google_monitoring_alert_policy.collection_publish_absence.notification_channels == tolist(["projects/spawnops-test/notificationChannels/123"])
+    error_message = "The absence policy must notify the effective channels."
+  }
+}
+
+run "absence_runbook_covers_silent_and_missed_collections" {
+  command = plan
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.collection_publish_absence.documentation[0].mime_type == "text/markdown" &&
+      google_monitoring_alert_policy.collection_publish_absence.documentation[0].subject == "[SpawnOps] Collection silence: no publishes on $${resource.label.topic_id} for ~7h"
+    )
+    error_message = "The subject must keep the literal Cloud Monitoring variable."
+  }
+
+  assert {
+    condition = alltrue([
+      for text in [
+        "7 hours",
+        "HTTP 200",
+        "collection_cycle_completed",
+        "listing_collection_failed",
+        "trace_id",
+        "active-listings.json",
+        "collector-go-collect",
+        "gcloud scheduler jobs describe collector-go-collect",
+        "snooze",
+      ] : strcontains(google_monitoring_alert_policy.collection_publish_absence.documentation[0].content, text)
+    ])
+    error_message = "The absence runbook must cover the collector logs, the GCS manifest, the Scheduler job and planned pauses."
+  }
+
+  assert {
+    condition     = !strcontains(google_monitoring_alert_policy.collection_publish_absence.documentation[0].content, "\r")
+    error_message = "The runbook must not depend on the checkout's line endings."
+  }
+}
+
+# --- All policies ---
+
+run "every_policy_notifies_the_operator_email" {
+  command = apply
+
+  variables {
+    alert_email                      = "alerts@example.com"
+    additional_notification_channels = []
+  }
+
+  assert {
+    condition = alltrue([
+      for channels in [
+        google_monitoring_alert_policy.dlq_messages.notification_channels,
+        google_monitoring_alert_policy.cloud_run_5xx.notification_channels,
+        google_monitoring_alert_policy.scheduler_failures.notification_channels,
+        google_monitoring_alert_policy.collection_publish_absence.notification_channels,
+      ] : channels == tolist([google_monitoring_notification_channel.email[0].name])
+    ])
+    error_message = "All four policies must notify the operator email channel."
+  }
+
+  assert {
+    condition = output.alert_policy_names == {
+      dlq_messages               = google_monitoring_alert_policy.dlq_messages.name
+      cloud_run_5xx              = google_monitoring_alert_policy.cloud_run_5xx.name
+      scheduler_failures         = google_monitoring_alert_policy.scheduler_failures.name
+      collection_publish_absence = google_monitoring_alert_policy.collection_publish_absence.name
+    }
+    error_message = "alert_policy_names must map every policy key to its resource name."
+  }
+}

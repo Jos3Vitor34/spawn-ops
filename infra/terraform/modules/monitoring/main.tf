@@ -29,6 +29,9 @@ locals {
   # Explicit OR clauses are valid in both alert policies and dashboard tiles (R-002).
   cloud_run_services_filter = "(${join(" OR ", [for name in var.cloud_run_service_names : "resource.labels.service_name = \"${name}\""])})"
   scheduler_jobs_filter     = "(${join(" OR ", [for name in var.scheduler_job_names : "resource.labels.job_id = \"${name}\""])})"
+
+  # Absence window as text for the notification: 25200 -> 7, 23400 -> 6.5.
+  publish_absence_hours = floor(var.publish_absence_duration_seconds / 360) / 10
 }
 
 # Email works even when n8n, Discord or Telegram is the failing part. The address is personal data:
@@ -251,6 +254,72 @@ resource "google_monitoring_alert_policy" "scheduler_failures" {
       "`gcloud scheduler jobs run $${resource.label.job_id} --location=<region>`",
       "",
       "The incident closes by itself about 30 minutes after the failure.",
+    ])
+  }
+}
+
+# US4: collector-go answers 200 even when every storefront fails and nothing is published, and a
+# collection that never runs leaves no error at all. Both show up as silence on the topic.
+resource "google_monitoring_alert_policy" "collection_publish_absence" {
+  project               = var.project_id
+  display_name          = "SpawnOps — No Price Events Published (${var.pubsub_topic_id})"
+  combiner              = "OR"
+  enabled               = true
+  notification_channels = local.notification_channels
+  user_labels           = local.common_user_labels
+
+  conditions {
+    display_name = "No successful publish to the price event topic"
+
+    condition_absent {
+      filter = join(" AND ", [
+        "metric.type = \"pubsub.googleapis.com/topic/send_request_count\"",
+        "resource.type = \"pubsub_topic\"",
+        "resource.labels.topic_id = \"${var.pubsub_topic_id}\"",
+        "metric.labels.response_class = \"success\"",
+      ])
+      duration = "${var.publish_absence_duration_seconds}s"
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.topic_id"]
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  # No data arrives while the collection is down: a short auto_close would end the incident with the
+  # problem still there. A new publish closes it right away.
+  alert_strategy {
+    auto_close = "604800s"
+  }
+
+  documentation {
+    mime_type = "text/markdown"
+    subject   = "[SpawnOps] Collection silence: no publishes on $${resource.label.topic_id} for ~${local.publish_absence_hours}h"
+    content = join("\n", [
+      "## What happened",
+      "No price event was published to `$${resource.label.topic_id}` for about ${local.publish_absence_hours} hours. Collections run every 6 hours, so at least one was missed or collected nothing. `collector-go` answers HTTP 200 even when every storefront fails, so no other alert covers this.",
+      "",
+      "## Triage",
+      "1. Check whether the collection ran and what it published:",
+      "   `resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"collector-go\" AND jsonPayload.message=\"collection_cycle_completed\"`",
+      "2. If it ran with `published_events` at 0, read the storefront errors of that cycle by its `trace_id`:",
+      "   `resource.labels.service_name=\"collector-go\" AND jsonPayload.message=\"listing_collection_failed\" AND jsonPayload.trace_id=\"<trace_id>\"`",
+      "3. If `total_listings` is 0, check the catalog manifest (the bucket is `${var.project_id}-catalog-manifest` unless `catalog_bucket_name` is set):",
+      "   `gcloud storage cat gs://<catalog-bucket>/active-listings.json`",
+      "4. If it never ran, check the state and the last attempt of the job:",
+      "   `gcloud scheduler jobs describe collector-go-collect --location=<region>`",
+      "",
+      "## Fix",
+      "After fixing the cause, start a collection with `gcloud scheduler jobs run collector-go-collect --location=<region>`. The incident closes by itself on the next successful publish.",
+      "",
+      "Pausing `collector-go-collect` or emptying the catalog for longer than this window also opens this alert: snooze the policy before planned maintenance.",
     ])
   }
 }

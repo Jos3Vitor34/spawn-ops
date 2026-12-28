@@ -102,11 +102,11 @@
 
 ### Tests for User Story 4 (TDD — Write First, Confirm Failure) ⚠️
 
-- [ ] T013 [US4] Add offline tests for `google_monitoring_alert_policy.collection_publish_absence` in `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy D (`condition_absent` on `pubsub.googleapis.com/topic/send_request_count` with `resource.type = "pubsub_topic"`, `pubsub_topic_id`, and `metric.labels.response_class = "success"`, default `duration = "25200s"`, `alignment_period = "300s"`, `ALIGN_SUM` / `REDUCE_SUM` grouped by `resource.label.topic_id`, `auto_close = "604800s"`, no `notification_rate_limit`, and rendered `documentation` covering `collector-go` logs, GCS manifest, Scheduler job state, and literal `${resource.label.topic_id}`); run `terraform test` and confirm new tests FAIL
+- [X] T013 [US4] Add offline tests for `google_monitoring_alert_policy.collection_publish_absence` in `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy D (`condition_absent` on `pubsub.googleapis.com/topic/send_request_count` with `resource.type = "pubsub_topic"`, `pubsub_topic_id`, and `metric.labels.response_class = "success"`, default `duration = "25200s"`, `alignment_period = "300s"`, `ALIGN_SUM` / `REDUCE_SUM` grouped by `resource.label.topic_id`, `auto_close = "604800s"`, no `notification_rate_limit`, and rendered `documentation` covering `collector-go` logs, GCS manifest, Scheduler job state, and literal `${resource.label.topic_id}`); run `terraform test` and confirm new tests FAIL
 
 ### Implementation for User Story 4
 
-- [ ] T014 [US4] Implement `google_monitoring_alert_policy.collection_publish_absence` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy D (using `$$` escaping for `$${resource.label.topic_id}`), add `collection_publish_absence` to `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify all 4 alert policy suites pass via `terraform -chdir=infra/terraform/modules/monitoring test`
+- [X] T014 [US4] Implement `google_monitoring_alert_policy.collection_publish_absence` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy D (using `$$` escaping for `$${resource.label.topic_id}`), add `collection_publish_absence` to `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify all 4 alert policy suites pass via `terraform -chdir=infra/terraform/modules/monitoring test`
 
 **Checkpoint**: All four P1 alert policies are complete and verified offline.
 
