@@ -48,11 +48,11 @@
 
 ### Tests for User Story 1 (TDD — Write First, Confirm Failure) ⚠️
 
-- [ ] T007 [US1] Create `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` with `mock_provider "google" {}` testing `google_monitoring_alert_policy.dlq_messages` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy A (filter on `pubsub.googleapis.com/subscription/num_undelivered_messages` and `dlq_subscription_id`, `COMPARISON_GT`, `threshold_value = 0`, `ALIGN_MAX` / `REDUCE_MAX`, `auto_close = "604800s"`, no `notification_rate_limit`, channel attachment, and rendered `documentation` containing `event_id`, `trace_id`, non-`--auto-ack` inspection command, and literal `${resource.label.subscription_id}`); run `terraform -chdir=infra/terraform/modules/monitoring test` and confirm FAIL
+- [X] T007 [US1] Create `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` with `mock_provider "google" {}` testing `google_monitoring_alert_policy.dlq_messages` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy A (filter on `pubsub.googleapis.com/subscription/num_undelivered_messages` and `dlq_subscription_id`, `COMPARISON_GT`, `threshold_value = 0`, `ALIGN_MAX` / `REDUCE_MAX`, `auto_close = "604800s"`, no `notification_rate_limit`, channel attachment, and rendered `documentation` containing `event_id`, `trace_id`, non-`--auto-ack` inspection command, and literal `${resource.label.subscription_id}`); run `terraform -chdir=infra/terraform/modules/monitoring test` and confirm FAIL
 
 ### Implementation for User Story 1
 
-- [ ] T008 [US1] Implement `google_monitoring_alert_policy.dlq_messages` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy A (escaping GCP template variables with `$$` in HCL, e.g., `$${resource.label.subscription_id}`), export `dlq_messages` in `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify `terraform -chdir=infra/terraform/modules/monitoring test` passes
+- [X] T008 [US1] Implement `google_monitoring_alert_policy.dlq_messages` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy A (escaping GCP template variables with `$$` in HCL, e.g., `$${resource.label.subscription_id}`), export `dlq_messages` in `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify `terraform -chdir=infra/terraform/modules/monitoring test` passes
 
 **Checkpoint**: User Story 1 (MVP DLQ alert policy) is complete and verified offline.
 
