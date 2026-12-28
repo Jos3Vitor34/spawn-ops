@@ -209,7 +209,7 @@ Phase 9:
 
 ## Notes
 
-- All Terraform tests use `mock_provider "google" {}` (`command = plan`) so CI runs them with zero GCP credentials.
+- All Terraform tests use `mock_provider "google" {}` (`command = plan` by default, and mocked `command = apply` for runs asserting computed outputs such as channel/policy names or dashboard URL) so CI runs them with zero GCP credentials.
 - Never commit `monitoring.auto.tfvars` or any personal operator email address; use RFC 2606 addresses (`alerts@example.com`) in offline tests.
 - All GCP notification template variables in `documentation.subject` / `documentation.content` MUST be escaped with `$$` in Terraform HCL (e.g., `$${resource.label.service_name}`).
 - Omit `xPos` when `0` and omit `yPos` when `0` in `dashboard_json` to prevent perpetual false diffs from `monitoringDashboardDiffSuppress`.
