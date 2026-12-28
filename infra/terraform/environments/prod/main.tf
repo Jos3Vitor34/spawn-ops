@@ -1,5 +1,6 @@
-# SpawnOps production root module: wires the five serverless modules (Constitution Principle III,
-# budget < US$ 10/month, projected US$ 0.00-1.50).
+# SpawnOps production root module: wires the serverless and monitoring modules (Principle III,
+# budget < US$ 10/month, projected US$ 0.00-1.50, up to ~3.20 once Google charges for alerting, not
+# before 2027-09-01; see docs/architecture.md).
 #
 # Bootstrap order (Terraform first, then deploy.yml; see tasks.md "Production Bootstrap Order"):
 #   1. terraform init -backend-config="bucket=<state-bucket>"; set n8n_db_host / n8n_db_user (no
@@ -61,6 +62,7 @@ resource "google_project_service" "apis" {
     "cloudscheduler.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
+    "monitoring.googleapis.com",
     "pubsub.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
@@ -179,6 +181,33 @@ module "scheduler" {
   n8n_dispatch_paused   = var.n8n_dispatch_paused
   # Cross-checked there: the request timeout must cover the dispatch attempt deadline (R-005).
   n8n_request_timeout_seconds = module.cloud_run.n8n_request_timeout_seconds
+
+  depends_on = [google_project_service.apis]
+}
+
+# 004: alert policies, the optional operator email channel and the operations dashboard. Applied with
+# the operator's credentials: no service account gets a monitoring role.
+module "monitoring" {
+  source = "../../modules/monitoring"
+
+  project_id           = var.project_id
+  dlq_subscription_id  = module.pubsub.dlq_subscription
+  pubsub_topic_id      = module.pubsub.topic_id
+  push_subscription_id = module.pubsub.push_subscription
+  cloud_run_service_names = [
+    module.cloud_run.collector_service_name,
+    module.cloud_run.analytics_service_name,
+    module.cloud_run.n8n_service_name,
+  ]
+  scheduler_job_names = [
+    module.scheduler.job_name,
+    module.scheduler.n8n_dispatch_job_name,
+  ]
+  alert_email                            = var.monitoring_alert_email
+  additional_notification_channels       = var.monitoring_additional_notification_channels
+  cloud_run_5xx_threshold                = var.monitoring_cloud_run_5xx_threshold
+  cloud_run_5xx_alignment_period_seconds = var.monitoring_cloud_run_5xx_alignment_period_seconds
+  publish_absence_duration_seconds       = var.monitoring_publish_absence_duration_seconds
 
   depends_on = [google_project_service.apis]
 }
