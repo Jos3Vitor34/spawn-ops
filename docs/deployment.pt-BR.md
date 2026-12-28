@@ -137,6 +137,8 @@ Esse apply cria:
 - o Pub/Sub: o tópico, a DLQ, a assinatura pull da DLQ, a assinatura push com OIDC e a
   `roles/iam.serviceAccountTokenCreator` para o service agent do Pub/Sub na `sa-pubsub-push`;
 - o job de coleta do Cloud Scheduler;
+- as quatro políticas de alerta do Cloud Monitoring e o dashboard de operação (veja a
+  [Etapa 9](#etapa-9-alertas-e-dashboard));
 - a `roles/run.invoker` no `collector-go` para a service account do `analytics-py`, e as
   configurações da Fase 2 (`COLLECTOR_SEARCH_URL` ligada à URL do coletor, o intervalo de rate
   limit da Epic, `SEARCH_STOREFRONT_TIMEOUT`, `COMPARE_RATE_LIMIT_*`), todas ajustáveis por
@@ -223,6 +225,61 @@ Um deploy saudável fica assim no console do Cloud Run: os serviços `n8n`, `ana
 do n8n, apagado depois.
 
 ![Visão geral do Cloud Run com n8n, analytics-py e collector-go saudáveis em us-central1](assets/cloud-run-services.png)
+
+### Etapa 9: alertas e dashboard
+
+A Etapa 6 já criou as quatro políticas de alerta e o dashboard, mas ninguém é avisado até você
+definir um endereço. Coloque-o num `environments/prod/monitoring.auto.tfvars` local e ignorado pelo
+Git:
+
+```hcl
+monitoring_alert_email = "voce@example.com"
+```
+
+O endereço fica só nesse arquivo e no bucket privado do state do Terraform. Nunca faça commit dele.
+Aplique com a sua própria identidade ADC (a service account de deploy do GitHub não tem papel de
+monitoramento) e depois rode o plan de novo:
+
+```bash
+terraform plan -var="project_id=${PROJECT_ID}" -var="region=${REGION}" -out=monitoring.tfplan
+terraform apply monitoring.tfplan && rm monitoring.tfplan
+terraform plan -var="project_id=${PROJECT_ID}" -var="region=${REGION}"   # deve informar "No changes"
+terraform output -raw monitoring_dashboard_url                          # abra no navegador
+```
+
+Para testar o caminho inteiro sem tocar nos dados de preço, publique uma mensagem direto no tópico
+de dead-letter. O e-mail deve chegar em alguns minutos, e confirmar a mensagem fecha o
+incidente:
+
+```bash
+gcloud pubsub topics publish raw-game-prices-dlq --message='monitoring smoke test'
+gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=1 --auto-ack   # só para esta mensagem de teste
+```
+
+Configurações opcionais, no mesmo arquivo:
+
+| Variável | Padrão | Para que serve |
+| --- | --- | --- |
+| `monitoring_additional_notification_channels` | `[]` | Canais do Cloud Monitoring já existentes que também serão avisados |
+| `monitoring_cloud_run_5xx_threshold` | `1` | Respostas 5xx de um serviço que abrem um incidente |
+| `monitoring_cloud_run_5xx_alignment_period_seconds` | `300` | Janela em que elas são contadas |
+| `monitoring_publish_absence_duration_seconds` | `25200` (7 h) | Silêncio que abre um incidente (de 6,5 h a 23,5 h) |
+
+**Triagem.** Toda notificação leva o runbook completo. Em resumo:
+
+| Alerta | Comece por aqui |
+| --- | --- |
+| Fila de dead-letter | Leia com `gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=5 --format=json`, **sem** `--auto-ack`. Siga os atributos `event_id` e `trace_id` nos logs do `analytics-py`, corrija a causa, publique o evento de novo em `raw-game-prices` (a ingestão é idempotente) e só então confirme a mensagem. As mensagens são apagadas depois de 7 dias. |
+| 5xx no Cloud Run | Leia os logs do serviço citado no assunto com `severity>=ERROR` e depois confira o Neon e a última revisão. Um 503 isolado do `n8n` ocioso costuma se resolver sozinho. |
+| Falha no Cloud Scheduler | **Primeiro confira o que o Cloud Run respondeu.** Em 2026-12-18 o Cloud Scheduler registrou um 502 enquanto o `n8n` concluiu a mesma requisição com 200 após 114 s. Só uma falha confirmada precisa de `gcloud scheduler jobs run <job> --location="$REGION"`: os jobs nunca tentam de novo. |
+| Nenhum evento de preço | Procure `collection_cycle_completed` nos logs do `collector-go`. Se a coleta rodou com `published_events` em 0, leia os erros das lojas daquele `trace_id`. Se nunca rodou, confira o job `collector-go-collect`. |
+
+As entradas do Cloud Scheduler no dashboard são entradas de log, não execuções: uma execução com
+sucesso grava 2 `INFO`, e uma com falha grava 1 `INFO` e 1 `ERROR`. Não leia `INFO / 2` como o número
+de sucessos.
+
+Pausar o `collector-go-collect` por mais tempo que a janela de ausência abre o alerta de "nenhum
+evento de preço". Silencie a política no console (snooze) antes de uma manutenção planejada.
 
 ### Adicionando o n8n a um deploy existente
 

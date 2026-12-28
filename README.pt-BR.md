@@ -92,6 +92,10 @@ por chamador e cache de 20 minutos.
   [Custo em produção](#custo-em-produção)): ele roda no Cloud Run com cobrança por requisição, acordado por uma chamada OIDC do Cloud
   Scheduler ou por um webhook do Telegram. O pipeline de deploy falha se o `collector-go` ou o
   `analytics-py` ficar com mínimo de instâncias diferente de zero, e o Terraform fixa o n8n em 0.
+- **Monitoramento como código.** O Terraform declara quatro alertas do Cloud Monitoring (fila de
+  dead-letter, respostas 5xx, execuções do Scheduler com falha e 7 horas sem preço publicado), cada um
+  com o runbook na notificação, mais
+  [um dashboard de operação](docs/architecture.pt-BR.md#monitoramento).
 - **Quality gates.** O projeto foi feito com testes primeiro, com cerca de 15 mil linhas de teste
   para cerca de 7,8 mil linhas de código dos serviços. O CI roda `go test -race`, `mypy --strict`,
   gates de cobertura de 85% para Go e Python (94% e 97% em dezembro de 2026), testes dos módulos
@@ -164,6 +168,8 @@ Um orçamento mensal de R$ 60 envia alertas em 50%, 90% e 100% do gasto bruto. O
 de fora, então o crédito de teste gratuito não esconde o uso real. O Terraform gerencia o
 orçamento como `google_billing_budget` em
 [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
+Os alertas e o dashboard usam só métricas gratuitas da GCP. O Google pretende cobrar por alertas a
+partir de 2027-09-01, no mínimo, o que somaria cerca de US$ 1,45 por mês.
 
 <p align="center"><img src="docs/assets/gcp-billing.png" alt="Relatório de faturamento do Google Cloud por serviço de 1–26 de dezembro de 2026: custo de uso de R$ 9,05 no Cloud Run, R$ 0,87 no Secret Manager, R$ 0,72 no Artifact Registry e R$ 0,00 no Cloud Logging, Cloud Storage e Pub/Sub; as economias levam todos os subtotais a R$ 0,00" width="800"></p>
 
@@ -176,7 +182,7 @@ orçamento como `google_billing_budget` em
 | API de análise (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.1 (async) + asyncpg, Alembic, structlog, httpx |
 | Dados | PostgreSQL 16 (Neon serverless em produção), Google Cloud Storage (manifesto do catálogo) |
 | Mensageria | Google Cloud Pub/Sub (assinatura push com OIDC, tópico de dead-letter) |
-| Nuvem (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
+| Nuvem (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, Cloud Monitoring, IAM, Workload Identity Federation |
 | Automação e notificações | n8n 3.x no Cloud Run (imagem oficial espelhada no Artifact Registry e escaneada com o Trivy antes de cada upgrade, workflows disparados por webhook), Discord, Telegram Bot API |
 | Infraestrutura como código | Terraform ≥ 1.9 (provider `google` `~> 8.12`), módulos reutilizáveis |
 | Contêineres | Builds Docker multi-stage (imagem distroless não-root para Go, `python:3.12-slim` para Python), Docker Compose para desenvolvimento local (PostgreSQL + emulador do Pub/Sub) |
@@ -195,11 +201,12 @@ Manifestos de dependências: [`services/analytics-py/pyproject.toml`](services/a
 services/collector-go/     Coletor em Go (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher,search})
 services/analytics-py/     Serviço FastAPI (src/spawnops_analytics/{api,core,db,schemas,services}, alembic/, tests/)
 workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (ambos vêm não publicados)
-infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler} + environments/prod
+infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler,monitoring} + environments/prod
 .github/workflows/         ci.yml (todos os gates + scanners), deploy.yml (deploy sem chaves via WIF)
 specs/001-game-price-radar/ spec, plan, research, modelo de dados, contratos, tasks e quickstart da Fase 1
 specs/002-multistore-price-comparison/ artefatos de design da Fase 2 (mesma estrutura)
 specs/003-n8n-cloud-run/   artefatos de design do n8n serverless no Cloud Run (sem modelo de dados)
+specs/004-monitoring-as-code/ artefatos de design dos alertas e do dashboard do Cloud Monitoring
 docs/                      Guias de arquitetura, API, desenvolvimento local, n8n e deploy (EN + PT-BR)
 docker-compose.yml         PostgreSQL 16 + emulador do Pub/Sub para desenvolvimento local e testes de integração
 .env.example               Configurações locais dos dois serviços (copie para .env.local)
@@ -231,12 +238,12 @@ rodar uma coleta real pelo emulador do Pub/Sub e rodar os quality gates, siga
 
 | Guia | Conteúdo |
 | --- | --- |
-| [Arquitetura](docs/architecture.pt-BR.md) | Fluxo de dados, fronteiras poliglotas, invariantes financeiros, orçamento FinOps, modelo de segurança |
+| [Arquitetura](docs/architecture.pt-BR.md) | Fluxo de dados, fronteiras poliglotas, invariantes financeiros, monitoramento, orçamento FinOps, modelo de segurança |
 | [Decisões de engenharia](docs/decisions.pt-BR.md) | Onze trade-offs (contexto, decisão, opções rejeitadas, custo aceito) com links para os registros de pesquisa |
 | [API](docs/api.pt-BR.md) | Endpoints e autenticação, allowlist de URLs das lojas, novas tentativas de entrega, comparação entre lojas |
 | [Desenvolvimento local](docs/local-development.pt-BR.md) | Ambiente, como rodar os dois serviços, quality gates |
 | [Workflows do n8n](docs/n8n.pt-BR.md) | n8n no Cloud Run, dispatcher de alertas, bot de comandos do Telegram, registro do webhook e smoke tests |
-| [Deploy](docs/deployment.pt-BR.md) | Bootstrap do Terraform em etapas (incluindo o n8n e a conta de dono), secrets, variables do GitHub, verificação da produção |
+| [Deploy](docs/deployment.pt-BR.md) | Bootstrap do Terraform em etapas (incluindo o n8n e a conta de dono), secrets, variables do GitHub, verificação da produção, configuração e triagem dos alertas |
 | [Política de segurança](SECURITY.md) | Como reportar uma vulnerabilidade |
 
 ## Lições da produção
@@ -281,8 +288,8 @@ Rodar a stack em produção revelou problemas que as suítes de teste não tinha
 - **Cold starts.** O scale-to-zero troca a latência da primeira requisição por custo. O primeiro
   comando do Telegram depois de um período ocioso precisa subir o n8n, o `analytics-py` e o
   `collector-go`, e a resposta leva até cerca de dois minutos. As seguintes levam segundos.
-- **Ainda sem alertas de falha.** Um despacho que falha ou uma mensagem no tópico de dead-letter só
-  aparece nos logs e no console (veja o [Roadmap](#roadmap)).
+- **Os alertas cobrem a plataforma, não cada entrega no Discord ou no Telegram.** Uma entrega que
+  esgota as tentativas é marcada como `dead_letter` no PostgreSQL, e nenhum alerta observa essa tabela.
 - **O n8n roda em uma única instância.** Sem um broker de fila, o n8n guarda estado em processo,
   então o serviço fica limitado a uma instância. O Terraform provisiona o serviço, mas os
   workflows e as credenciais deles são importados e configurados no editor do n8n.
@@ -291,20 +298,18 @@ Rodar a stack em produção revelou problemas que as suítes de teste não tinha
 
 ## Roadmap
 
-- **Monitoramento como código.** Políticas de alerta do Cloud Monitoring no Terraform para mensagens
-  no tópico de dead-letter, respostas 5xx e execuções do Scheduler com falha, mais um dashboard.
 - **Testes de carga.** Medir o endpoint de comparação com cache frio e quente, e o rate limit dele
   sob pressão.
-- **Um gate de cobertura para Go.** O CI só exige um mínimo para Python.
 
 ## Desenvolvimento orientado a especificação
 
 Este repositório segue o [Spec Kit](https://github.com/github/spec-kit). Os artefatos de design da
 Fase 1 estão em [`specs/001-game-price-radar/`](specs/001-game-price-radar/), os da Fase 2 em
-[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/) e os do n8n
-serverless em [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/): spec, plan, decisões de
-pesquisa, modelo de dados (quando há um), contratos, tasks e quickstart. As regras de governança
-estão na constituição do projeto,
+[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/), os do n8n
+serverless em [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/) e os do monitoramento em
+[`specs/004-monitoring-as-code/`](specs/004-monitoring-as-code/): spec, plan, decisões de pesquisa,
+modelo de dados (quando há um), contratos, tasks e quickstart. As regras de governança estão na
+constituição do projeto,
 [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 
 O código foi escrito com agentes de IA dentro desse processo. Um agente (Antigravity) redige os

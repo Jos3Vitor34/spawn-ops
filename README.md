@@ -91,6 +91,9 @@ for 20 minutes.
   [Running cost](#running-cost)): it runs on Cloud Run with request-based billing, woken by a Cloud Scheduler OIDC call or a
   Telegram webhook. The deploy pipeline fails if `collector-go` or `analytics-py` is left with a
   non-zero minimum instance count, and Terraform pins n8n to 0.
+- **Monitoring as code.** Terraform declares four Cloud Monitoring alerts (dead-letter queue, 5xx
+  responses, failed Scheduler runs and 7 hours without a published price), each with its runbook in
+  the notification, plus [one operations dashboard](docs/architecture.md#monitoring).
 - **Quality gates.** The project was built test-first, with about 15k lines of tests for about
   7.8k lines of service code. CI runs `go test -race`, `mypy --strict`, 85% coverage gates for
   Go and Python (94% and 97% in December 2026), Terraform module tests (`terraform test`), and the
@@ -163,6 +166,8 @@ tier (per-component estimate in
 budget of R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Credits are excluded, so the
 free-trial credit cannot hide real usage. Terraform manages the budget as `google_billing_budget`
 in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
+The alerts and the dashboard use only free GCP metrics. Google plans to charge for alerting no sooner
+than 2027-09-01, which would add about US$ 1.45 a month.
 
 <p align="center"><img src="docs/assets/gcp-billing.png" alt="Google Cloud billing report by service for 1–26 December 2026: usage cost of R$ 9,05 for Cloud Run, R$ 0,87 for Secret Manager, R$ 0,72 for Artifact Registry and R$ 0,00 for Cloud Logging, Cloud Storage and Pub/Sub; savings bring every subtotal to R$ 0,00" width="800"></p>
 
@@ -175,7 +180,7 @@ in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/
 | Analytics API (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.1 (async) + asyncpg, Alembic, structlog, httpx |
 | Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |
 | Messaging | Google Cloud Pub/Sub (OIDC push subscription, dead-letter topic) |
-| Cloud (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, IAM, Workload Identity Federation |
+| Cloud (GCP) | Cloud Run (scale-to-zero), Cloud Scheduler, Pub/Sub, Cloud Storage, Secret Manager, Artifact Registry, Cloud Monitoring, IAM, Workload Identity Federation |
 | Automation and notifications | n8n 3.x on Cloud Run (official image mirrored to Artifact Registry and scanned with Trivy before each upgrade, webhook-triggered workflows), Discord, Telegram Bot API |
 | Infrastructure as Code | Terraform ≥ 1.9 (`google` provider `~> 8.12`), reusable modules |
 | Containers | Docker multi-stage builds (distroless non-root image for Go, `python:3.12-slim` for Python), Docker Compose for local development (PostgreSQL + Pub/Sub emulator) |
@@ -195,11 +200,12 @@ in `go.sum`).
 services/collector-go/     Go collector (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher,search})
 services/analytics-py/     FastAPI service (src/spawnops_analytics/{api,core,db,schemas,services}, alembic/, tests/)
 workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (both ship unpublished)
-infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler} + environments/prod
+infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler,monitoring} + environments/prod
 .github/workflows/         ci.yml (all gates + scanners), deploy.yml (keyless WIF deploy)
 specs/001-game-price-radar/ Phase 1 spec, plan, research, data model, contracts, tasks, quickstart
 specs/002-multistore-price-comparison/ Phase 2 design artifacts (same structure)
 specs/003-n8n-cloud-run/   Serverless n8n on Cloud Run design artifacts (no data model)
+specs/004-monitoring-as-code/ Cloud Monitoring alerts and dashboard design artifacts
 docs/                      Architecture, API, local development, n8n and deployment guides (EN + PT-BR)
 docker-compose.yml         PostgreSQL 16 + Pub/Sub emulator for local development and integration tests
 .env.example               Local settings for both services (copy to .env.local)
@@ -231,12 +237,12 @@ real collection through the Pub/Sub emulator and run the quality gates, follow
 
 | Guide | Contents |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Data flow, polyglot boundaries, financial invariants, FinOps budget, security model |
+| [Architecture](docs/architecture.md) | Data flow, polyglot boundaries, financial invariants, monitoring, FinOps budget, security model |
 | [Engineering decisions](docs/decisions.md) | Eleven trade-offs (context, decision, rejected options, cost accepted) with links to the research records |
 | [API](docs/api.md) | Endpoints and auth, store URL allowlist, delivery retries, multi-store comparison |
 | [Local development](docs/local-development.md) | Environment, running both services, quality gates |
 | [n8n workflows](docs/n8n.md) | n8n on Cloud Run, alert dispatcher, Telegram command bot, webhook registration and smoke tests |
-| [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification |
+| [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification, alert setup and triage |
 | [Security policy](SECURITY.md) | How to report a vulnerability |
 
 ## Lessons from production
@@ -281,8 +287,8 @@ Running the stack in production surfaced problems that the test suites could not
 - **Cold starts.** Scale-to-zero trades the latency of the first request for cost. The first
   Telegram command after an idle period has to start n8n, `analytics-py` and `collector-go`, and its
   reply takes up to about two minutes. Later replies take seconds.
-- **No alerting on failures yet.** A failed dispatch or a message in the dead-letter topic shows up
-  only in the logs and the console (see [Roadmap](#roadmap)).
+- **Alerts cover the platform, not each Discord or Telegram delivery.** A delivery that runs out of
+  retries is marked `dead_letter` in PostgreSQL, and no alert watches that table.
 - **n8n runs as a single instance.** Without a queue broker, n8n keeps in-process state, so the
   service is capped at one instance. Terraform provisions the service, but the workflows and
   their credentials are imported and configured in the n8n editor.
@@ -291,19 +297,17 @@ Running the stack in production surfaced problems that the test suites could not
 
 ## Roadmap
 
-- **Monitoring as code.** Cloud Monitoring alert policies in Terraform for messages in the
-  dead-letter topic, 5xx responses and failed Scheduler runs, plus a dashboard.
 - **Load tests.** Measure the comparison endpoint with a cold and a warm cache, and its rate limit
   under pressure.
-- **A coverage gate for Go.** CI enforces a minimum for Python only.
 
 ## Spec-driven development
 
 This repository follows [Spec Kit](https://github.com/github/spec-kit). The design artifacts for
 Phase 1 are in [`specs/001-game-price-radar/`](specs/001-game-price-radar/), for Phase 2 in
-[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/) and for
-serverless n8n in [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/): spec, plan, research
-decisions, data model (where there is one), contracts, tasks and quickstart. The governing rules are in the
+[`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/), for serverless
+n8n in [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/) and for monitoring in
+[`specs/004-monitoring-as-code/`](specs/004-monitoring-as-code/): spec, plan, research decisions,
+data model (where there is one), contracts, tasks and quickstart. The governing rules are in the
 project constitution, [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 
 The code was written with AI coding agents inside this process. One agent (Antigravity) drafts the

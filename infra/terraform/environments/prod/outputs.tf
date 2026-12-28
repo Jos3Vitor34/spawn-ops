@@ -62,3 +62,18 @@ output "n8n_dispatcher_webhook_url" {
   description = "Webhook the n8n-dispatch-alerts Cloud Scheduler job calls."
   value       = "${local.n8n_url}/webhook/spawnops-dispatch-alerts"
 }
+
+output "monitoring_email_channel_name" {
+  description = "Cloud Monitoring email channel of the operator, or null when monitoring_alert_email is not set."
+  value       = module.monitoring.email_notification_channel_name
+}
+
+output "monitoring_alert_policy_names" {
+  description = "Cloud Monitoring alert policies, by policy key."
+  value       = module.monitoring.alert_policy_names
+}
+
+output "monitoring_dashboard_url" {
+  description = "Console URL of the operations dashboard."
+  value       = module.monitoring.dashboard_url
+}

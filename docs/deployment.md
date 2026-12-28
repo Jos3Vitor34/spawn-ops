@@ -138,6 +138,8 @@ This apply creates:
 - Pub/Sub: the topic, the DLQ, the DLQ pull subscription, the OIDC push subscription, and
   `roles/iam.serviceAccountTokenCreator` for the Pub/Sub service agent on `sa-pubsub-push`;
 - the collection Cloud Scheduler job;
+- the four Cloud Monitoring alert policies and the operations dashboard (see
+  [Step 9](#step-9-alerts-and-dashboard));
 - `roles/run.invoker` on `collector-go` for the `analytics-py` service account, and the
   Phase 2 settings (`COLLECTOR_SEARCH_URL` wired to the collector URL, the Epic rate-limit
   interval, `SEARCH_STOREFRONT_TIMEOUT`, `COMPARE_RATE_LIMIT_*`), all overridable through
@@ -224,6 +226,59 @@ A healthy deployment looks like this in the Cloud Run console: the `n8n`, `analy
 test, deleted afterwards.
 
 ![Cloud Run overview with n8n, analytics-py and collector-go healthy in us-central1](assets/cloud-run-services.png)
+
+### Step 9: alerts and dashboard
+
+Step 6 already created the four alert policies and the dashboard, but no one is notified until you
+set an address. Put it in a local, gitignored `environments/prod/monitoring.auto.tfvars`:
+
+```hcl
+monitoring_alert_email = "you@example.com"
+```
+
+The address is stored only in that file and in the private Terraform state bucket. Never commit it.
+Apply with your own ADC identity (the GitHub deploy service account has no monitoring role), then
+plan again:
+
+```bash
+terraform plan -var="project_id=${PROJECT_ID}" -var="region=${REGION}" -out=monitoring.tfplan
+terraform apply monitoring.tfplan && rm monitoring.tfplan
+terraform plan -var="project_id=${PROJECT_ID}" -var="region=${REGION}"   # must report "No changes"
+terraform output -raw monitoring_dashboard_url                          # open it in the browser
+```
+
+To test the whole path without touching the price data, publish a message straight to the
+dead-letter topic. The email should arrive within a few minutes, and acknowledging the message
+closes the incident:
+
+```bash
+gcloud pubsub topics publish raw-game-prices-dlq --message='monitoring smoke test'
+gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=1 --auto-ack   # only for this test message
+```
+
+Optional settings, in the same file:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `monitoring_additional_notification_channels` | `[]` | Existing Cloud Monitoring channels to notify too |
+| `monitoring_cloud_run_5xx_threshold` | `1` | 5xx responses of one service that open an incident |
+| `monitoring_cloud_run_5xx_alignment_period_seconds` | `300` | Window in which they are counted |
+| `monitoring_publish_absence_duration_seconds` | `25200` (7 h) | Silence that opens an incident (6.5 h to 23.5 h) |
+
+**Triage.** Every notification carries its full runbook. In short:
+
+| Alert | Start here |
+| --- | --- |
+| Dead-letter queue | Pull with `gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=5 --format=json`, **without** `--auto-ack`. Follow the `event_id` and `trace_id` attributes in the `analytics-py` logs, fix the cause, publish the event again to `raw-game-prices` (ingestion is idempotent), then acknowledge it. Messages are deleted after 7 days. |
+| Cloud Run 5xx | Read the logs of the service named in the subject with `severity>=ERROR`, then check Neon and the latest revision. An isolated 503 of an idle `n8n` usually recovers by itself. |
+| Cloud Scheduler failure | **First check what Cloud Run answered.** On 2026-12-18 Cloud Scheduler logged a 502 while `n8n` completed the same request with a 200 after 114 s. Only a confirmed failure needs `gcloud scheduler jobs run <job> --location="$REGION"`: the jobs never retry. |
+| No price events | Find `collection_cycle_completed` in the `collector-go` logs. If it ran with `published_events` at 0, read the storefront errors of that `trace_id`. If it never ran, check the `collector-go-collect` job. |
+
+Cloud Scheduler entries on the dashboard are log entries, not runs: a successful run writes 2 `INFO`,
+and a failed one writes 1 `INFO` and 1 `ERROR`. Do not read `INFO / 2` as the number of successes.
+
+Pausing `collector-go-collect` for longer than the absence window opens the "no price events" alert.
+Snooze the policy in the console before planned maintenance.
 
 ### Adding n8n to an existing deployment
 

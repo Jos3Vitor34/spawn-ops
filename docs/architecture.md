@@ -40,6 +40,7 @@ Telegram Bot API (secret-token header)         │
 | Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` | The **only** channel for price ingestion and alerts between the two services. Push deliveries carry Google-signed OIDC tokens. |
 | Cloud Scheduler | `infra/terraform/modules/scheduler` | Triggers a collection every 6 hours and the n8n alert dispatch 15 minutes after each collection. |
 | n8n | `workflows/n8n/` (workflows), `infra/terraform/modules/cloud-run` (service) | Alert orchestration, outbound Discord/Telegram notifications, and the owner-only Telegram command bot. It runs on Cloud Run and keeps its state in its own Neon database. |
+| Cloud Monitoring | `infra/terraform/modules/monitoring` | Four alert policies, the operator email channel, and one operations dashboard. It only reads metrics that GCP already exports. |
 | Terraform | `infra/terraform/` | All GCP resources, IAM, and Workload Identity Federation. No click-ops. |
 
 **Zero synchronous coupling for ingestion (R-001):** `collector-go` never calls `analytics-py`
@@ -87,6 +88,33 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
   `trace_id` and `event_id` on every entry. Both IDs are propagated across Pub/Sub as message
   attributes.
 
+## Monitoring
+
+`infra/terraform/modules/monitoring` declares four alert policies. Each one opens one incident per
+failing resource, emails the operator, and carries its own runbook in the notification:
+
+| Alert | Signal | Opens when | Closes |
+| --- | --- | --- | --- |
+| Dead-letter queue | `pubsub.googleapis.com/subscription/num_undelivered_messages` on `raw-game-prices-dlq-pull` | 1 or more messages wait there | When the backlog returns to 0 |
+| Cloud Run 5xx | `run.googleapis.com/request_count`, class `5xx`, per service | 1 or more 5xx responses in 5 minutes (4xx never count) | About 30 minutes after the last error |
+| Cloud Scheduler failure | `logging.googleapis.com/log_entry_count`, severity `ERROR`, per job | 1 or more failed runs | About 30 minutes after the failure |
+| No price events | `pubsub.googleapis.com/topic/send_request_count`, class `success`, on `raw-game-prices` | No successful publish for 7 hours | On the next successful publish |
+
+- **Why the last one exists.** `collector-go` answers HTTP 200 even when every storefront fails, and
+  a collection that never runs leaves no error. Both only show up as silence. Collections run every
+  6 hours, and the longest normal gap over 21 days was 5.98 hours.
+- **Cloud Scheduler has no metrics of its own**, so its alert counts log entries. A successful run
+  writes 2 `INFO` entries (start and finish). A failed run writes 1 `INFO` and 1 `ERROR`, so
+  `INFO / 2` is not the number of successes.
+- **Email does not depend on n8n, Discord or Telegram**, so an alert still arrives when one of them
+  is the part that failed. The address lives only in a gitignored file and in the private Terraform
+  state bucket.
+- **The dashboard** puts Pub/Sub and the DLQ, Cloud Run traffic and errors, latency, instances, CPU
+  and memory, and the Cloud Scheduler entries on one page.
+
+Setup, tuning and triage are in the
+[deployment guide](deployment.md#step-9-alerts-and-dashboard).
+
 ## FinOps: serverless under US$ 10/month
 
 | Component | Configuration | Expected usage | Est. steady-state cost (USD/month) |
@@ -100,8 +128,9 @@ are rate limited, and the search never writes state or publishes to Pub/Sub.
 | Secret Manager | target: 5 active secret versions; 8 on 2026-12-26 (3 old ones not destroyed yet) | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
 | Artifact Registry | 3 images (`collector-go`, `analytics-py` and the `n8n` mirror), keep the 3 latest versions | target < 0.5 GB; 0.78 GB on 2026-12-26, half of it the `n8n` mirror | $0.00 under the 0.5 GB free tier |
 | Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~15–20 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
+| Cloud Monitoring | 4 alert policies, 1 dashboard, email channel; GCP system metrics only | 4 metric references, < 0.1 million points/month | $0.00 until Google starts charging for alerting (not before 2027-09-01), then ~$1.45 |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
-| **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** |
+| **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** (up to ~$2.95 once alerting is charged) |
 
 The table is the steady-state target, net of the free tiers. Measured: 1–26 December 2026 used
 R$ 10,64 at list price (R$ 9,05 for Cloud Run, R$ 0,87 for Secret Manager, R$ 0,72 for Artifact
@@ -112,6 +141,10 @@ redeploys, the dispatcher running every 30 minutes until 2026-12-05, and secret 
 Artifact Registry storage above their free tiers. The list-price run rate, about R$ 13/month, is far
 below the US$ 10 ceiling. The estimate will be checked against the first full month on the current
 schedule.
+
+Google has announced alerting prices of US$ 0.35 a month per metric referenced by a policy and
+US$ 0.50 per million points read, starting no sooner than 2027-09-01. Custom metrics and
+user-defined log-based metrics are billed by volume, so the monitoring module uses neither.
 
 Guardrails: every Cloud Run service runs with `min-instances=0`. `deploy.yml` fails a deployment
 that leaves `collector-go` or `analytics-py` with a non-zero minimum, and Terraform pins `n8n` to

@@ -176,3 +176,33 @@ variable "n8n_dispatch_paused" {
   type        = bool
   default     = null
 }
+
+variable "monitoring_alert_email" {
+  description = "Operator email that receives the Cloud Monitoring alerts; null creates no email channel. Set it only in the gitignored monitoring.auto.tfvars file."
+  type        = string
+  default     = null
+}
+
+variable "monitoring_additional_notification_channels" {
+  description = "Existing Cloud Monitoring channels to notify too, as projects/<project>/notificationChannels/<id>."
+  type        = list(string)
+  default     = []
+}
+
+variable "monitoring_cloud_run_5xx_threshold" {
+  description = "Number of 5xx responses of one service within the window that opens an incident."
+  type        = number
+  default     = 1
+}
+
+variable "monitoring_cloud_run_5xx_alignment_period_seconds" {
+  description = "Window in seconds over which 5xx responses are counted."
+  type        = number
+  default     = 300
+}
+
+variable "monitoring_publish_absence_duration_seconds" {
+  description = "Seconds without a published price event that open an incident (23400 to 84600)."
+  type        = number
+  default     = 25200
+}
