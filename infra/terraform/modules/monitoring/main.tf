@@ -12,3 +12,30 @@ terraform {
     }
   }
 }
+
+locals {
+  # Alert policies and channels take user_labels, not the provider's default_labels.
+  common_user_labels = {
+    app        = "spawnops"
+    component  = "monitoring"
+    managed-by = "terraform"
+  }
+
+  notification_channels = concat(
+    google_monitoring_notification_channel.email[*].name,
+    var.additional_notification_channels,
+  )
+}
+
+# Email works even when n8n, Discord or Telegram is the failing part. The address is personal data:
+# it comes from a gitignored *.auto.tfvars file and is stored only in the private state bucket.
+resource "google_monitoring_notification_channel" "email" {
+  count = var.alert_email != null ? 1 : 0
+
+  project      = var.project_id
+  display_name = "SpawnOps Operator Email"
+  type         = "email"
+  labels       = { email_address = var.alert_email }
+  user_labels  = local.common_user_labels
+  force_delete = false
+}

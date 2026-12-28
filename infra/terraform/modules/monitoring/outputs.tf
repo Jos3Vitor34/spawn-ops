@@ -1,1 +1,11 @@
 # Outputs of the monitoring module (specs/004-monitoring-as-code/data-model.md §4).
+
+output "email_notification_channel_name" {
+  description = "Resource name of the operator email channel, or null when alert_email is not set."
+  value       = try(google_monitoring_notification_channel.email[0].name, null)
+}
+
+output "notification_channels" {
+  description = "Resource names of every channel attached to the alert policies."
+  value       = local.notification_channels
+}
