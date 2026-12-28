@@ -247,13 +247,23 @@ terraform plan -var="project_id=${PROJECT_ID}" -var="region=${REGION}"   # deve 
 terraform output -raw monitoring_dashboard_url                          # abra no navegador
 ```
 
+O alerta de "nenhum evento de preço" só começa a vigiar depois da primeira publicação que vier após um
+apply que o crie ou altere. Aplique com as coletas funcionando e confira se a próxima publica.
+
 Para testar o caminho inteiro sem tocar nos dados de preço, publique uma mensagem direto no tópico
-de dead-letter. O e-mail deve chegar em alguns minutos, e confirmar a mensagem fecha o
-incidente:
+de dead-letter. Antes, confira que nenhum evento real espera ali: se houver, faça a triagem primeiro.
 
 ```bash
+gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=10      # deve listar 0 itens
 gcloud pubsub topics publish raw-game-prices-dlq --message='monitoring smoke test'
-gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=1 --auto-ack   # só para esta mensagem de teste
+```
+
+O e-mail deve chegar em alguns minutos. Depois leia a mensagem, confira que `DATA` é
+`monitoring smoke test` e confirme só essa em até 60 segundos, o que fecha o incidente:
+
+```bash
+gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=1       # mostra DATA e ACK_ID
+gcloud pubsub subscriptions ack raw-game-prices-dlq-pull --ack-ids='<ACK_ID>'
 ```
 
 Configurações opcionais, no mesmo arquivo:
@@ -265,14 +275,18 @@ Configurações opcionais, no mesmo arquivo:
 | `monitoring_cloud_run_5xx_alignment_period_seconds` | `300` | Janela em que elas são contadas |
 | `monitoring_publish_absence_duration_seconds` | `25200` (7 h) | Silêncio que abre um incidente (de 6,5 h a 23,5 h) |
 
-**Triagem.** Toda notificação leva o runbook completo. Em resumo:
+**Triagem.** Toda notificação leva o runbook completo. O Logs Explorer abre nos últimos 5 minutos, então
+amplie o intervalo de tempo primeiro. Em resumo:
 
 | Alerta | Comece por aqui |
 | --- | --- |
-| Fila de dead-letter | Leia com `gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=5 --format=json`, **sem** `--auto-ack`. Siga os atributos `event_id` e `trace_id` nos logs do `analytics-py`, corrija a causa, publique o evento de novo em `raw-game-prices` (a ingestão é idempotente) e só então confirme a mensagem. As mensagens são apagadas depois de 7 dias. |
-| 5xx no Cloud Run | Leia os logs do serviço citado no assunto com `severity>=ERROR` e depois confira o Neon e a última revisão. Um 503 isolado do `n8n` ocioso costuma se resolver sozinho. |
-| Falha no Cloud Scheduler | **Primeiro confira o que o Cloud Run respondeu.** Em 2026-12-18 o Cloud Scheduler registrou um 502 enquanto o `n8n` concluiu a mesma requisição com 200 após 114 s. Só uma falha confirmada precisa de `gcloud scheduler jobs run <job> --location="$REGION"`: os jobs nunca tentam de novo. |
-| Nenhum evento de preço | Procure `collection_cycle_completed` nos logs do `collector-go`. Se a coleta rodou com `published_events` em 0, leia os erros das lojas daquele `trace_id`. Se nunca rodou, confira o job `collector-go-collect`. |
+| Fila de dead-letter | Leia com `gcloud pubsub subscriptions pull raw-game-prices-dlq-pull --limit=5 --format=json`, **sem** `--auto-ack`. Siga os atributos `event_id` e `trace_id` nos logs do `analytics-py`, corrija a causa e publique o evento de novo em `raw-game-prices` (a ingestão é idempotente). Confirme a mensagem original só depois que `pubsub_message_processed` aparecer para aquele `event_id`. As mensagens são apagadas depois de 7 dias. |
+| 5xx no Cloud Run | Leia os logs do serviço citado no assunto com `severity>=ERROR` e depois confira o Neon e a última revisão. Um 503 isolado do `n8n` ocioso costuma se resolver sozinho. Nunca volte o `n8n` movendo o tráfego depois de um upgrade (veja [Atualizando o n8n](#atualizando-o-n8n)). |
+| Falha no Cloud Scheduler | **Primeiro confira o que o Cloud Run respondeu àquela requisição** (`/internal/collect` ou `/webhook/spawnops-dispatch-alerts`). Em 2026-12-18 o Cloud Scheduler registrou um 502 enquanto o `n8n` concluiu a mesma requisição com 200 após 114 s. Só uma falha confirmada precisa de `gcloud scheduler jobs run <job> --location="$REGION"`: os jobs nunca tentam de novo. |
+| Nenhum evento de preço | Procure as entradas `collection_cycle_*` nos logs do `collector-go`. `collection_cycle_failed` aponta para o manifesto do catálogo. `collection_cycle_completed` com `published_events` em 0 aponta para os erros das lojas daquele `trace_id`. Nenhuma entrada aponta para o job `collector-go-collect`. |
+
+Um incidente de 5xx ou do Cloud Scheduler fica aberto por 45 minutos ou mais depois do último erro.
+Nesse tempo, novos erros do mesmo serviço ou job entram nele e não geram outro e-mail.
 
 As entradas do Cloud Scheduler no dashboard são entradas de log, não execuções: uma execução com
 sucesso grava 2 `INFO`, e uma com falha grava 1 `INFO` e 1 `ERROR`. Não leia `INFO / 2` como o número

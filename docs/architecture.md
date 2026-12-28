@@ -96,8 +96,8 @@ failing resource, emails the operator, and carries its own runbook in the notifi
 | Alert | Signal | Opens when | Closes |
 | --- | --- | --- | --- |
 | Dead-letter queue | `pubsub.googleapis.com/subscription/num_undelivered_messages` on `raw-game-prices-dlq-pull` | 1 or more messages wait there | When the backlog returns to 0 |
-| Cloud Run 5xx | `run.googleapis.com/request_count`, class `5xx`, per service | 1 or more 5xx responses in 5 minutes (4xx never count) | About 30 minutes after the last error |
-| Cloud Scheduler failure | `logging.googleapis.com/log_entry_count`, severity `ERROR`, per job | 1 or more failed runs | About 30 minutes after the failure |
+| Cloud Run 5xx | `run.googleapis.com/request_count`, class `5xx`, per service | 1 or more 5xx responses in 5 minutes (4xx never count) | 45 minutes or more after the last error |
+| Cloud Scheduler failure | `logging.googleapis.com/log_entry_count`, severity `ERROR`, per job | 1 or more failed runs | 45 minutes or more after the failure |
 | No price events | `pubsub.googleapis.com/topic/send_request_count`, class `success`, on `raw-game-prices` | No successful publish for 7 hours | On the next successful publish |
 
 - **Why the last one exists.** `collector-go` answers HTTP 200 even when every storefront fails, and
@@ -128,9 +128,9 @@ Setup, tuning and triage are in the
 | Secret Manager | target: 5 active secret versions; 8 on 2026-12-26 (3 old ones not destroyed yet) | < 7,000 accesses/month (secret env vars resolve at every instance start) | $0.00 (6 free versions, 10,000 free accesses) |
 | Artifact Registry | 3 images (`collector-go`, `analytics-py` and the `n8n` mirror), keep the 3 latest versions | target < 0.5 GB; 0.78 GB on 2026-12-26, half of it the `n8n` mirror | $0.00 under the 0.5 GB free tier |
 | Neon PostgreSQL 16 | free tier; `analytics-py` on the `-pooler` endpoint, `n8n` database on the direct endpoint | ~35 MB plus a small `price_search_cache` and the n8n database (successful executions are not saved), ~15–20 CU-h/month | $0.00 (0.5 GB / 100 CU-h free) |
-| Cloud Monitoring | 4 alert policies, 1 dashboard, email channel; GCP system metrics only | 4 metric references, < 0.1 million points/month | $0.00 until Google starts charging for alerting (not before 2027-09-01), then ~$1.45 |
+| Cloud Monitoring | 4 alert policies, 1 dashboard, email channel; GCP system metrics only | 4 metric references, at most ~0.6 million points/month | $0.00 until Google starts charging for alerting (not before 2027-09-01), then at most ~$1.70 |
 | Contingency | logging / egress | minimal | $0.00–1.50 |
-| **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** (up to ~$2.95 once alerting is charged) |
+| **Total** | **scale-to-zero everywhere** | | **$0.00–1.50** (up to ~$3.20 once alerting is charged) |
 
 The table is the steady-state target, net of the free tiers. Measured: 1–26 December 2026 used
 R$ 10,64 at list price (R$ 9,05 for Cloud Run, R$ 0,87 for Secret Manager, R$ 0,72 for Artifact
@@ -143,8 +143,10 @@ below the US$ 10 ceiling. The estimate will be checked against the first full mo
 schedule.
 
 Google has announced alerting prices of US$ 0.35 a month per metric referenced by a policy and
-US$ 0.50 per million points read, starting no sooner than 2027-09-01. Custom metrics and
-user-defined log-based metrics are billed by volume, so the monitoring module uses neither.
+US$ 0.50 per million points returned, starting no sooner than 2027-09-01. Each policy runs every 30
+seconds and returns one point per series: 7 series at most here (1 DLQ, 3 services, 2 jobs,
+1 topic). Custom metrics and user-defined log-based metrics are billed by volume, so the monitoring
+module uses neither.
 
 Guardrails: every Cloud Run service runs with `min-instances=0`. `deploy.yml` fails a deployment
 that leaves `collector-go` or `analytics-py` with a non-zero minimum, and Terraform pins `n8n` to

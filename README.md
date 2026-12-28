@@ -167,7 +167,7 @@ budget of R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Credits are ex
 free-trial credit cannot hide real usage. Terraform manages the budget as `google_billing_budget`
 in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 The alerts and the dashboard use only free GCP metrics. Google plans to charge for alerting no sooner
-than 2027-09-01, which would add about US$ 1.45 a month.
+than 2027-09-01, which would add at most about US$ 1.70 a month.
 
 <p align="center"><img src="docs/assets/gcp-billing.png" alt="Google Cloud billing report by service for 1–26 December 2026: usage cost of R$ 9,05 for Cloud Run, R$ 0,87 for Secret Manager, R$ 0,72 for Artifact Registry and R$ 0,00 for Cloud Logging, Cloud Storage and Pub/Sub; savings bring every subtotal to R$ 0,00" width="800"></p>
 

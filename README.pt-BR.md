@@ -169,7 +169,7 @@ de fora, então o crédito de teste gratuito não esconde o uso real. O Terrafor
 orçamento como `google_billing_budget` em
 [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 Os alertas e o dashboard usam só métricas gratuitas da GCP. O Google pretende cobrar por alertas a
-partir de 2027-09-01, no mínimo, o que somaria cerca de US$ 1,45 por mês.
+partir de 2027-09-01, no mínimo, o que somaria no máximo cerca de US$ 1,70 por mês.
 
 <p align="center"><img src="docs/assets/gcp-billing.png" alt="Relatório de faturamento do Google Cloud por serviço de 1–26 de dezembro de 2026: custo de uso de R$ 9,05 no Cloud Run, R$ 0,87 no Secret Manager, R$ 0,72 no Artifact Registry e R$ 0,00 no Cloud Logging, Cloud Storage e Pub/Sub; as economias levam todos os subtotais a R$ 0,00" width="800"></p>
 

@@ -98,8 +98,8 @@ incidente por recurso com falha, avisa o operador por e-mail e leva o próprio r
 | Alerta | Sinal | Abre quando | Fecha |
 | --- | --- | --- | --- |
 | Fila de dead-letter | `pubsub.googleapis.com/subscription/num_undelivered_messages` em `raw-game-prices-dlq-pull` | 1 ou mais mensagens esperam ali | Quando a fila volta a 0 |
-| 5xx no Cloud Run | `run.googleapis.com/request_count`, classe `5xx`, por serviço | 1 ou mais respostas 5xx em 5 minutos (4xx nunca conta) | Cerca de 30 minutos depois do último erro |
-| Falha no Cloud Scheduler | `logging.googleapis.com/log_entry_count`, severidade `ERROR`, por job | 1 ou mais execuções com falha | Cerca de 30 minutos depois da falha |
+| 5xx no Cloud Run | `run.googleapis.com/request_count`, classe `5xx`, por serviço | 1 ou mais respostas 5xx em 5 minutos (4xx nunca conta) | 45 minutos ou mais depois do último erro |
+| Falha no Cloud Scheduler | `logging.googleapis.com/log_entry_count`, severidade `ERROR`, por job | 1 ou mais execuções com falha | 45 minutos ou mais depois da falha |
 | Nenhum evento de preço | `pubsub.googleapis.com/topic/send_request_count`, classe `success`, em `raw-game-prices` | Nenhuma publicação com sucesso por 7 horas | Na próxima publicação com sucesso |
 
 - **Por que o último existe.** O `collector-go` responde HTTP 200 mesmo quando todas as lojas
@@ -130,9 +130,9 @@ A configuração, os ajustes e a triagem estão no
 | Secret Manager | meta: 5 versões de secret ativas; 8 em 2026-12-26 (3 antigas ainda não destruídas) | < 7.000 acessos/mês (secrets em variáveis de ambiente são lidos a cada início de instância) | $0,00 (6 versões e 10.000 acessos grátis) |
 | Artifact Registry | 3 imagens (`collector-go`, `analytics-py` e o espelho do `n8n`), mantém as 3 versões mais recentes | meta < 0,5 GB; 0,78 GB em 2026-12-26, metade disso do espelho do `n8n` | $0,00 abaixo do free tier de 0,5 GB |
 | Neon PostgreSQL 16 | free tier; `analytics-py` no endpoint `-pooler`, banco `n8n` no endpoint direto | ~35 MB mais um pequeno `price_search_cache` e o banco do n8n (execuções bem-sucedidas não são salvas), ~15–20 CU-h/mês | $0,00 (0,5 GB / 100 CU-h grátis) |
-| Cloud Monitoring | 4 políticas de alerta, 1 dashboard, canal de e-mail; só métricas de sistema da GCP | 4 referências a métricas, < 0,1 milhão de pontos/mês | $0,00 até o Google começar a cobrar por alertas (não antes de 2027-09-01), depois ~$1,45 |
+| Cloud Monitoring | 4 políticas de alerta, 1 dashboard, canal de e-mail; só métricas de sistema da GCP | 4 referências a métricas, no máximo ~0,6 milhão de pontos/mês | $0,00 até o Google começar a cobrar por alertas (não antes de 2027-09-01), depois no máximo ~$1,70 |
 | Contingência | logging / egress | mínimo | $0,00–1,50 |
-| **Total** | **scale-to-zero em tudo** | | **$0,00–1,50** (até ~$2,95 quando os alertas forem cobrados) |
+| **Total** | **scale-to-zero em tudo** | | **$0,00–1,50** (até ~$3,20 quando os alertas forem cobrados) |
 
 A tabela é a meta em regime, já descontados os free tiers. Medido: 1–26 de dezembro de 2026 usou
 R$ 10,64 a preço de tabela (R$ 9,05 de Cloud Run, R$ 0,87 de Secret Manager, R$ 0,72 de Artifact
@@ -145,9 +145,10 @@ cerca de R$ 13/mês, fica bem abaixo do teto de US$ 10. A estimativa será confe
 mês inteiro no agendamento atual.
 
 O Google anunciou preços para alertas de US$ 0,35 por mês por métrica referenciada em uma política e
-US$ 0,50 por milhão de pontos lidos, a partir de 2027-09-01, no mínimo. Métricas personalizadas e
-métricas baseadas em log definidas pelo usuário são cobradas por volume, então o módulo de
-monitoramento não usa nenhuma delas.
+US$ 0,50 por milhão de pontos retornados, a partir de 2027-09-01, no mínimo. Cada política roda a
+cada 30 segundos e retorna um ponto por série: no máximo 7 séries aqui (1 DLQ, 3 serviços, 2 jobs, 1
+tópico). Métricas personalizadas e métricas baseadas em log definidas pelo usuário são cobradas por
+volume, então o módulo de monitoramento não usa nenhuma delas.
 
 Proteções: todo serviço Cloud Run roda com `min-instances=0`. O `deploy.yml` falha se um deploy
 deixar o `collector-go` ou o `analytics-py` com mínimo diferente de zero, e o Terraform fixa o

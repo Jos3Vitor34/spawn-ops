@@ -118,6 +118,27 @@ run "dlq_runbook_explains_how_to_inspect_without_acking" {
   }
 
   assert {
+    condition = alltrue([
+      for text in [
+        "widen the time range to the last 7 days",
+        "httpRequest.requestUrl:\"/internal/pubsub/price-collected\" AND httpRequest.status>=400",
+        "jsonPayload.reason",
+        "unknown_listing",
+        "Bash or Cloud Shell",
+      ] : strcontains(google_monitoring_alert_policy.dlq_messages.documentation[0].content, text)
+    ])
+    error_message = "The DLQ runbook must work with the 5-minute default of Logs Explorer, cover requests rejected before the event is read, permanent rejections and shells that strip JSON quotes."
+  }
+
+  assert {
+    condition = can(regex(
+      "(?s)gcloud pubsub topics publish.*jsonPayload\\.event=\"pubsub_message_processed\".*gcloud pubsub subscriptions ack",
+      google_monitoring_alert_policy.dlq_messages.documentation[0].content,
+    ))
+    error_message = "The original message is the only intact copy: confirm that the replay was processed before the ack."
+  }
+
+  assert {
     condition     = contains(keys(output.alert_policy_names), "dlq_messages")
     error_message = "The DLQ policy name must be exported."
   }
@@ -240,6 +261,24 @@ run "cloud_run_runbook_points_to_the_failing_service" {
   }
 
   assert {
+    condition = alltrue([
+      for text in [
+        "widen the time range to the last 24 hours",
+        "Upgrading n8n",
+        "--to-latest",
+        "45 minutes or more",
+        "no new email",
+      ] : strcontains(google_monitoring_alert_policy.cloud_run_5xx.documentation[0].content, text)
+    ])
+    error_message = "The 5xx runbook must cover the Logs Explorer default, the n8n rollback exception, the pinned traffic and the real closing time."
+  }
+
+  assert {
+    condition     = !can(regex("update-traffic \\$\\{", google_monitoring_alert_policy.cloud_run_5xx.documentation[0].content))
+    error_message = "The rollback command must not be filled in with the failing service: it would be unsafe for n8n, whose old revision cannot run on a migrated database."
+  }
+
+  assert {
     condition     = !strcontains(google_monitoring_alert_policy.cloud_run_5xx.documentation[0].content, "\r")
     error_message = "The runbook must not depend on the checkout's line endings."
   }
@@ -349,6 +388,26 @@ run "scheduler_runbook_checks_cloud_run_before_anything_else" {
       ] : strcontains(google_monitoring_alert_policy.scheduler_failures.documentation[0].content, text)
     ])
     error_message = "The Scheduler runbook must cover the Cloud Run check, the 2026-12-18 precedent, the failure details and the manual run."
+  }
+
+  assert {
+    condition = alltrue([
+      for text in [
+        "widen the time range to the last 24 hours",
+        "(httpRequest.requestUrl:\"/internal/collect\" OR httpRequest.requestUrl:\"/webhook/spawnops-dispatch-alerts\")",
+        "45 minutes or more",
+        "no new email",
+      ] : strcontains(google_monitoring_alert_policy.scheduler_failures.documentation[0].content, text)
+    ])
+    error_message = "The Cloud Run check must match only the requests of the jobs: a 200 of a search or of the Telegram bot would hide a real failure."
+  }
+
+  assert {
+    condition = length(regexall(
+      "(?s)jobs run.*First check what Cloud Run answered",
+      google_monitoring_alert_policy.scheduler_failures.documentation[0].content,
+    )) == 0
+    error_message = "No command that runs the job again may appear before step 1."
   }
 
   assert {
@@ -488,6 +547,18 @@ run "absence_runbook_covers_silent_and_missed_collections" {
       ] : strcontains(google_monitoring_alert_policy.collection_publish_absence.documentation[0].content, text)
     ])
     error_message = "The absence runbook must cover the collector logs, the GCS manifest, the Scheduler job and planned pauses."
+  }
+
+  assert {
+    condition = alltrue([
+      for text in [
+        "widen the time range to the last 24 hours",
+        "jsonPayload.message=~\"^collection_cycle_\"",
+        "collection_cycle_failed",
+        "jsonPayload.error",
+      ] : strcontains(google_monitoring_alert_policy.collection_publish_absence.documentation[0].content, text)
+    ])
+    error_message = "The absence runbook must work with the 5-minute default of Logs Explorer and tell a failed cycle from one that never ran."
   }
 
   assert {
