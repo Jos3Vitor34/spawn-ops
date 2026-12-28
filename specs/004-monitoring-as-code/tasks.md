@@ -20,8 +20,8 @@
 
 **Purpose**: Verify the existing Terraform tree passes cleanly on branch `004-monitoring-as-code` and scaffold the dedicated monitoring module.
 
-- [ ] T001 Verify baseline `terraform fmt -check -recursive`, `terraform validate` across `infra/terraform/modules/` and `infra/terraform/environments/prod/`, and existing `terraform -chdir=infra/terraform/modules/cloud-run test` pass cleanly
-- [ ] T002 Create the module scaffold (`main.tf`, `variables.tf`, `outputs.tf`, and `tests/` directory) in `infra/terraform/modules/monitoring/` with `required_version = ">= 1.9"` and `hashicorp/google ~> 8.12` matching existing modules
+- [X] T001 Verify baseline `terraform fmt -check -recursive`, `terraform validate` across `infra/terraform/modules/` and `infra/terraform/environments/prod/`, and existing `terraform -chdir=infra/terraform/modules/cloud-run test` pass cleanly
+- [X] T002 Create the module scaffold (`main.tf`, `variables.tf`, `outputs.tf`, and `tests/` directory) in `infra/terraform/modules/monitoring/` with `required_version = ">= 1.9"` and `hashicorp/google ~> 8.12` matching existing modules
 
 ---
 
