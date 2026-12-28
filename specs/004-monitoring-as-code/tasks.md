@@ -84,11 +84,11 @@
 
 ### Tests for User Story 3 (TDD — Write First, Confirm Failure) ⚠️
 
-- [ ] T011 [US3] Add offline tests for `google_monitoring_alert_policy.scheduler_failures` in `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy C (`logging.googleapis.com/log_entry_count`, `resource.type = "cloud_scheduler_job"`, explicit `OR` over `scheduler_job_names`, `metric.labels.severity = "ERROR"`, `COMPARISON_GT` `0`, `ALIGN_SUM` / `REDUCE_SUM` grouped by `resource.label.job_id`, `auto_close = "1800s"`, no `notification_rate_limit`, and rendered `documentation` mandating Cloud Run status verification before acting, referencing the `2026-12-18` `502`/`200` precedent, and literal `${resource.label.job_id}`); run `terraform test` and confirm new tests FAIL
+- [X] T011 [US3] Add offline tests for `google_monitoring_alert_policy.scheduler_failures` in `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy C (`logging.googleapis.com/log_entry_count`, `resource.type = "cloud_scheduler_job"`, explicit `OR` over `scheduler_job_names`, `metric.labels.severity = "ERROR"`, `COMPARISON_GT` `0`, `ALIGN_SUM` / `REDUCE_SUM` grouped by `resource.label.job_id`, `auto_close = "1800s"`, no `notification_rate_limit`, and rendered `documentation` mandating Cloud Run status verification before acting, referencing the `2026-12-18` `502`/`200` precedent, and literal `${resource.label.job_id}`); run `terraform test` and confirm new tests FAIL
 
 ### Implementation for User Story 3
 
-- [ ] T012 [US3] Implement `google_monitoring_alert_policy.scheduler_failures` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy C (using `$$` escaping for `$${resource.label.job_id}`), add `scheduler_failures` to `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify `terraform -chdir=infra/terraform/modules/monitoring test` passes
+- [X] T012 [US3] Implement `google_monitoring_alert_policy.scheduler_failures` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy C (using `$$` escaping for `$${resource.label.job_id}`), add `scheduler_failures` to `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify `terraform -chdir=infra/terraform/modules/monitoring test` passes
 
 **Checkpoint**: User Stories 1, 2, and 3 are independently verified offline.
 

@@ -249,3 +249,123 @@ run "cloud_run_runbook_points_to_the_failing_service" {
     error_message = "The 5xx policy name must be exported."
   }
 }
+
+# --- Policy C: Cloud Scheduler failed executions (US3) ---
+
+run "scheduler_alert_fires_on_the_first_error_entry_of_any_job" {
+  command = plan
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.scheduler_failures.project == "spawnops-test" &&
+      google_monitoring_alert_policy.scheduler_failures.display_name == "SpawnOps — Cloud Scheduler Failed Execution" &&
+      google_monitoring_alert_policy.scheduler_failures.combiner == "OR" &&
+      google_monitoring_alert_policy.scheduler_failures.enabled == true &&
+      google_monitoring_alert_policy.scheduler_failures.user_labels == tomap({
+        app        = "spawnops"
+        component  = "monitoring"
+        managed-by = "terraform"
+      })
+    )
+    error_message = "The Scheduler policy must be enabled and carry the contract name, combiner and labels."
+  }
+
+  assert {
+    condition = google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].filter == join(" AND ", [
+      "metric.type = \"logging.googleapis.com/log_entry_count\"",
+      "resource.type = \"cloud_scheduler_job\"",
+      "(resource.labels.job_id = \"test-collect\" OR resource.labels.job_id = \"test-dispatch\")",
+      "metric.labels.severity = \"ERROR\"",
+    ])
+    error_message = "The filter must count only the ERROR entries of every wired job, so idle or paused jobs never match."
+  }
+
+  assert {
+    condition = (
+      length(google_monitoring_alert_policy.scheduler_failures.conditions) == 1 &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].comparison == "COMPARISON_GT" &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].threshold_value == 0 &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].duration == "0s" &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].trigger[0].count == 1
+    )
+    error_message = "A single failed execution must open the incident: the jobs never retry."
+  }
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].aggregations[0].alignment_period == "300s" &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].aggregations[0].per_series_aligner == "ALIGN_SUM" &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].aggregations[0].cross_series_reducer == "REDUCE_SUM" &&
+      google_monitoring_alert_policy.scheduler_failures.conditions[0].condition_threshold[0].aggregations[0].group_by_fields == tolist(["resource.label.job_id"])
+    )
+    error_message = "Failures must be summed per job, so each failing job opens its own incident."
+  }
+}
+
+run "scheduler_incident_closes_soon_after_the_failure" {
+  command = plan
+
+  assert {
+    condition     = google_monitoring_alert_policy.scheduler_failures.alert_strategy[0].auto_close == "1800s"
+    error_message = "A single ERROR entry must auto-close after 30 minutes without data."
+  }
+
+  assert {
+    condition     = length(google_monitoring_alert_policy.scheduler_failures.alert_strategy[0].notification_rate_limit) == 0
+    error_message = "notification_rate_limit only works on LogMatch policies and must be omitted."
+  }
+
+  assert {
+    condition     = google_monitoring_alert_policy.scheduler_failures.notification_channels == tolist(["projects/spawnops-test/notificationChannels/123"])
+    error_message = "The Scheduler policy must notify the effective channels."
+  }
+}
+
+# On 2026-12-18 Cloud Scheduler logged a 502 while n8n completed the same request with a 200.
+run "scheduler_runbook_checks_cloud_run_before_anything_else" {
+  command = plan
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.scheduler_failures.documentation[0].mime_type == "text/markdown" &&
+      google_monitoring_alert_policy.scheduler_failures.documentation[0].subject == "[SpawnOps] Cloud Scheduler failure on $${resource.label.job_id}"
+    )
+    error_message = "The subject must keep the literal Cloud Monitoring variable."
+  }
+
+  assert {
+    condition = alltrue([
+      for text in [
+        "2026-12-18",
+        "502",
+        "200",
+        "114 s",
+        "resource.labels.service_name=(\"collector-go\" OR \"n8n\")",
+        "httpRequest.status",
+        "jsonPayload.debugInfo",
+        "trace_id",
+        "6 hours",
+        "gcloud scheduler jobs run $${resource.label.job_id}",
+      ] : strcontains(google_monitoring_alert_policy.scheduler_failures.documentation[0].content, text)
+    ])
+    error_message = "The Scheduler runbook must cover the Cloud Run check, the 2026-12-18 precedent, the failure details and the manual run."
+  }
+
+  assert {
+    condition = can(regex(
+      "(?s)1\\. \\*\\*First check what Cloud Run answered.*gcloud scheduler jobs run",
+      google_monitoring_alert_policy.scheduler_failures.documentation[0].content,
+    ))
+    error_message = "Checking Cloud Run must be step 1, before the command that runs the job again."
+  }
+
+  assert {
+    condition     = !strcontains(google_monitoring_alert_policy.scheduler_failures.documentation[0].content, "\r")
+    error_message = "The runbook must not depend on the checkout's line endings."
+  }
+
+  assert {
+    condition     = contains(keys(output.alert_policy_names), "scheduler_failures")
+    error_message = "The Scheduler policy name must be exported."
+  }
+}

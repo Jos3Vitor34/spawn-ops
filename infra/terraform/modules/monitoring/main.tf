@@ -28,6 +28,7 @@ locals {
 
   # Explicit OR clauses are valid in both alert policies and dashboard tiles (R-002).
   cloud_run_services_filter = "(${join(" OR ", [for name in var.cloud_run_service_names : "resource.labels.service_name = \"${name}\""])})"
+  scheduler_jobs_filter     = "(${join(" OR ", [for name in var.scheduler_job_names : "resource.labels.job_id = \"${name}\""])})"
 }
 
 # Email works even when n8n, Discord or Telegram is the failing part. The address is personal data:
@@ -180,8 +181,76 @@ resource "google_monitoring_alert_policy" "cloud_run_5xx" {
       "- One isolated 503 of an idle `n8n` instance usually recovers by itself on the next cycle.",
       "- Repeated 5xx responses need a fix, or a rollback to the previous revision:",
       "  `gcloud run services update-traffic $${resource.label.service_name} --region=<region> --to-revisions=<revision>=100`",
+      "  This pins the traffic: once a fixed revision is deployed, run the command again with `--to-latest`.",
       "",
       "The incident closes by itself about 30 minutes after the last error.",
+    ])
+  }
+}
+
+# US3: Cloud Scheduler has no metrics of its own, so this counts its ERROR log entries through a free
+# system metric. A failed run writes 1 INFO (start) and 1 ERROR (finish); a successful one 2 INFO.
+# Idle and paused jobs write nothing, so they never match.
+resource "google_monitoring_alert_policy" "scheduler_failures" {
+  project               = var.project_id
+  display_name          = "SpawnOps — Cloud Scheduler Failed Execution"
+  combiner              = "OR"
+  enabled               = true
+  notification_channels = local.notification_channels
+  user_labels           = local.common_user_labels
+
+  conditions {
+    display_name = "Failed executions of one Cloud Scheduler job"
+
+    condition_threshold {
+      filter = join(" AND ", [
+        "metric.type = \"logging.googleapis.com/log_entry_count\"",
+        "resource.type = \"cloud_scheduler_job\"",
+        local.scheduler_jobs_filter,
+        "metric.labels.severity = \"ERROR\"",
+      ])
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.job_id"]
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  # A failure writes a single entry and no data follows, so only auto_close ends the incident.
+  alert_strategy {
+    auto_close = "1800s"
+  }
+
+  documentation {
+    mime_type = "text/markdown"
+    subject   = "[SpawnOps] Cloud Scheduler failure on $${resource.label.job_id}"
+    content = join("\n", [
+      "## What happened",
+      "Cloud Scheduler recorded a failed execution of `$${resource.label.job_id}`.",
+      "",
+      "## Triage",
+      "1. **First check what Cloud Run answered, before running the job again or changing anything.** The request may have succeeded: on 2026-12-18 Cloud Scheduler logged a 502 for `n8n-dispatch-alerts` while `n8n` completed the same request with a 200 after 114 s. `collector-go-collect` calls `collector-go`, and `n8n-dispatch-alerts` calls `n8n`:",
+      "   `resource.type=\"cloud_run_revision\" AND resource.labels.service_name=(\"collector-go\" OR \"n8n\") AND httpRequest.status>=200`",
+      "2. If Cloud Run answered 2xx, the work is done: stop here.",
+      "3. Otherwise read `httpRequest.status` and `jsonPayload.debugInfo` of the failed attempt:",
+      "   `resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"$${resource.label.job_id}\" AND severity=ERROR`",
+      "4. For `collector-go`, follow the collection cycle in its logs with `jsonPayload.trace_id`.",
+      "",
+      "## Fix",
+      "The jobs never retry, so a confirmed failure waits 6 hours for the next run. After fixing the cause, run it now with:",
+      "`gcloud scheduler jobs run $${resource.label.job_id} --location=<region>`",
+      "",
+      "The incident closes by itself about 30 minutes after the failure.",
     ])
   }
 }
