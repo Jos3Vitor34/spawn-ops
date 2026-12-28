@@ -1,5 +1,6 @@
 # SpawnOps production root module: wires the serverless and monitoring modules (Principle III,
-# budget < US$ 10/month, projected US$ 0.00-1.50).
+# budget < US$ 10/month, projected US$ 0.00-1.50, up to ~3.20 once Google charges for alerting, not
+# before 2027-09-01; see docs/architecture.md).
 #
 # Bootstrap order (Terraform first, then deploy.yml; see tasks.md "Production Bootstrap Order"):
 #   1. terraform init -backend-config="bucket=<state-bucket>"; set n8n_db_host / n8n_db_user (no
