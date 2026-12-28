@@ -48,21 +48,27 @@ Expected outcome:
 
    *(Optional)* Attach any pre-existing Cloud Monitoring channel IDs via `monitoring_additional_notification_channels = ["projects/<project-id>/notificationChannels/<id>"]`, or tune `monitoring_cloud_run_5xx_threshold` / `monitoring_publish_absence_duration_seconds`.
 
-2. Review the execution plan and apply from `infra/terraform/environments/prod/`:
+2. Review the execution plan, apply, and verify zero post-apply drift from `infra/terraform/environments/prod/`:
 
    ```powershell
    terraform -chdir=infra/terraform/environments/prod init -backend-config="bucket=<state-bucket>"
-   terraform -chdir=infra/terraform/environments/prod plan -out=monitoring.tfplan
+   terraform -chdir=infra/terraform/environments/prod plan -var="project_id=<project-id>" -out=monitoring.tfplan
    terraform -chdir=infra/terraform/environments/prod apply monitoring.tfplan
    Remove-Item infra/terraform/environments/prod/monitoring.tfplan
+
+   # Idempotency check (confirms no dashboard_json zero-coordinate or API normalization drift)
+   terraform -chdir=infra/terraform/environments/prod plan -var="project_id=<project-id>"
    ```
 
-   Expected changes:
+   Expected changes on apply:
    - Enables `monitoring.googleapis.com` (if not already active)
    - Creates `1` email notification channel (`SpawnOps Operator Email`)
    - Creates `4` alert policies (`dlq_messages`, `cloud_run_5xx`, `scheduler_failures`, `collection_publish_absence`)
    - Creates `1` unified dashboard (`SpawnOps Production Operations`)
    - **Zero** changes to IAM roles on `sa-github-deploy` or runtime service accounts, and **zero** replacements of Cloud Run, Pub/Sub, or Cloud Scheduler resources.
+
+   Expected result on the second `terraform plan`:
+   - `No changes. Your infrastructure matches the configuration.`
 
 3. Confirm outputs:
 

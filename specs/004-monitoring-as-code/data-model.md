@@ -18,7 +18,7 @@ This feature introduces no PostgreSQL tables, Pub/Sub schemas, or REST API model
 | `additional_notification_channels` | `list(string)` | `[]` | Each element matches `^projects/[^/]+/notificationChannels/[0-9]+$` | Optional pre-existing Cloud Monitoring notification channel resource names |
 | `cloud_run_5xx_threshold` | `number` | `1` | Whole integer `>= 1` and `<= 1000` | Minimum `5xx` count in the alignment window to trigger alert (mapped to `COMPARISON_GT` `threshold - 1`) |
 | `cloud_run_5xx_alignment_period_seconds` | `number` | `300` | Whole integer multiple of `60`, between `60` and `3600` | Evaluation alignment window for Cloud Run `5xx` alert (`300s` = 5 min) |
-| `publish_absence_duration_seconds` | `number` | `25200` | Whole integer multiple of `60`, between `21600` (6 h) and `86400` (24 h) so `alignment_period (300s) + duration <= 90000s (25 h)` | Absence window for `raw-game-prices` successful publish events (`25200s` = 7 h; production max normal gap = `5.98 h`) |
+| `publish_absence_duration_seconds` | `number` | `25200` | Whole integer multiple of `60`, between `23400` (6.5 h) and `84600` (23.5 h, GCP's documented `condition_absent.duration` maximum; 6.5 h minimum avoids false positives against the 5.98 h observed normal gap) | Absence window for `raw-game-prices` successful publish events (`25200s` = 7 h; production max normal gap = `5.98 h`) |
 | `dashboard_display_name` | `string` | `"SpawnOps Production Operations"` | Non-empty string | Display name of the unified Cloud Monitoring dashboard |
 
 ## 2. Root Environment Inputs (`infra/terraform/environments/prod/variables.tf`)

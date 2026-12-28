@@ -31,6 +31,7 @@ All four policies share:
 - `user_labels = { app = "spawnops", component = "monitoring", managed-by = "terraform" }` (Note: `google_monitoring_alert_policy` uses `user_labels`, not provider `default_labels`—setting `user_labels` explicitly keeps resource attribution consistent.)
 - **NO `notification_rate_limit`** block on any of the four policies (GCP supports `notification_rate_limit` only on `LogMatch` policies).
 - **`COMPARISON_GT` only** on all `condition_threshold` blocks (Cloud Monitoring API rejects `COMPARISON_GE`).
+- **HCL `$$` Escaping for GCP Notification Variables**: Any Cloud Monitoring notification template variable in `documentation.subject` or `documentation.content` MUST be written with a doubled dollar sign in Terraform HCL—e.g., `$${resource.label.service_name}`, `$${resource.label.subscription_id}`, `$${resource.label.job_id}`, `$${resource.label.topic_id}`—so Terraform emits literal `${...}` to the Cloud Monitoring API instead of failing while attempting HCL interpolation.
 
 ### Policy A — Pub/Sub DLQ Backlog (`dlq_messages`)
 
@@ -99,10 +100,13 @@ All four policies share:
 ## 3. Unified Operations Dashboard Contract (`google_monitoring_dashboard.operations`)
 
 - **Layout**: `mosaicLayout` with `columns = 12`, serialized via Terraform `jsonencode(...)`.
+- **Anti-Drift Zero-Coordinate Rule (`xPos` / `yPos`)**: Omit `xPos` whenever its value is `0`, and omit `yPos` whenever its value is `0` (emit each key only when `> 0`). The Cloud Monitoring API omits protobuf default `0` fields in responses, and the provider's `monitoringDashboardDiffSuppress` does not suppress keys present in Terraform config that are missing from the API response—leaving explicit `0`s causes perpetual false diffs on `terraform plan`. Offline tests MUST normalize missing `xPos`/`yPos` to `0` (`try(tile.xPos, 0)`, `try(tile.yPos, 0)`) and verify that zero-valued `xPos`/`yPos` keys are omitted.
 - **Forbidden Metrics**: Zero `custom.googleapis.com/*` and zero `logging.googleapis.com/user/*` metrics anywhere in `dashboard_json`.
 - **Forbidden Formula**: NEVER compute Cloud Scheduler successes as `INFO / 2` (a failed execution emits `1 INFO` start + `1 ERROR` finish; a succeeded execution emits `2 INFO` start/finish + `0 ERROR`).
 
 ### Tile Layout (12-Column Grid)
+
+*(Note: `0` values in `yPos` / `xPos` below indicate the logical grid coordinate; omit the key in `dashboard_json` whenever the coordinate is `0`.)*
 
 | Row (`yPos`) | `xPos` | `width` | `height` | Widget Title & Type | Exact Metric / Query Contract |
 | --- | --- | --- | --- | --- | --- |
