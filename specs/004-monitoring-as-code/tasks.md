@@ -66,11 +66,11 @@
 
 ### Tests for User Story 2 (TDD — Write First, Confirm Failure) ⚠️
 
-- [ ] T009 [US2] Add offline tests for `google_monitoring_alert_policy.cloud_run_5xx` in `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy B (filter on `run.googleapis.com/request_count`, explicit `OR` clauses for all `cloud_run_service_names`, `response_code_class = "5xx"`, `COMPARISON_GT` with `threshold_value = var.cloud_run_5xx_threshold - 1`, `ALIGN_SUM` / `REDUCE_SUM` grouped by `resource.label.service_name`, `auto_close = "1800s"`, no `notification_rate_limit`, and rendered `documentation` containing `trace_id`, `event_id`, and literal `${resource.label.service_name}`); run `terraform test` and confirm new tests FAIL
+- [X] T009 [US2] Add offline tests for `google_monitoring_alert_policy.cloud_run_5xx` in `infra/terraform/modules/monitoring/tests/alert_policies.tftest.hcl` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy B (filter on `run.googleapis.com/request_count`, explicit `OR` clauses for all `cloud_run_service_names`, `response_code_class = "5xx"`, `COMPARISON_GT` with `threshold_value = var.cloud_run_5xx_threshold - 1`, `ALIGN_SUM` / `REDUCE_SUM` grouped by `resource.label.service_name`, `auto_close = "1800s"`, no `notification_rate_limit`, and rendered `documentation` containing `trace_id`, `event_id`, and literal `${resource.label.service_name}`); run `terraform test` and confirm new tests FAIL
 
 ### Implementation for User Story 2
 
-- [ ] T010 [US2] Implement `google_monitoring_alert_policy.cloud_run_5xx` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy B (using `$$` escaping for `$${resource.label.service_name}`), add `cloud_run_5xx` to `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify `terraform -chdir=infra/terraform/modules/monitoring test` passes
+- [X] T010 [US2] Implement `google_monitoring_alert_policy.cloud_run_5xx` in `infra/terraform/modules/monitoring/main.tf` per `contracts/monitoring-policies-and-dashboard.md` §2 Policy B (using `$$` escaping for `$${resource.label.service_name}`), add `cloud_run_5xx` to `alert_policy_names` in `infra/terraform/modules/monitoring/outputs.tf`, and verify `terraform -chdir=infra/terraform/modules/monitoring test` passes
 
 **Checkpoint**: User Stories 1 and 2 are independently verified offline.
 

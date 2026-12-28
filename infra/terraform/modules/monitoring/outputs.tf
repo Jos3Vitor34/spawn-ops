@@ -13,6 +13,7 @@ output "notification_channels" {
 output "alert_policy_names" {
   description = "Resource names of the alert policies, by policy key."
   value = {
-    dlq_messages = google_monitoring_alert_policy.dlq_messages.name
+    dlq_messages  = google_monitoring_alert_policy.dlq_messages.name
+    cloud_run_5xx = google_monitoring_alert_policy.cloud_run_5xx.name
   }
 }

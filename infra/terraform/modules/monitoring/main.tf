@@ -25,6 +25,9 @@ locals {
     google_monitoring_notification_channel.email[*].name,
     var.additional_notification_channels,
   )
+
+  # Explicit OR clauses are valid in both alert policies and dashboard tiles (R-002).
+  cloud_run_services_filter = "(${join(" OR ", [for name in var.cloud_run_service_names : "resource.labels.service_name = \"${name}\""])})"
 }
 
 # Email works even when n8n, Discord or Telegram is the failing part. The address is personal data:
@@ -112,6 +115,73 @@ resource "google_monitoring_alert_policy" "dlq_messages" {
       "   `gcloud pubsub subscriptions ack ${var.dlq_subscription_id} --ack-ids='<ackId>'`",
       "",
       "The incident closes by itself once the backlog returns to 0.",
+    ])
+  }
+}
+
+# US2: any 5xx of a production service. 4xx answers (bad tokens, unknown paths, rate limits) are
+# expected on public services and never counted. Grouping by service merges revisions and codes.
+resource "google_monitoring_alert_policy" "cloud_run_5xx" {
+  project               = var.project_id
+  display_name          = "SpawnOps — Cloud Run 5xx Server Errors"
+  combiner              = "OR"
+  enabled               = true
+  notification_channels = local.notification_channels
+  user_labels           = local.common_user_labels
+
+  conditions {
+    display_name = "5xx responses of one Cloud Run service"
+
+    condition_threshold {
+      filter = join(" AND ", [
+        "metric.type = \"run.googleapis.com/request_count\"",
+        "resource.type = \"cloud_run_revision\"",
+        local.cloud_run_services_filter,
+        "metric.labels.response_code_class = \"5xx\"",
+      ])
+      comparison      = "COMPARISON_GT"
+      threshold_value = var.cloud_run_5xx_threshold - 1
+      duration        = "0s"
+
+      aggregations {
+        alignment_period     = "${var.cloud_run_5xx_alignment_period_seconds}s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.service_name"]
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  # The series has no data once the errors stop, so only auto_close ends the incident.
+  alert_strategy {
+    auto_close = "1800s"
+  }
+
+  documentation {
+    mime_type = "text/markdown"
+    subject   = "[SpawnOps] Cloud Run 5xx on $${resource.label.service_name}"
+    content = join("\n", [
+      "## What happened",
+      "`$${resource.label.service_name}` answered at least ${var.cloud_run_5xx_threshold} request(s) with HTTP 5xx.",
+      "",
+      "## Triage",
+      "1. Find the failed requests and errors in Cloud Logging:",
+      "   `resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$${resource.label.service_name}\" AND severity>=ERROR`",
+      "2. For `collector-go` and `analytics-py`, follow the request with `jsonPayload.trace_id` and the price event with `jsonPayload.event_id`.",
+      "3. Check that Neon PostgreSQL is available: `analytics-py` and `n8n` depend on it.",
+      "4. Check for a recent revision:",
+      "   `gcloud run revisions list --service=$${resource.label.service_name} --region=<region> --limit=5`",
+      "",
+      "## Fix",
+      "- One isolated 503 of an idle `n8n` instance usually recovers by itself on the next cycle.",
+      "- Repeated 5xx responses need a fix, or a rollback to the previous revision:",
+      "  `gcloud run services update-traffic $${resource.label.service_name} --region=<region> --to-revisions=<revision>=100`",
+      "",
+      "The incident closes by itself about 30 minutes after the last error.",
     ])
   }
 }
