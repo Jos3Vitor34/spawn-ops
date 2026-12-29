@@ -9,19 +9,20 @@ Every spec, plan, contract, and review MUST include an explicit compliance check
 
 ## Project Status
 
-_Last updated: 2026-12-26. Verify live state via `git log`, `gh pr list`, and feature `research.md` / `tasks.md`._
+_Last updated: 2026-12-29. Verify live state via `git log`, `gh pr list`, and feature `research.md` / `tasks.md`._
 
-- **Stage:** Features `001` (`PR #1–#2`), `002` + Phase 8 (`PR #3`, `#14`; storefronts `steam`, `gog`, `epic` — Nuuvem removed), `003` (`PR #20–#26`, `#32`), and hardening/maintenance (`PR #4–#42`) are merged into `main` and live on GCP (`R$ 10,64` gross / `R$ 0,00` net for Dec 1–26, 2026; budget `< US$ 10/month`).
-- **Governance:** Public repo since `2026-12-26`; `main` protected (PR + `CI success`, admins included, no force push/delete); secret scanning + push protection, Dependabot alerts (monthly, `PR #40`), private vulnerability reporting, and external fork approval enabled. Single Go module at `services/collector-go/go.mod` (never add root `go.mod`).
+- **Stage:** Features `001` (`PR #1–#2`), `002` + Phase 8 (`PR #3`, `#14`; storefronts `steam`, `gog`, `epic` — Nuuvem removed), `003` (`PR #20–#26`, `#32`), `004` (`PR #47`, Monitoring as Code; `T024` prod apply pending), and hardening/maintenance (`PR #4–#48`) are merged into `main` and live on GCP (`R$ 10,64` gross / `R$ 0,00` net for Dec 1–26, 2026; budget `< US$ 10/month`).
+- **Governance:** Public repo since `2026-12-26`; `main` protected (PR + `CI success` + "CodeQL merge protection" blocking HIGH/CRITICAL alerts, admins included, no force push/delete); secret scanning + push protection, Dependabot alerts (monthly, `PR #40`), private vulnerability reporting, and external fork approval enabled. Single Go module at `services/collector-go/go.mod` (never add root `go.mod`).
 - **Recent Deltas (Dec 2026):**
-  - `collector-go`: **Go 1.27** (`go.mod` min `1.26.0`, `PR #31`), `golang.org/x/net v0.64.0` (`PR #36`), and shared Pub/Sub schema contract test (`internal/domain/event_contract_test.go`, mirroring `analytics-py`).
-  - `n8n 3.4.4`: gzip-recompressed Artifact Registry mirror (`R-006`, tiered Trivy gate), Neon `n8n` DB (`POOL_SIZE=10`, `IDLE_CONNECTION_TIMEOUT=900000`, `PING_TIMEOUT_MS=30000`, `N8N_SCHEDULER_ENABLED=false`, `N8N_CONCURRENCY_PRODUCTION_LIMIT=1`, `/healthz/readiness` `failure_threshold=46`, `R-005`). Residual: 1 isolated 503 on `2026-12-22 18:15 UTC` (idle-instance pool timeout; only 5xx Dec 7–26; next run succeeded). `n8n-dispatch-alerts` runs `15 */6 * * *` (`n8n_dispatch_paused=false`, `R-003`).
-  - `telegram-command-bot`: deduplicates cold-start retries via n8n Data Table `spawnops_telegram_dedup` keyed by exact `update_id` (`PR #32`, `002 R-008`, `003 R-005`, `contracts/n8n-webhooks.md §2`). Cold-start reply takes ~90–120 s.
-  - Local dev & docs (`docs/readme-polish`): root `.env.example` added; bilingual `README*.md` and `docs/*.md` updated.
+  - **Security & CI (`PR #46`, `#48`):** CI enforces `GO_COVERAGE_MIN=85` alongside Python 85%; CodeQL (`security-extended` for Go, Python, Actions) runs on PRs, `main`, and weekly; Docker base images pinned by digest; `analytics-py` emits HSTS/`nosniff`/frame-deny/no-referrer/strict CSP headers and refuses to start on Cloud Run if `OPERATOR_API_TOKEN` has `< 32` chars or surrounding whitespace.
+  - **Monitoring as Code (`004`, `PR #47`):** `infra/terraform/modules/monitoring` adds 4 alert policies (DLQ, Cloud Run 5xx, Scheduler failures, 7h silent collection), optional email channel, and operations dashboard (alerting cost ceiling `~US$ 1.70/month`, not before `2027-09-01`).
+  - **Performance & Bots (`PR #32`, `#44`, `#45`):** `analytics-py` precompiles stdlib `.pyc` and enables Cloud Run `startup_cpu_boost` (applied `2026-12-28 14:30 UTC`). `telegram-command-bot` deduplicates cold-start retries via n8n Data Table `spawnops_telegram_dedup` (exact `update_id`) and sends replies with `parse_mode: HTML` escaping `&`, `<`, `>` (fixing GOG URL underscores; verified live `2026-12-26`).
+  - **`collector-go` & `n8n 3.4.4`:** Go 1.27 (`go.mod` min `1.26.0`, `PR #31`), `golang.org/x/net v0.64.0` (`PR #36`), shared Pub/Sub schema contract test (`event_contract_test.go`). n8n runs gzip-recompressed Artifact Registry mirror (`R-006`, tiered Trivy gate), Neon `n8n` DB (`POOL_SIZE=10`, `IDLE_CONNECTION_TIMEOUT=900000`, `PING_TIMEOUT_MS=30000`, `N8N_SCHEDULER_ENABLED=false`, `N8N_CONCURRENCY_PRODUCTION_LIMIT=1`, `/healthz/readiness` `failure_threshold=46`, `R-005`), and `n8n-dispatch-alerts` on `15 */6 * * *` (`n8n_dispatch_paused=false`, `R-003`).
+  - **Local dev & docs (`PR #43`, `docs/community-files`):** root `.env.example`, bilingual `README*.md`, `docs/*.md`, and community files (`CONTRIBUTING*.md`, `CODE_OF_CONDUCT*.md`, issue/PR templates).
 - **Open Architect Items & Upgrade Triggers:**
-  - **Candidate Feature 004 (Monitoring as Code):** Spec Terraform Cloud Monitoring alerts (DLQ, 5xx, failed Scheduler runs) + dashboard.
+  - **Feature `004` `T024` prod apply:** Pending operator email in gitignored `monitoring.auto.tfvars` and live verification (including Markdown formatting in alert emails).
   - **SQLAlchemy 2.1.x vs Constitution:** `uv.lock` resolves `2.1.x` (`pyproject.toml` `<2.2`), while Constitution & `plan.md` state `2.0` — confirm or amend.
-  - **Telegram Markdown reply bug (`2026-12-26`):** n8n `3.4.4` Telegram node defaults unset `parse_mode` to `Markdown`, breaking underscores in GOG URLs (`cyberpunk_2077`) and risking Telegram rejection; `test_reply_node_answers_the_owner_chat_in_plain_text` encodes the wrong assumption.
+  - **`analytics-py` cold-start measurement (`PR #45`):** Measure `startup_cpu_boost` impact under natural traffic only (do not probe).
   - **Upgrade triggers (`003 research.md`):** Neon PG 16 → 17 (`R-005`); drop `N8N_SCHEDULER_ENABLED=false` before legacy scheduler removal (`R-005`); external `n8nio/runners` sidecar before internal runner removal (`R-007`).
 
 ## Canonical Architecture & Production Invariants
@@ -43,20 +44,20 @@ Production invariants complementing the Constitution:
 
 - **Sync Search (`R-004`):** 20m `price_search_cache` (written only on zero storefront failures); `<=4s`/storefront (`COLLECTOR_SEARCH_TIMEOUT_SECONDS=9`); per-caller rate limit (`10 req/min` default, bounds `1..100` req / `10..3600s`, `requests <= window`, rightmost `X-Forwarded-For` with IPv6 `/64` grouping, before validation).
 - **Money, Idempotency & Alerts:** Zero floats anywhere (including n8n JS); exact string-to-cents (`ParseDecimalPriceToCents`); `UNIQUE (event_id)` + `ON CONFLICT DO NOTHING`; state-change suppression via `last_alerted_price_cents`; frozen 24h same-currency `cross_store_context`; delivery backoff `5m->30m->2h->6h` -> `dead_letter`; `/alerts/pending` orders least-attempted first; n8n `responseMode: "responseNode"` for `cpu_idle=true`.
-- **Auth & Secrets:** Secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`, `N8N_DB_PASSWORD`, `N8N_ENCRYPTION_KEY`) live only in Secret Manager. `sa-github-deploy` has no billing IAM (`budget.tf` via operator ADC) and no roles on `n8n`/`sa-n8n`; `sa-n8n` reads only its 2 secrets. `collector-go` grants `roles/run.invoker` only to `scheduler_invoker_sa` and `analytics_sa`. `n8n` uses `allUsers` + `N8N_BLOCK_ENV_ACCESS_IN_NODE=true` + `N8N_WEBHOOK_URL` + fail-closed in-workflow auth. Operator writes/acks require Bearer token; `store_url` enforces HTTPS per-storefront allowlists + `.`/`..` rejection.
+- **Auth & Secrets:** Secrets (`NEON_DATABASE_URL`, `OPERATOR_API_TOKEN`, `N8N_DB_PASSWORD`, `N8N_ENCRYPTION_KEY`) live only in Secret Manager. `sa-github-deploy` has no billing IAM (`budget.tf` via operator ADC) and no roles on `n8n`/`sa-n8n`; `sa-n8n` reads only its 2 secrets. `collector-go` grants `roles/run.invoker` only to `scheduler_invoker_sa` and `analytics_sa`. `n8n` uses `allUsers` + `N8N_BLOCK_ENV_ACCESS_IN_NODE=true` + `N8N_WEBHOOK_URL` + fail-closed in-workflow auth. Operator writes/acks require Bearer token (`>= 32` chars, no surrounding whitespace on Cloud Run); `store_url` enforces HTTPS per-storefront allowlists + `.`/`..` rejection. `analytics-py` emits HSTS/`nosniff`/frame-deny/no-referrer/strict CSP headers (including 500 responses; `/docs` and `/redoc` allow only their CDN assets), and Docker base images are digest-pinned.
 - **Contract Parity:** `test_openapi_contract.py` (bidirectional OpenAPI) and shared Pub/Sub schema tests in both `analytics-py` and `collector-go` (`event_contract_test.go`).
 
 ## Role Boundaries (Architect–Builder Workflow)
 
 - **Architect (Antigravity / agy):** Owns requirements, design, trade-offs, contracts, architecture/PR reviews, `GEMINI.md`, `specs/**`, `.specify/**`.
-- **Builder (Claude Code — `CLAUDE.md`):** Owns `services/`, `workflows/`, `infra/`, `.github/`, `docs/`, and root files (`README*.md`, `CLAUDE.md`, `SECURITY.md`, `LICENSE`, `docker-compose.yml`, `.env.example`, `.gitignore`, `.gitleaksignore`). Never modify Builder-owned files unless explicitly instructed.
+- **Builder (Claude Code — `CLAUDE.md`):** Owns `services/`, `workflows/`, `infra/`, `.github/`, `docs/`, and root files (`README*.md`, `CONTRIBUTING*.md`, `CODE_OF_CONDUCT*.md`, `CLAUDE.md`, `SECURITY.md`, `LICENSE`, `docker-compose.yml`, `.env.example`, `.gitignore`, `.gitleaksignore`). Never modify Builder-owned files unless explicitly instructed.
 - **Contract Precision:** Always specify exact field names, integer-cent types, ISO 4217 currency rules, `event_id` idempotency, auth, and DLQ/failure behavior.
 - **Selective Auto-Commit:** After modifying Architect-owned files (`GEMINI.md`, `specs/**`, `.specify/**`), immediately stage and commit **only** those exact files using an English Conventional Commit. Never stage/commit Builder files.
 
 ## Spec Kit & Quality Gates
 
 - **Lifecycle:** `specify -> clarify -> plan -> tasks -> analyze / checklist / converge -> implement` (`.agents/skills/speckit-*/`, `.specify/templates/`, `.specify/scripts/powershell/*.ps1`).
-- **Gates:** Go (`go vet`, `golangci-lint run`, `go test -race ./...`, `govulncheck ./...`); Python (`uv run --frozen`: `ruff check/format`, `mypy --strict .`, `pytest --cov --cov-fail-under=85`, `pip-audit`); Terraform (`fmt -check -recursive`, `validate`, `terraform test`, `trivy config`); Repo/CI (`gitleaks`, `trivy fs`, `trivy image`).
+- **Gates:** Go (`go vet`, `golangci-lint run`, `go test -race ./...` with `>= 85%` statement coverage, `govulncheck ./...`); Python (`uv run --frozen`: `ruff check/format`, `mypy --strict .`, `pytest --cov --cov-fail-under=85`, `pip-audit`); Terraform (`fmt -check -recursive`, `validate`, `terraform test`, `trivy config`); Repo/CI (`gitleaks`, `trivy fs`, `trivy image`, CodeQL `security-extended`).
 
 ## Proactive MCP & Skill Routing
 
@@ -69,4 +70,4 @@ Invoke MCP tools and skills automatically — never ask the user to paste diffs,
 
 - **Chat:** Brazilian Portuguese (PT-BR).
 - **Technical artifacts:** 100% English (specs, plans, tasks, contracts, code, commits, `GEMINI.md`).
-- **Public docs:** EN/PT-BR parity across `README*.md` and `docs/*.md`.
+- **Public docs:** EN/PT-BR parity across `README*.md`, `CONTRIBUTING*.md`, `CODE_OF_CONDUCT*.md`, and `docs/*.md`.
