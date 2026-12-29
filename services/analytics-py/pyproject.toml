@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "spawnops-analytics"
 version = "0.1.0"
 description = "SpawnOps analytics service: idempotent price ingestion, deal intelligence, and REST API."
-readme = { text = "SpawnOps analytics service (FastAPI + async SQLAlchemy 2.0 + Alembic on PostgreSQL 16).", content-type = "text/plain" }
+readme = { text = "SpawnOps analytics service (FastAPI, async SQLAlchemy 2.1+ and Alembic on PostgreSQL 16).", content-type = "text/plain" }
 license = "Apache-2.0"
 requires-python = ">=3.12"
 classifiers = [
@@ -20,7 +20,7 @@ dependencies = [
     "uvicorn[standard]>=0.32",
     "pydantic>=2.9,<3",
     "pydantic-settings>=2.6",
-    "sqlalchemy[asyncio]>=2.0.36,<2.2",
+    "sqlalchemy[asyncio]>=2.1,<2.2",
     "asyncpg>=0.30",
     "alembic>=1.14",
     "structlog>=24.4",
@@ -123,6 +123,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 addopts = ["-ra", "--strict-markers", "--strict-config"]
+# An API that SQLAlchemy deprecates breaks in a later release: fail here, not after the upgrade.
+filterwarnings = ["error::sqlalchemy.exc.SADeprecationWarning"]
 markers = [
     "integration: tests that require a real PostgreSQL 16 database",
 ]
