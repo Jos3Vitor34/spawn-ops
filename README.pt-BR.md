@@ -244,6 +244,7 @@ rodar uma coleta real pelo emulador do Pub/Sub e rodar os quality gates, siga
 | [Desenvolvimento local](docs/local-development.pt-BR.md) | Ambiente, como rodar os dois serviços, quality gates |
 | [Workflows do n8n](docs/n8n.pt-BR.md) | n8n no Cloud Run, dispatcher de alertas, bot de comandos do Telegram, registro do webhook e smoke tests |
 | [Deploy](docs/deployment.pt-BR.md) | Bootstrap do Terraform em etapas (incluindo o n8n e a conta de dono), secrets, variables do GitHub, verificação da produção, configuração e triagem dos alertas |
+| [Como contribuir](CONTRIBUTING.pt-BR.md) | Como relatar um bug, propor uma mudança e abrir um pull request |
 | [Política de segurança](SECURITY.md) | Como reportar uma vulnerabilidade |
 
 ## Lições da produção

@@ -1,0 +1,76 @@
+name: Bug report
+description: Something in SpawnOps does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problem?** Do not report it here. Use the [private form](https://github.com/Jos3Vitor34/spawn-ops/security/advisories/new).
+
+        Every service scales to zero, so a slow first request after a quiet period is expected. See the [known limitations](https://github.com/Jos3Vitor34/spawn-ops#known-limitations).
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Existing issues
+      options:
+        - label: I searched the open and closed issues and did not find this bug.
+          required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - analytics-py (public API)
+        - collector-go (price collection and search)
+        - workflows/n8n (alerts and Telegram bot)
+        - infra/terraform
+        - CI/CD
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where does it happen?
+      options:
+        - Public production API
+        - Local environment
+        - My own deployment
+        - Does not apply
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the full error message, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `curl "https://.../api/v1/prices/compare?q=...&currency=BRL"`
+        2. Look at the `offers_by_currency` field
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit and operating system
+      description: Only for a local environment or your own deployment.
+      placeholder: "b625247, Ubuntu 24.04"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove tokens, passwords and personal data first. The `trace_id` and the time in UTC help the most.
+      render: text
