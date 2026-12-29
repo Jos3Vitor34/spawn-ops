@@ -5,7 +5,7 @@
 Strictly enforce all rules in:
 @[Constitution](.specify/memory/constitution.md)
 
-Every spec, plan, contract, and review MUST include an explicit compliance check against Constitution Principles I–VI (`v1.2.0`).
+Every spec, plan, contract, and review MUST include an explicit compliance check against Constitution Principles I–VI (`v1.2.1`).
 
 ## Project Status
 
@@ -21,7 +21,6 @@ _Last updated: 2026-12-29. Verify live state via `git log`, `gh pr list`, and fe
   - **Local dev & docs (`PR #43`, `docs/community-files`):** root `.env.example`, bilingual `README*.md`, `docs/*.md`, and community files (`CONTRIBUTING*.md`, `CODE_OF_CONDUCT*.md`, issue/PR templates).
 - **Open Architect Items & Upgrade Triggers:**
   - **Feature `004` `T024` observation:** Applied in production on `2026-12-28`; observation window and marking `T024` `[X]` remain pending.
-  - **SQLAlchemy 2.1.x vs Constitution:** `uv.lock` resolves `2.1.x` (`pyproject.toml` `<2.2`), while Constitution & `plan.md` state `2.0` — confirm or amend.
   - **`analytics-py` cold-start (`PR #45`):** `2026-12-29` measurement showed no gain during collections and too few isolated cold-start samples to conclude; continue observing under natural traffic only (do not probe).
   - **Upgrade triggers (`003 research.md`):** Neon PG 16 → 17 (`R-005`); drop `N8N_SCHEDULER_ENABLED=false` before legacy scheduler removal (`R-005`); external `n8nio/runners` sidecar before internal runner removal (`R-007`).
 
@@ -61,7 +60,7 @@ Production invariants complementing the Constitution:
 
 ## Proactive MCP & Skill Routing
 
-Invoke MCP tools and skills automatically — never ask the user to paste diffs, PRs, or docs. Always read a skill's `SKILL.md` first; Constitution `v1.2.0` overrides generic skill defaults.
+Invoke MCP tools and skills automatically — never ask the user to paste diffs, PRs, or docs. Always read a skill's `SKILL.md` first; Constitution `v1.2.1` overrides generic skill defaults.
 
 - **MCP:** `github` (PRs, diffs, CI status, reviews, issues, commits); `context7` (`resolve-library-id` -> `query-docs` for version-sensitive APIs/docs); `playwright` (live pages/storefronts/Swagger UI; never bypass CAPTCHAs/anti-bot gates).
 - **Skills:** `code-review` (PR/diff + Constitution I–VI); `fastapi-async-review` (`analytics-py`); `security-audit` & `security-audit-reviewer` (OWASP, OIDC/Bearer, IAM, secrets); `data-model-architect` (Neon PG, SQLAlchemy, Alembic); `gcp-infra-iam-spec` (Terraform, Least Privilege IAM); `speckit-*` (Spec Kit lifecycle, EN artifacts); `accidental-data-loss-prevention` (**STOP & VERIFY** destructive SQL/GCS/GCP ops); `google-cloud-auth-verification` & `enforcing-resource-attribution` (`gcloud`); `managing-python-dependencies` (Python deps/venv).
