@@ -1,14 +1,15 @@
 <!--
 Sync Impact Report
-- Version change: 1.1.1 → 1.2.0
+- Version change: 1.2.0 → 1.2.1
 - Modified principles:
-  - I. Polyglot Architecture & Asynchronous Decoupling (added narrow, bounded, authenticated read-only synchronous search exception from analytics-py to collector-go strictly for on-demand comparison cache misses; preserved 100% asynchronous Pub/Sub decoupling for scheduled ingestion and prohibited collector-go → analytics-py sync calls; clarified interactive Telegram command orchestration in n8n)
-  - IV. Security & DevSecOps (extended internal endpoint auth rule to cover IAM/OIDC-authenticated service-to-service search calls and required per-caller rate limiting on public endpoints that can trigger live upstream lookups)
+  - I. Polyglot Architecture & Asynchronous Decoupling (updated SQLAlchemy minimum version floor from 2.0 to 2.1+ to align with validated production runtime 2.1.9, match the Go 1.23+ / Python 3.12+ floor convention, and enable migration from deprecated Select.distinct(*expr) to sqlalchemy.dialects.postgresql.distinct_on)
 - Modified sections:
-  - Technology Stack & Repository Boundaries (reflected read-only on-demand search on collector-go and owner-restricted interactive Telegram commands in workflows/n8n/)
+  - Technology Stack & Repository Boundaries (updated async SQLAlchemy 2.0 to async SQLAlchemy 2.1+ under services/analytics-py/)
 - Added sections: None
 - Removed sections: None
-- Follow-up TODOs: None
+- Impact: None on running services, database schema, data integrity, or Terraform state (analytics-py already runs SQLAlchemy 2.1.9 in production since PR #8)
+- Follow-up TODOs:
+  - Builder follow-up PR to set sqlalchemy[asyncio]>=2.1,<2.2 in services/analytics-py/pyproject.toml, replace the 2 deprecated Select.distinct(col) calls with sqlalchemy.dialects.postgresql.distinct_on, and update Builder-owned docs/docstrings (CLAUDE.md, docs/architecture*.md, and 3 docstrings). Historical specs 001 and 002 remain unchanged as point-in-time records.
 -->
 
 # SpawnOps Constitution
@@ -20,7 +21,7 @@ Sync Impact Report
 SpawnOps MUST enforce strict language, runtime, and communication boundaries across its monorepo so that each workload runs on the runtime best suited to its operational profile without tight coupling:
 
 - **Concurrent HTTP Collection & Search (Go 1.23+)**: All external HTTP scraping, scheduled price collection, and on-demand multi-store catalog search MUST be implemented exclusively in Go 1.23+ under `services/collector-go/`. Collectors MUST use bounded worker pools, per-domain rate limiters, per-host timeouts, and exponential backoff with jitter for transient failures.
-- **Analytical Domain, Persistence & REST API (Python 3.12+)**: All analytical domain logic, relational persistence, database schema migrations, comparison caching, and public/internal REST APIs MUST be implemented exclusively in Python 3.12+ under `services/analytics-py/` using FastAPI, Pydantic v2, asynchronous SQLAlchemy 2.0, and Alembic.
+- **Analytical Domain, Persistence & REST API (Python 3.12+)**: All analytical domain logic, relational persistence, database schema migrations, comparison caching, and public/internal REST APIs MUST be implemented exclusively in Python 3.12+ under `services/analytics-py/` using FastAPI, Pydantic v2, asynchronous SQLAlchemy 2.1+, and Alembic.
 - **Asynchronous Event-Driven Ingestion & Bounded Synchronous Search Exception**:
   - All scheduled price collection, price-snapshot ingestion, and alert-triggering communication between `services/collector-go/` and `services/analytics-py/` MUST occur exclusively asynchronously through Google Cloud Pub/Sub using the `raw-game-prices` topic paired with the `raw-game-prices-dlq` dead-letter topic.
   - `collector-go` MUST NEVER call `analytics-py` synchronously over HTTP.
@@ -82,7 +83,7 @@ SpawnOps MUST maintain strict linguistic consistency across technical artifacts,
 The SpawnOps monorepo MUST adhere to the following canonical layout and stack constraints:
 
 - `services/collector-go/`: Go 1.23+ concurrent HTTP collector and search service (worker pools, per-domain rate limiting, exponential backoff, `log/slog` JSON logs, Pub/Sub publisher, IAM/OIDC-authenticated read-only on-demand multi-store search).
-- `services/analytics-py/`: Python 3.12+ analytics domain and REST API (FastAPI, Pydantic v2, async SQLAlchemy 2.0, Alembic migrations, serverless PostgreSQL such as Neon, `structlog` JSON logs, OIDC-protected Pub/Sub Push consumer, short-TTL comparison cache).
+- `services/analytics-py/`: Python 3.12+ analytics domain and REST API (FastAPI, Pydantic v2, async SQLAlchemy 2.1+, Alembic migrations, serverless PostgreSQL such as Neon, `structlog` JSON logs, OIDC-protected Pub/Sub Push consumer, short-TTL comparison cache).
 - `workflows/n8n/`: Declarative n8n workflow JSON definitions for multi-step alert orchestration, outbound Discord/Telegram notifications, and owner-restricted interactive Telegram commands.
 - `infra/terraform/`: Terraform modules and environment configurations for all GCP serverless resources (Cloud Run `min-instances=0`, Cloud Scheduler for periodic collection triggers, Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`, Artifact Registry retention policies, Secret Manager, WIF, and least-privilege IAM).
 - **Licensing & Docs**: Root `LICENSE` MUST contain Apache 2.0; root public documentation MUST maintain `README.md` (EN) and `README.pt-BR.md` (PT-BR) in parity.
@@ -112,4 +113,4 @@ This constitution supersedes all informal practices, ad-hoc scripts, and conveni
   - `MINOR`: Addition of a new principle/section or material expansion of governance requirements.
   - `PATCH`: Clarifications, wording improvements, or non-semantic refinements.
 
-**Version**: 1.2.0 | **Ratified**: 2026-11-22 | **Last Amended**: 2026-11-30
+**Version**: 1.2.1 | **Ratified**: 2026-11-22 | **Last Amended**: 2026-12-29
