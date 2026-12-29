@@ -14,7 +14,7 @@ Every implementation change and PR must include an explicit compliance check aga
 SpawnOps uses an **Architect → Builder** workflow:
 
 - **Architect — Antigravity / agy** (instructions in `GEMINI.md`): owns requirements, system design, trade-offs, and all Spec Kit design artifacts (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/`, `checklists/`, `tasks.md`), plus `GEMINI.md`, `specs/**` and `.specify/**`.
-- **Builder — Claude Code (you)**: executes the approved task list. You own production implementation under `services/collector-go/`, `services/analytics-py/`, `workflows/n8n/`, `infra/terraform/`, `.github/` (workflows and `dependabot.yml`), plus `docs/` and the root files (`LICENSE`, `README.md`, `README.pt-BR.md`, `SECURITY.md`, `CLAUDE.md`, `docker-compose.yml`, `.env.example`, `.gitignore`, `.gitleaksignore`).
+- **Builder — Claude Code (you)**: executes the approved task list. You own production implementation under `services/collector-go/`, `services/analytics-py/`, `workflows/n8n/`, `infra/terraform/`, `.github/` (workflows, `dependabot.yml`, issue forms and the PR template), plus `docs/` and the root files (`LICENSE`, `README.md`, `README.pt-BR.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and their `.pt-BR.md` twins, `CLAUDE.md`, `docker-compose.yml`, `.env.example`, `.gitignore`, `.gitleaksignore`).
 
 Builder rules:
 
@@ -130,7 +130,7 @@ Source layout:
 - `infra/terraform/` — modules `iam-wif`, `storage-secrets`, `pubsub`, `cloud-run`, `scheduler`, `monitoring`; root `environments/prod/` (GCS backend via `-backend-config`, google provider `~> 8.12`, `budget.tf`).
 - `.github/` — `workflows/ci.yml` (Go, Python, Terraform jobs plus gitleaks and Trivy fs; a final "CI success" job), `workflows/codeql.yml` (CodeQL `security-extended` for Go, Python and the workflows, on PRs, `main` and weekly; not part of "CI success"), `workflows/deploy.yml` (keyless WIF: build → `trivy image` gate on both images → push → migrate → deploy collector-go, then analytics-py → post-deploy smoke check), `dependabot.yml`.
 - `docs/` — bilingual guides (`architecture`, `api`, `deployment`, `local-development`, `n8n`, `decisions`, each with a `.pt-BR.md` twin) and `assets/` (production screenshots).
-- Root — `README.md` / `README.pt-BR.md` (portfolio overview), `SECURITY.md`, `LICENSE` (Apache 2.0), `docker-compose.yml`, `.gitignore`, `.gitleaksignore`, `GEMINI.md` (Architect).
+- Root — `README.md` / `README.pt-BR.md` (portfolio overview), `SECURITY.md`, `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` (each with a `.pt-BR.md` twin; the code of conduct is the official Contributor Covenant 2.1 text), `LICENSE` (Apache 2.0), `docker-compose.yml`, `.gitignore`, `.gitleaksignore`, `GEMINI.md` (Architect).
 
 ## Cross-Cutting Invariants (enforce in every task)
 
@@ -174,4 +174,4 @@ Lifecycle: **specify → clarify → plan → tasks → analyze / checklist / co
 
 - **Chat & explanations:** always communicate with the user in Brazilian Portuguese (PT-BR).
 - **Code & repository artifacts:** 100% English — source code, identifiers, comments, docstrings, log messages, tests, commit messages, Terraform/SQL/YAML/n8n JSON, and Spec Kit artifacts (Principle VI).
-- Bilingual docs: `README.md` (EN) / `README.pt-BR.md` (PT-BR) and every `docs/<name>.md` / `docs/<name>.pt-BR.md` pair keep full content parity; update both together. License: Apache 2.0.
+- Bilingual docs: `README.md` (EN) / `README.pt-BR.md` (PT-BR), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and every `docs/<name>.md` / `docs/<name>.pt-BR.md` pair keep full content parity; update both together. License: Apache 2.0.

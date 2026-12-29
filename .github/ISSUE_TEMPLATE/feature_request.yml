@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a new behavior or a change to an existing one
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please open this issue before you write code. New behavior gets a short design in [`specs/`](https://github.com/Jos3Vitor34/spawn-ops/tree/main/specs) first.
+
+        The answer may already be in the [engineering decisions](https://github.com/Jos3Vitor34/spawn-ops/blob/main/docs/decisions.md) or in the [known limitations](https://github.com/Jos3Vitor34/spawn-ops#known-limitations).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What do you propose?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What else did you consider?
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Effect on cost and external services
+      description: Production scales to zero and must stay below US$ 10 a month. Mention any new service, storefront or always-on resource.
