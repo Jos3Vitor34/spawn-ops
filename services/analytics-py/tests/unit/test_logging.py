@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -116,3 +117,35 @@ def test_entries_carry_google_cloud_logging_severity(
 
     (entry,) = _entries(stream)
     assert entry["severity"] == severity
+
+
+def test_standard_library_records_are_json_with_correlation(stream: io.StringIO) -> None:
+    """Libraries and uvicorn use ``logging``, not structlog: their entries need the same shape."""
+    with correlation_context(trace_id="trace-stdlib", event_id="evt-stdlib"):
+        logging.getLogger("some.library").warning("connection to %s lost", "host")
+
+    (entry,) = _entries(stream)
+    assert entry["event"] == "connection to host lost"
+    assert (entry["level"], entry["severity"]) == ("warning", "WARNING")
+    assert entry["logger_name"] == "some.library"
+    assert (entry["trace_id"], entry["event_id"]) == ("trace-stdlib", "evt-stdlib")
+    assert entry["timestamp"].endswith("Z")
+
+
+def test_standard_library_exceptions_stay_on_one_line(stream: io.StringIO) -> None:
+    try:
+        raise ValueError("probe failure")
+    except ValueError:
+        logging.getLogger("some.library").exception("request failed")
+
+    (entry,) = _entries(stream)
+    assert entry["severity"] == "ERROR"
+    assert entry["exception"].startswith("Traceback (most recent call last):")
+    assert entry["exception"].endswith("ValueError: probe failure")
+
+
+def test_reconfiguring_does_not_duplicate_standard_library_entries(stream: io.StringIO) -> None:
+    configure_logging(level="DEBUG", stream=stream)
+    logging.getLogger("some.library").error("once")
+
+    assert [e["event"] for e in _entries(stream)] == ["once"]
