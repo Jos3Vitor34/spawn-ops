@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Self
+from typing import Final, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MIN_OPERATOR_TOKEN_LENGTH: Final = 32
 
 
 class Settings(BaseSettings):
@@ -18,7 +20,10 @@ class Settings(BaseSettings):
     they are ``SecretStr`` and never rendered by ``repr`` / ``model_dump``.
     """
 
-    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore", frozen=True)
+    # Validation errors quote the raw input by default, which holds the secrets.
+    model_config = SettingsConfigDict(
+        case_sensitive=False, extra="ignore", frozen=True, hide_input_in_errors=True
+    )
 
     database_url: SecretStr = Field(min_length=1)
     direct_database_url: SecretStr | None = None
@@ -116,6 +121,23 @@ class Settings(BaseSettings):
             if missing:
                 msg = f"PUBSUB_OIDC_VERIFY=true requires {', '.join(missing)}"
                 raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _require_strong_operator_token_on_cloud_run(self) -> Self:
+        """Fail closed: the token alone guards the public write endpoints.
+
+        A stray CR or LF stored with the secret would make every operator request fail with 401.
+        """
+        if self.k_service is None:
+            return self
+        token = self.operator_api_token.get_secret_value()
+        if len(token) < MIN_OPERATOR_TOKEN_LENGTH:
+            msg = f"OPERATOR_API_TOKEN needs {MIN_OPERATOR_TOKEN_LENGTH}+ characters on Cloud Run"
+            raise ValueError(msg)
+        if token != token.strip():
+            msg = "OPERATOR_API_TOKEN must not start or end with whitespace"
+            raise ValueError(msg)
         return self
 
     @property

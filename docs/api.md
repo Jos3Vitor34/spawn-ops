@@ -32,6 +32,10 @@ integer cents.</sub>
 
 "operator" means `Authorization: Bearer <OPERATOR_API_TOKEN>`, compared in constant time.
 
+Every response carries `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy` and a `Content-Security-Policy`. The policy denies everything on API responses;
+`/docs` and `/redoc` may load only the CDN assets that they use.
+
 **Store URL allowlist (FR-019).** Every `store_url` written to the catalog must be `https` on the
 exact host of its storefront, with a product path and without userinfo or an explicit port:
 `steam` → `store.steampowered.com`, `gog` → `www.gog.com`, `epic` → `store.epicgames.com`.

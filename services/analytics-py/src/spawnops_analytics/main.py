@@ -9,6 +9,7 @@ Cross-cutting behavior wired here:
   ``X-Cloud-Trace-Context`` header, or a generated one) and logs request completion.
 * Error handlers never leak internals: request validation errors omit the offending input,
   database errors become a generic ``503`` and anything else a generic ``500``.
+* ``SecurityHeadersMiddleware`` adds the browser security headers to every response.
 * The public comparison API gets a per-instance per-caller rate limiter (``429`` with
   ``Retry-After``) and, when ``COLLECTOR_SEARCH_URL`` is set, an OIDC collector-go search client
   closed on shutdown.
@@ -35,6 +36,10 @@ from spawnops_analytics.api.routes import catalog, compare, deals, health, inges
 from spawnops_analytics.api.routes.compare import RateLimitExceededError
 from spawnops_analytics.core.config import Settings, get_settings
 from spawnops_analytics.core.logging import configure_logging, correlation_context, get_logger
+from spawnops_analytics.core.security_headers import (
+    API_SECURITY_HEADERS,
+    SecurityHeadersMiddleware,
+)
 from spawnops_analytics.db.base import create_engine, create_session_factory
 from spawnops_analytics.schemas.compare import RateLimitErrorResponse
 from spawnops_analytics.services.catalog_service import CatalogService
@@ -142,6 +147,7 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "Internal Server Error"},
+        headers=API_SECURITY_HEADERS,
     )
 
 
@@ -206,6 +212,10 @@ def create_app(
         app.add_exception_handler(transient, _transient_error_handler)
     app.add_exception_handler(Exception, _unhandled_error_handler)
     app.add_middleware(TraceContextMiddleware)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        docs_paths=(app.docs_url, app.redoc_url, app.swagger_ui_oauth2_redirect_url),
+    )
 
     for router in (health.router, catalog.router, compare.router, deals.router, ingestion.router):
         app.include_router(router)

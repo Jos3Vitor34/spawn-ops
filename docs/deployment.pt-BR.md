@@ -101,6 +101,8 @@ unset NEON_POOLED_URL NEON_DIRECT_URL N8N_DB_PASSWORD
   credenciais: ele não conseguiria mais descriptografá-las, e todas teriam de ser criadas de novo.
   Em vez disso, faça backup da chave no seu gerenciador de senhas
   (`gcloud secrets versions access latest --secret=N8N_ENCRYPTION_KEY`).
+- No Cloud Run, o `analytics-py` se recusa a iniciar com um `OPERATOR_API_TOKEN` de menos de 32
+  caracteres ou com espaço em branco em uma das pontas. O comando acima gera 64 caracteres.
 - Guarde o token de operador no seu gerenciador de senhas. O n8n e os operadores precisam dele, e
   você pode lê-lo de volta com `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN`.
 
