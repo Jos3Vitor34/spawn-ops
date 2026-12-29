@@ -36,7 +36,7 @@ Telegram Bot API (secret-token header)         │
 | Component | Path | Responsibility |
 | --- | --- | --- |
 | `collector-go` | `services/collector-go/` | All storefront HTTP I/O: scheduled collection (a bounded worker pool per storefront, per-domain rate limiters, exponential backoff with full jitter) and the read-only on-demand search `GET /internal/v1/search` (4 s per storefront, partial results on timeout or throttling). It reads the catalog from the GCS manifest and publishes to Pub/Sub. |
-| `analytics-py` | `services/analytics-py/` | Domain logic, persistence, and REST APIs: FastAPI, Pydantic v2 (strict), async SQLAlchemy 2.0, Alembic. It runs the deal engine, ingests events idempotently, exports the catalog manifest, caches comparisons for 20 minutes, and serves the operator and public APIs. |
+| `analytics-py` | `services/analytics-py/` | Domain logic, persistence, and REST APIs: FastAPI, Pydantic v2 (strict), async SQLAlchemy 2.1+, Alembic. It runs the deal engine, ingests events idempotently, exports the catalog manifest, caches comparisons for 20 minutes, and serves the operator and public APIs. |
 | Pub/Sub | `raw-game-prices` + `raw-game-prices-dlq` | The **only** channel for price ingestion and alerts between the two services. Push deliveries carry Google-signed OIDC tokens. |
 | Cloud Scheduler | `infra/terraform/modules/scheduler` | Triggers a collection every 6 hours and the n8n alert dispatch 15 minutes after each collection. |
 | n8n | `workflows/n8n/` (workflows), `infra/terraform/modules/cloud-run` (service) | Alert orchestration, outbound Discord/Telegram notifications, and the owner-only Telegram command bot. It runs on Cloud Run and keeps its state in its own Neon database. |

@@ -37,6 +37,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import func, insert, select, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -507,7 +508,7 @@ async def _competing_quotes(
             StorefrontListing.currency == currency,
             PriceSnapshot.currency == currency,
         )
-        .distinct(PriceSnapshot.listing_id)
+        .ext(distinct_on(PriceSnapshot.listing_id))
         .order_by(
             PriceSnapshot.listing_id, PriceSnapshot.collected_at.desc(), PriceSnapshot.id.desc()
         )

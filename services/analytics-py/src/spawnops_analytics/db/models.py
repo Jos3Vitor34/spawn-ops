@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for the Phase 1 tables plus the Phase 2 additions
+"""SQLAlchemy 2.1+ ORM models for the Phase 1 tables plus the Phase 2 additions
 (``price_search_cache``, ``price_alerts.cross_store_context`` and the ``alert_deliveries``
 retry governance columns; see each feature's ``data-model.md``).
 

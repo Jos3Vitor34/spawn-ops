@@ -21,6 +21,7 @@ from itertools import groupby
 from typing import Any, Final
 
 from sqlalchemy import Select, and_, case, func, or_, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -137,7 +138,7 @@ def latest_snapshot_statement() -> Select[Any]:
     """Most recently *collected* snapshot per listing (out-of-order arrivals do not win)."""
     return (
         select(PriceSnapshot)
-        .distinct(PriceSnapshot.listing_id)
+        .ext(distinct_on(PriceSnapshot.listing_id))
         .order_by(PriceSnapshot.listing_id, PriceSnapshot.collected_at.desc())
     )
 

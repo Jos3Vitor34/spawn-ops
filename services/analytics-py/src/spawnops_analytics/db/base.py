@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 declarative base and Neon PgBouncer-compatible async engine factory."""
+"""SQLAlchemy 2.1+ declarative base and Neon PgBouncer-compatible async engine factory."""
 
 from __future__ import annotations
 
