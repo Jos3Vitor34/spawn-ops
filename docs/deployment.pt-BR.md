@@ -287,8 +287,12 @@ amplie o intervalo de tempo primeiro. Em resumo:
 | Falha no Cloud Scheduler | **Primeiro confira o que o Cloud Run respondeu àquela requisição** (`/internal/collect` ou `/webhook/spawnops-dispatch-alerts`). Em 2026-12-18 o Cloud Scheduler registrou um 502 enquanto o `n8n` concluiu a mesma requisição com 200 após 114 s. Só uma falha confirmada precisa de `gcloud scheduler jobs run <job> --location="$REGION"`: os jobs nunca tentam de novo. |
 | Nenhum evento de preço | Procure as entradas `collection_cycle_*` nos logs do `collector-go`. `collection_cycle_failed` aponta para o manifesto do catálogo. `collection_cycle_completed` com `published_events` em 0 aponta para os erros das lojas daquele `trace_id`. Nenhuma entrada aponta para o job `collector-go-collect`. |
 
-Um incidente de 5xx ou do Cloud Scheduler fica aberto por 45 minutos ou mais depois do último erro.
-Nesse tempo, novos erros do mesmo serviço ou job entram nele e não geram outro e-mail.
+Um incidente de 5xx fecha quando a janela de contagem (5 minutos por padrão) fica sem 5xx, mais um
+pequeno atraso: o de 2026-12-29 fechou 9 minutos depois do erro. Se o serviço parar de enviar dados
+antes disso, ele fecha 45 minutos ou mais depois do último erro. Um incidente do Cloud Scheduler também
+deve levar 45 minutos ou mais, porque os dados dele param cerca de um minuto depois da falha (nenhum
+tinha acontecido em produção até 2026-12-30). Enquanto um incidente está aberto, novos erros do mesmo
+serviço ou job entram nele e não geram outro e-mail.
 
 As entradas do Cloud Scheduler no dashboard são entradas de log, não execuções: uma execução com
 sucesso grava 2 `INFO`, e uma com falha grava 1 `INFO` e 1 `ERROR`. Não leia `INFO / 2` como o número

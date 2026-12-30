@@ -96,7 +96,7 @@ failing resource, emails the operator, and carries its own runbook in the notifi
 | Alert | Signal | Opens when | Closes |
 | --- | --- | --- | --- |
 | Dead-letter queue | `pubsub.googleapis.com/subscription/num_undelivered_messages` on `raw-game-prices-dlq-pull` | 1 or more messages wait there | When the backlog returns to 0 |
-| Cloud Run 5xx | `run.googleapis.com/request_count`, class `5xx`, per service | 1 or more 5xx responses in 5 minutes (4xx never count) | 45 minutes or more after the last error |
+| Cloud Run 5xx | `run.googleapis.com/request_count`, class `5xx`, per service | 1 or more 5xx responses in 5 minutes (4xx never count) | Once a 5-minute window has no 5xx, or 45 minutes or more if the service stops sending data |
 | Cloud Scheduler failure | `logging.googleapis.com/log_entry_count`, severity `ERROR`, per job | 1 or more failed runs | 45 minutes or more after the failure |
 | No price events | `pubsub.googleapis.com/topic/send_request_count`, class `success`, on `raw-game-prices` | No successful publish for 7 hours | On the next successful publish |
 

@@ -167,7 +167,8 @@ resource "google_monitoring_alert_policy" "cloud_run_5xx" {
     }
   }
 
-  # The series has no data once the errors stop, so only auto_close ends the incident.
+  # While the instance is alive, Cloud Run keeps sending points with value 0 after an error, so a clean
+  # window ends the incident. auto_close covers an instance that stops before that.
   alert_strategy {
     auto_close = "1800s"
   }
@@ -196,7 +197,7 @@ resource "google_monitoring_alert_policy" "cloud_run_5xx" {
       "  This pins the traffic: once a fixed revision is deployed, run the command again with `--to-latest`.",
       "- Do not move `n8n` traffic back after an upgrade: the old revision cannot run on a migrated database. Follow \"Upgrading n8n\" in `docs/deployment.md`.",
       "",
-      "The incident closes by itself 45 minutes or more after the last error. Until then, new errors of the same service join it and send no new email.",
+      "The incident closes by itself once a ${var.cloud_run_5xx_alignment_period_seconds / 60}-minute window has no 5xx. If the service stops sending data before that, it closes 45 minutes or more after the last error. While it is open, new errors of the same service join it and send no new email.",
     ])
   }
 }
@@ -239,7 +240,8 @@ resource "google_monitoring_alert_policy" "scheduler_failures" {
     }
   }
 
-  # A failure writes a single entry and no data follows, so only auto_close ends the incident.
+  # A failure writes a single entry and its data stops about a minute later, so auto_close is expected
+  # to end the incident (no real one observed yet).
   alert_strategy {
     auto_close = "1800s"
   }
