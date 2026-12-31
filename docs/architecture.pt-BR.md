@@ -98,7 +98,7 @@ incidente por recurso com falha, avisa o operador por e-mail e leva o próprio r
 | Alerta | Sinal | Abre quando | Fecha |
 | --- | --- | --- | --- |
 | Fila de dead-letter | `pubsub.googleapis.com/subscription/num_undelivered_messages` em `raw-game-prices-dlq-pull` | 1 ou mais mensagens esperam ali | Quando a fila volta a 0 |
-| 5xx no Cloud Run | `run.googleapis.com/request_count`, classe `5xx`, por serviço | 1 ou mais respostas 5xx em 5 minutos (4xx nunca conta) | 45 minutos ou mais depois do último erro |
+| 5xx no Cloud Run | `run.googleapis.com/request_count`, classe `5xx`, por serviço | 1 ou mais respostas 5xx em 5 minutos (4xx nunca conta) | Quando uma janela de 5 minutos fica sem 5xx, ou 45 minutos ou mais se o serviço parar de enviar dados |
 | Falha no Cloud Scheduler | `logging.googleapis.com/log_entry_count`, severidade `ERROR`, por job | 1 ou mais execuções com falha | 45 minutos ou mais depois da falha |
 | Nenhum evento de preço | `pubsub.googleapis.com/topic/send_request_count`, classe `success`, em `raw-game-prices` | Nenhuma publicação com sucesso por 7 horas | Na próxima publicação com sucesso |
 

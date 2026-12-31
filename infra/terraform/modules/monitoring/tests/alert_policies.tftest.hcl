@@ -266,11 +266,10 @@ run "cloud_run_runbook_points_to_the_failing_service" {
         "widen the time range to the last 24 hours",
         "Upgrading n8n",
         "--to-latest",
-        "45 minutes or more",
         "no new email",
       ] : strcontains(google_monitoring_alert_policy.cloud_run_5xx.documentation[0].content, text)
     ])
-    error_message = "The 5xx runbook must cover the Logs Explorer default, the n8n rollback exception, the pinned traffic and the real closing time."
+    error_message = "The 5xx runbook must cover the Logs Explorer default, the n8n rollback exception, the pinned traffic and the email behavior."
   }
 
   assert {
@@ -286,6 +285,32 @@ run "cloud_run_runbook_points_to_the_failing_service" {
   assert {
     condition     = contains(keys(output.alert_policy_names), "cloud_run_5xx")
     error_message = "The 5xx policy name must be exported."
+  }
+}
+
+# Cloud Run keeps sending 5xx points with value 0 while the instance is alive, so the incident of
+# 2026-12-29 closed 9 minutes after the error. auto_close matters only when the data stops.
+run "cloud_run_runbook_states_both_closing_times" {
+  command = plan
+
+  variables {
+    cloud_run_5xx_alignment_period_seconds = 600
+  }
+
+  assert {
+    condition = alltrue([
+      for text in [
+        "once a 10-minute window has no 5xx",
+        "stops sending data",
+        "45 minutes or more after the last error",
+      ] : strcontains(google_monitoring_alert_policy.cloud_run_5xx.documentation[0].content, text)
+    ])
+    error_message = "The 5xx runbook must say that the incident closes when the counting window is clean, and only takes 45 minutes or more when the data stops."
+  }
+
+  assert {
+    condition     = !strcontains(google_monitoring_alert_policy.cloud_run_5xx.documentation[0].content, "a few minutes")
+    error_message = "The 5xx runbook must not promise a fixed delay: the counting window can be set to up to 60 minutes."
   }
 }
 

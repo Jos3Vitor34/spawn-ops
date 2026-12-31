@@ -38,7 +38,7 @@ As the SpawnOps operator, I want to be alerted promptly whenever any production 
 
 1. **Given** the `5xx` alert policy is active across `collector-go`, `analytics-py`, and `n8n`, **When** any of the three services emits `5xx` responses meeting or exceeding the configured threshold (default `>= 1`) within the evaluation window, **Then** an incident opens attributing the failure to that specific service and notifies the operator with log-correlation guidance (`trace_id` / `event_id`).
 2. **Given** normal production traffic or external internet probing, **When** `analytics-py` or `n8n` returns expected `4xx` responses (`401` invalid OIDC token, `403` invalid Telegram webhook secret, `404` unknown path, `409` concurrent collection guard, or `429` rate limit exceeded), **Then** zero `5xx` incidents are opened.
-3. **Given** a brief transient `5xx` incident has opened on a low-traffic service, **When** subsequent periods record zero `5xx` responses (including when the service scales back to zero with no incoming traffic), **Then** the incident auto-closes cleanly after the configured auto-close window.
+3. **Given** a brief transient `5xx` incident has opened on a low-traffic service, **When** subsequent periods record zero `5xx` responses (or when the service scales back to zero and stops emitting data), **Then** the incident closes cleanly once a clean evaluation window passes with zero `5xx` responses, falling back to the configured auto-close window if data stops arriving.
 
 ---
 

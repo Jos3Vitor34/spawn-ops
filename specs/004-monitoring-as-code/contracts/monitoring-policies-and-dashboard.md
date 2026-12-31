@@ -62,9 +62,9 @@ All four policies share:
 | `duration` | `"0s"` |
 | `aggregations` | `alignment_period = "${var.cloud_run_5xx_alignment_period_seconds}s"` (default `"300s"`), `per_series_aligner = "ALIGN_SUM"`, `cross_series_reducer = "REDUCE_SUM"`, `group_by_fields = ["resource.label.service_name"]` |
 | `trigger` | `count = 1` |
-| `alert_strategy.auto_close` | `"1800s"` (30 minutes — short auto-close for sparse error series) |
+| `alert_strategy.auto_close` | `"1800s"` (30 minutes — fallback auto-close if the service scales to zero and stops sending data before a clean alignment window closes the incident) |
 | `documentation.subject` | `"[SpawnOps] Cloud Run 5xx on ${resource.label.service_name}"` |
-| `documentation.content` | Must cover: (1) check failing service `${resource.label.service_name}` in Cloud Logging filtered by `severity>=ERROR` and correlate by `trace_id`/`event_id`, (2) verify Neon PostgreSQL availability and recent revisions, (3) note that isolated transient `503`s on idle `n8n` instances may self-recover on the next cycle while persistent `5xx`s require rollback or fix. |
+| `documentation.content` | Must cover: (1) check failing service `${resource.label.service_name}` in Cloud Logging filtered by `severity>=ERROR` and correlate by `trace_id`/`event_id`, (2) verify Neon PostgreSQL availability and recent revisions, (3) note that isolated transient `503`s on idle `n8n` instances may self-recover on the next cycle while persistent `5xx`s require rollback or fix, (4) state both closing paths accurately: the incident closes once an alignment window (`cloud_run_5xx_alignment_period_seconds`) passes with zero `5xx` responses while the instance continues emitting data, and falls back to auto-close (`45 minutes or more` after the last error) only if the service stops sending data. |
 
 ### Policy C — Cloud Scheduler Failed Executions (`scheduler_failures`)
 

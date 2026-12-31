@@ -52,7 +52,7 @@ environments/prod/main.tf
 ### State & Lifecycle Invariants
 
 - **Notification Channel Attachment**: All four `google_monitoring_alert_policy` resources reference `local.notification_channels`. When `alert_email == null` and `additional_notification_channels == []` (e.g., offline CI plan), `notification_channels` is `[]` and policies still validate cleanly.
-- **No Premature Incident Closure**: `dlq_messages` and `collection_publish_absence` keep `auto_close = "604800s"` (7 days) so sustained outages or unacknowledged DLQ backlogs remain open until resolved; `cloud_run_5xx` and `scheduler_failures` keep `auto_close = "1800s"` (30 minutes) so sparse transient error signals clear promptly.
+- **No Premature Incident Closure**: `dlq_messages` and `collection_publish_absence` keep `auto_close = "604800s"` (7 days) so sustained outages or unacknowledged DLQ backlogs remain open until resolved; `cloud_run_5xx` keeps `auto_close = "1800s"` (30 minutes) as a prompt fallback if a service scales to zero and stops sending data before a clean alignment window closes the incident, and `scheduler_failures` keeps `auto_close = "1800s"` (30 minutes) so sparse transient `ERROR` log signals clear promptly.
 - **No `notification_rate_limit`**: None of the four policies use a `LogMatch` condition; therefore `notification_rate_limit` is never declared.
 - **Zero Static Secrets in State**: Only the operator email address (`labels.email_address`) is stored in Terraform state (inside the private GCS backend bucket). No API tokens, passwords, or webhook URLs exist in any monitoring resource.
 - **Zero IAM Drift**: No `google_project_iam_*` or `google_service_account_iam_*` resources are created in `modules/monitoring/`.
