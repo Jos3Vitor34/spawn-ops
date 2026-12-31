@@ -38,6 +38,11 @@ locals {
       display_name = "n8n runtime"
       description  = "Cloud Run runtime identity of n8n: reads only its database password and encryption key."
     }
+    telegram_bot = {
+      account_id   = "sa-telegram-bot"
+      display_name = "telegram-bot-go runtime"
+      description  = "Cloud Run runtime identity of telegram-bot-go: reads only its three runtime secrets."
+    }
     github_deploy = {
       account_id   = "sa-github-deploy"
       display_name = "GitHub Actions deployer"
@@ -94,7 +99,7 @@ resource "google_service_account_iam_member" "github_deploy_workload_identity" {
 
 # `gcloud run deploy` must act as each Cloud Run runtime identity to roll out new revisions.
 resource "google_service_account_iam_member" "github_deploy_act_as_runtime" {
-  for_each = toset(["collector", "analytics"])
+  for_each = toset(["collector", "analytics", "telegram_bot"])
 
   service_account_id = google_service_account.this[each.key].name
   role               = "roles/iam.serviceAccountUser"
@@ -134,4 +139,19 @@ resource "google_secret_manager_secret_iam_member" "n8n_runtime" {
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.this["n8n"].email}"
+}
+
+# telegram-bot-go reads only its three runtime secrets: no database, bucket, Pub/Sub or collector-go
+# access (005 R-003).
+resource "google_secret_manager_secret_iam_member" "telegram_bot_runtime" {
+  for_each = {
+    bot      = var.telegram_bot_token_secret_id
+    webhook  = var.telegram_webhook_secret_secret_id
+    operator = var.operator_api_token_secret_id
+  }
+
+  project   = var.project_id
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.this["telegram_bot"].email}"
 }

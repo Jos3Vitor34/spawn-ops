@@ -9,7 +9,7 @@ variables {
   dlq_subscription_id     = "raw-game-prices-dlq-pull"
   pubsub_topic_id         = "raw-game-prices"
   push_subscription_id    = "raw-game-prices-analytics-push"
-  cloud_run_service_names = ["collector-go", "analytics-py", "n8n"]
+  cloud_run_service_names = ["collector-go", "analytics-py", "n8n", "telegram-bot-go"]
   scheduler_job_names     = ["collector-go-collect", "n8n-dispatch-alerts"]
 }
 

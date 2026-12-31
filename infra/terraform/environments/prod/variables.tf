@@ -177,6 +177,18 @@ variable "n8n_dispatch_paused" {
   default     = null
 }
 
+variable "telegram_owner_chat_id" {
+  description = "Telegram chat that telegram-bot-go obeys and answers. Set it only in a gitignored *.auto.tfvars file."
+  type        = string
+  nullable    = false
+
+  validation {
+    # Mirrors the startup check of telegram-bot-go, so a bad value fails at plan.
+    condition     = can(regex("^-?[1-9][0-9]{0,18}$", var.telegram_owner_chat_id))
+    error_message = "telegram_owner_chat_id must be the numeric ID of the owner's chat."
+  }
+}
+
 variable "monitoring_alert_email" {
   description = "Operator email that receives the Cloud Monitoring alerts; null creates no email channel. Set it only in the gitignored monitoring.auto.tfvars file."
   type        = string

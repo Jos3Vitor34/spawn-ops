@@ -37,3 +37,8 @@ output "n8n_sa_email" {
   description = "n8n runtime service account."
   value       = google_service_account.this["n8n"].email
 }
+
+output "telegram_bot_sa_email" {
+  description = "telegram-bot-go runtime service account."
+  value       = google_service_account.this["telegram_bot"].email
+}

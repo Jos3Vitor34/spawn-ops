@@ -63,6 +63,16 @@ output "n8n_dispatcher_webhook_url" {
   value       = "${local.n8n_url}/webhook/spawnops-dispatch-alerts"
 }
 
+output "telegram_bot_uri" {
+  description = "telegram-bot-go URL; Telegram's webhook URL is this + /webhook/telegram."
+  value       = module.cloud_run.telegram_bot_uri
+}
+
+output "telegram_bot_service_name" {
+  description = "telegram-bot-go Cloud Run service name."
+  value       = module.cloud_run.telegram_bot_service_name
+}
+
 output "monitoring_email_channel_name" {
   description = "Cloud Monitoring email channel of the operator, or null when monitoring_alert_email is not set."
   value       = module.monitoring.email_notification_channel_name

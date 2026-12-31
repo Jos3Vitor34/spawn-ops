@@ -1,10 +1,10 @@
 # Scale-to-zero Cloud Run services (Constitution Principle III) and the Artifact Registry
 # repository that deploy.yml pushes to.
 #
-# Terraform-first bootstrap / anti-drift contract with deploy.yml (T007/T062): collector-go and
-# analytics-py start on a public placeholder image and Terraform ignores later image changes, so
-# `terraform apply` never reverts the revisions that `gcloud run deploy` rolls out. n8n is the
-# exception: Terraform owns its pinned upstream image (003 research.md R-006).
+# Terraform-first bootstrap / anti-drift contract with deploy.yml (T007/T062): collector-go,
+# analytics-py and telegram-bot-go start on a public placeholder image and Terraform ignores later
+# image changes, so `terraform apply` never reverts the revisions that `gcloud run deploy` rolls
+# out. n8n is the exception: Terraform owns its pinned upstream image (003 research.md R-006).
 
 terraform {
   required_version = ">= 1.9"
@@ -265,11 +265,12 @@ resource "google_cloud_run_v2_service_iam_member" "analytics_public" {
   member   = "allUsers"
 }
 
-# deploy.yml rolls out new revisions of these two services only.
+# deploy.yml rolls out new revisions of these three services only.
 resource "google_cloud_run_v2_service_iam_member" "github_deploy_developer" {
   for_each = {
-    collector = google_cloud_run_v2_service.collector.name
-    analytics = google_cloud_run_v2_service.analytics.name
+    collector    = google_cloud_run_v2_service.collector.name
+    analytics    = google_cloud_run_v2_service.analytics.name
+    telegram_bot = google_cloud_run_v2_service.telegram_bot.name
   }
 
   project  = var.project_id
@@ -289,8 +290,8 @@ resource "google_cloud_run_v2_service" "n8n" {
   name                = "n8n"
   location            = var.region
   deletion_protection = var.deletion_protection
-  # Telegram's Bot API cannot mint Google ID tokens, so the service is public; each webhook
-  # authenticates in-workflow (Google OIDC token, Telegram secret-token header + owner chat gate).
+  # The dispatcher webhook authenticates Cloud Scheduler's Google OIDC token in-workflow, and the
+  # editor has its own login.
   ingress = "INGRESS_TRAFFIC_ALL"
 
   template {
@@ -395,11 +396,8 @@ resource "google_cloud_run_v2_service" "n8n" {
         name  = "N8N_SCHEDULER_ENABLED"
         value = "false"
       }
-      # One production execution at a time (R-005). Telegram re-delivers an update it has not seen
-      # answered within ~60 s, which every cold start exceeds; queued behind the first run, the
-      # re-delivery finds the update_id row it stored in the bot's dedup Data Table (002
-      # research.md R-008).
-      # Manual runs, the editor and /healthz are not production executions and never wait.
+      # One production execution at a time (R-005), so two dispatch runs never overlap. Manual runs,
+      # the editor and /healthz are not production executions and never wait.
       env {
         name  = "N8N_CONCURRENCY_PRODUCTION_LIMIT"
         value = "1"
@@ -482,11 +480,104 @@ resource "google_cloud_run_v2_service" "n8n" {
   }
 }
 
-# Public by necessity (Telegram webhooks); see the ingress note on the service.
+# Public: the dispatcher webhook checks the caller itself; see the ingress note on the service.
 resource "google_cloud_run_v2_service_iam_member" "n8n_public" {
   project  = var.project_id
   location = google_cloud_run_v2_service.n8n.location
   name     = google_cloud_run_v2_service.n8n.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+# telegram-bot-go (005): answers the owner's Telegram commands. Everything happens inside the webhook
+# request, because Cloud Run throttles the CPU after the answer (cpu_idle = true).
+resource "google_cloud_run_v2_service" "telegram_bot" {
+  project             = var.project_id
+  name                = "telegram-bot-go"
+  location            = var.region
+  deletion_protection = var.deletion_protection
+  # Telegram cannot send a Google ID token, so the service is public. It checks the webhook secret
+  # before it reads a request, and ignores every chat but the owner's.
+  ingress = "INGRESS_TRAFFIC_ALL"
+
+  template {
+    service_account                  = var.telegram_bot_sa_email
+    timeout                          = "30s" # 20s API call + 5s reply (R-004)
+    max_instance_request_concurrency = 8
+
+    scaling {
+      min_instance_count = 0
+      # The update_id cache lives in memory (R-002): a second instance would answer a redelivery again.
+      max_instance_count = 1
+    }
+
+    containers {
+      image = var.placeholder_image
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "256Mi"
+        }
+        cpu_idle = true
+      }
+
+      env {
+        name = "TELEGRAM_BOT_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret  = var.telegram_bot_token_secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "TELEGRAM_WEBHOOK_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = var.telegram_webhook_secret_secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "OPERATOR_API_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret  = var.operator_api_token_secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name  = "TELEGRAM_OWNER_CHAT_ID"
+        value = var.telegram_owner_chat_id
+      }
+      env {
+        name  = "ANALYTICS_BASE_URL"
+        value = google_cloud_run_v2_service.analytics.uri
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      client,
+      client_version,
+    ]
+  }
+}
+
+# Public by necessity (Telegram webhooks); see the ingress note on the service.
+resource "google_cloud_run_v2_service_iam_member" "telegram_bot_public" {
+  project  = var.project_id
+  location = google_cloud_run_v2_service.telegram_bot.location
+  name     = google_cloud_run_v2_service.telegram_bot.name
   role     = "roles/run.invoker"
   member   = "allUsers"
 }

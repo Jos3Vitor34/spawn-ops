@@ -39,3 +39,13 @@ output "n8n_request_timeout_seconds" {
   description = "n8n Cloud Run request timeout; the scheduler module checks it covers the dispatch attempt deadline."
   value       = var.n8n_request_timeout_seconds
 }
+
+output "telegram_bot_service_name" {
+  description = "telegram-bot-go Cloud Run service name."
+  value       = google_cloud_run_v2_service.telegram_bot.name
+}
+
+output "telegram_bot_uri" {
+  description = "telegram-bot-go service URL (base of the Telegram webhook URL)."
+  value       = google_cloud_run_v2_service.telegram_bot.uri
+}

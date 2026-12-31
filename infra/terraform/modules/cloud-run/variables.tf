@@ -286,3 +286,32 @@ variable "n8n_request_timeout_seconds" {
     error_message = "n8n_request_timeout_seconds must be a whole number between 60 and 1800."
   }
 }
+
+# --- telegram-bot-go (005) ---
+
+variable "telegram_bot_sa_email" {
+  description = "telegram-bot-go runtime service account (reads only its three secrets)."
+  type        = string
+}
+
+variable "telegram_bot_token_secret_id" {
+  description = "Secret Manager ID of TELEGRAM_BOT_TOKEN mounted in telegram-bot-go."
+  type        = string
+}
+
+variable "telegram_webhook_secret_secret_id" {
+  description = "Secret Manager ID of TELEGRAM_WEBHOOK_SECRET mounted in telegram-bot-go."
+  type        = string
+}
+
+variable "telegram_owner_chat_id" {
+  description = "Telegram chat that telegram-bot-go obeys and answers (TELEGRAM_OWNER_CHAT_ID)."
+  type        = string
+  nullable    = false
+
+  validation {
+    # Mirrors the startup check of telegram-bot-go, so a bad value fails at plan.
+    condition     = can(regex("^-?[1-9][0-9]{0,18}$", var.telegram_owner_chat_id))
+    error_message = "telegram_owner_chat_id must be the numeric ID of the owner's chat."
+  }
+}
