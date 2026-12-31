@@ -146,7 +146,7 @@ uma por segundo, e confirma cada uma por canal.</sub>
 | [Push do Pub/Sub, com idempotência garantida por um `UNIQUE (event_id)` no PostgreSQL](docs/decisions.pt-BR.md#2-push-do-pubsub-com-idempotência-garantida-pelo-banco) | Um lock no Redis (sempre ligado) ou deduplicação em memória (perdida ao escalar a zero) | Um lock de linha serializa os snapshots de cada listing |
 | [PostgreSQL serverless no Neon](docs/decisions.pt-BR.md#4-postgresql-serverless-no-neon-em-vez-do-cloud-sql) | Cloud SQL, cerca de US$ 9–15 por mês porque nunca desliga | A primeira consulta depois de um período ocioso é mais lenta |
 | [Cache de comparação em uma tabela do PostgreSQL](docs/decisions.pt-BR.md#6-o-cache-da-comparação-é-uma-tabela-no-postgresql) | Memorystore para Redis, cerca de US$ 35 por mês | Um cache hit custa uma consulta ao banco (menos de 50 ms) |
-| [Uma chamada síncrona, só na comparação sob demanda](docs/decisions.pt-BR.md#5-uma-única-exceção-síncrona-limitada-criada-por-emenda-à-constituição) | Request/reply via Pub/Sub, lento demais para uma chamada interativa | Uma dependência em tempo de execução, limitada a 4 s por loja e a cache miss |
+| [Dois caminhos síncronos limitados, só para fluxos interativos](docs/decisions.pt-BR.md#5-duas-exceções-síncronas-limitadas-criadas-por-emenda-à-constituição) | Request/reply via Pub/Sub, lento demais para chamadas interativas | Dependências em tempo de execução nos fluxos interativos, limitadas por timeouts estritos (4 s/loja em cache miss; 20 s/15 s no bot) |
 
 [docs/decisions.pt-BR.md](docs/decisions.pt-BR.md) traz as onze, com as opções rejeitadas e links
 para a pesquisa por trás delas.
@@ -175,7 +175,7 @@ partir de 2027-09-01, no mínimo, o que somaria no máximo cerca de US$ 1,75 por
 
 | Camada | Tecnologias |
 | --- | --- |
-| Linguagens | Go 1.27, Python 3.12, HCL (Terraform), SQL |
+| Linguagens | Go 1.27 (`go.mod` ≥ 1.26), Python 3.12, HCL (Terraform), SQL |
 | Serviço coletor (`collector-go`) | Biblioteca padrão do Go (`net/http`, `log/slog`), `golang.org/x/time/rate` (rate limiting por loja), `golang.org/x/sync/errgroup` (worker pools limitados), `google/uuid` |
 | Bot do Telegram (`telegram-bot-go`) | Só a biblioteca padrão do Go |
 | API de análise (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.1 (async) + asyncpg, Alembic, structlog, httpx |
@@ -246,6 +246,7 @@ rodar uma coleta real pelo emulador do Pub/Sub e rodar os quality gates, siga
 | [Desenvolvimento local](docs/local-development.pt-BR.md) | Ambiente, como rodar os serviços, quality gates |
 | [Workflow do n8n](docs/n8n.pt-BR.md) | n8n no Cloud Run, o dispatcher de alertas e o smoke test dele |
 | [Deploy](docs/deployment.pt-BR.md) | Bootstrap do Terraform em etapas (incluindo o n8n e a conta de dono), secrets, variables do GitHub, verificação da produção, configuração e triagem dos alertas, registro do webhook do Telegram |
+| [Changelog](CHANGELOG.md) | O que cada versão adicionou, mudou e corrigiu (em inglês) |
 | [Como contribuir](CONTRIBUTING.pt-BR.md) | Como relatar um bug, propor uma mudança e abrir um pull request |
 | [Política de segurança](SECURITY.md) | Como reportar uma vulnerabilidade |
 

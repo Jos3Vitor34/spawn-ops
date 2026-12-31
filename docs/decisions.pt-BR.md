@@ -87,29 +87,38 @@ ligada.
 período ocioso, além do cold start do Cloud Run.
 [R-005 (Fase 1)](../specs/001-game-price-radar/research.md#r-005-serverless-postgresql-neon-connection-pooling-from-cloud-run)
 
-## 5. Uma única exceção síncrona limitada, criada por emenda à constituição
+## 5. Duas exceções síncronas limitadas, criadas por emenda à constituição
 
-**Contexto.** A comparação interativa precisa de preços ao vivo em segundos, o que um
+**Contexto.** A ingestão continua estritamente assíncrona via Pub/Sub, mas os fluxos interativos
+(comparação sob demanda e comandos do Telegram) precisam de respostas ao vivo em segundos, o que um
 request/reply assíncrono pelo Pub/Sub não consegue entregar.
 
-**Decisão.** A constituição v1.2.0 permite exatamente um caminho síncrono:
-`analytics-py → GET /internal/v1/search` no `collector-go`, só em cache miss. O caminho:
-- é somente leitura e autenticado com OIDC e `roles/run.invoker`;
-- dá no máximo 4 s a cada loja e devolve resultados parciais quando alguma está lenta ou com
-  throttling;
-- fica 20 minutos em cache e tem rate limit por chamador.
-
-O coletor aceita todo ingress, mas o IAM só libera as service accounts do scheduler e do
-analytics.
+**Decisão.** Duas emendas à constituição abrem caminhos síncronos estreitos e explícitos, mantendo
+`collector-go → analytics-py` estritamente proibido:
+- **Comparação sob demanda (Constituição v1.2.0):** `analytics-py → GET /internal/v1/search` no
+  `collector-go`, só em cache miss — somente leitura, autenticado com OIDC e `roles/run.invoker`,
+  com no máximo 4 s por loja e resultados parciais quando alguma está lenta ou com throttling,
+  cache de 20 minutos e rate limit por chamador. O coletor aceita todo ingress, e o IAM só libera
+  as service accounts do scheduler e do analytics.
+- **Bot interativo do Telegram (Constituição v2.0.0):** `telegram-bot-go → analytics-py`
+  (`GET /api/v1/prices/compare` e `POST /api/v1/catalog/watch`) — timeouts limitados por
+  requisição (20 s no `/price`, 15 s no `/watch`) sem retentativas internas, `OPERATOR_API_TOKEN`
+  do Secret Manager no `/watch` e sem contornar o rate limit público. O bot nunca chama o
+  `collector-go`, as lojas, o PostgreSQL, o Pub/Sub nem o GCS diretamente.
 
 **Rejeitado.**
 - Um Serverless VPC Connector: cerca de US$ 7–15 por mês, acima do orçamento.
-- Request/reply pelo Pub/Sub: lento demais para uma chamada interativa.
-- Scraping a partir do Python: todo o I/O com as lojas fica no Go.
+- Request/reply pelo Pub/Sub: lento demais para fluxos interativos.
+- Scraping a partir do Python ou direto do bot do Telegram: todo o I/O com as lojas fica no
+  `collector-go`, e todo acesso ao domínio/banco fica no `analytics-py`.
+- Manter os comandos interativos do Telegram no n8n: os cold starts dele em produção levavam mediana
+  de 105,5 s, estourando o orçamento de 30 s e disparando reenvios do webhook do Telegram.
 
-**Trade-off aceito.** Existe uma dependência síncrona, então ela foi tornada explícita, estreita e
-documentada como emenda em vez de ficar escondida.
+**Trade-off aceito.** Existem dependências síncronas nos fluxos interativos, então as duas foram
+mantidas estreitas, limitadas por timeouts estritos e documentadas como emendas formais em vez de
+ficarem escondidas.
 [R-001 (Fase 2)](../specs/002-multistore-price-comparison/research.md#r-001-bounded-read-only-search-path-analytics-py--collector-go--cloud-run-ingressconcurrency)
+· [Pesquisa (005 bot do Telegram)](../specs/005-telegram-bot-go/research.md)
 
 ## 6. O cache da comparação é uma tabela no PostgreSQL
 
