@@ -22,7 +22,7 @@ vai ter que voltar a ela.
 
 ## Prepare o ambiente
 
-[docs/local-development.pt-BR.md](docs/local-development.pt-BR.md) mostra como rodar os dois serviços
+[docs/local-development.pt-BR.md](docs/local-development.pt-BR.md) mostra como rodar os serviços
 com PostgreSQL e emulador do Pub/Sub locais. Você não precisa de uma conta no Google Cloud.
 
 ## Faça a mudança

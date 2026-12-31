@@ -1,8 +1,8 @@
-# n8n workflows: alert dispatcher and Telegram bot
+# n8n workflow: alert dispatcher
 
 > Português: [n8n.pt-BR.md](n8n.pt-BR.md)
 
-Both workflows live in [`workflows/n8n/`](../workflows/n8n/) and ship unpublished (`"active": false`). No secret lives in the workflow files.
+The workflow lives in [`workflows/n8n/`](../workflows/n8n/) and ships unpublished (`"active": false`). No secret lives in the workflow file. The Telegram commands (`/price`, `/watch`) are not part of n8n: the [`telegram-bot-go`](architecture.md#telegram-command-bot) service answers them.
 
 ## n8n on Cloud Run
 
@@ -13,7 +13,7 @@ gzip mirror of `docker.io/n8nio/n8n:3.4.4`; see [Upgrading n8n](deployment.md#up
 state (owner account, workflows, encrypted credentials and failed executions) lives in a dedicated
 `n8n` database on Neon over TLS. The database password and `N8N_ENCRYPTION_KEY` come from Secret
 Manager. A startup probe on `/healthz/readiness` holds incoming requests until n8n has connected to
-Neon, run its migrations and mounted the published webhooks. Between requests the instance has
+Neon, run its migrations and mounted the published webhook. Between requests the instance has
 almost no CPU, so the database pool is sized for that: 10 connections (`DB_POSTGRESDB_POOL_SIZE`),
 idle TLS connections kept for 15 minutes (`DB_POSTGRESDB_IDLE_CONNECTION_TIMEOUT`), and a 30 s
 database ping timeout (`DB_PING_TIMEOUT_MS`). With n8n's defaults (2 connections, 30 s, 5 s), the
@@ -21,33 +21,28 @@ background jobs of n8n 3.x exhaust the pool about a minute after traffic stops, 
 then gets HTTP 503 `Database is not ready` until the instance scales to zero. The pool settings
 alone still left a few minutes of 503s after each cold start, so the durable scheduler is off too
 (`N8N_SCHEDULER_ENABLED=false`). It runs only Schedule and polling triggers and agent tasks, which
-these workflows do not use. This makes the 503s rare, not impossible: a dispatch on 2026-12-22 reached
+this workflow does not use. This makes the 503s rare, not impossible: a dispatch on 2026-12-22 reached
 an idle instance whose database connections had timed out and got one, and the next run succeeded.
 With the scheduler off, n8n falls back to its legacy in-memory scheduler, and
 execution pruning keeps running on in-memory timers while an instance is up. n8n 3.4.4 marks this
 variable as deprecated, so remove it before upgrading to a release that drops the in-memory
 scheduler. Production executions (those started by a webhook) run one at a time
-(`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`): the others wait in a queue, in arrival order, so a
-re-delivered Telegram update runs only after the first one has stored its `update_id` (see
-[Repeated updates](#repeated-updates)). A Telegram command sent during an alert dispatch therefore
-waits for the dispatch to finish, and a dispatch can wait up to about a minute behind a Telegram
-command before its 300 s execution timeout starts. The editor, `/healthz/readiness` and requests rejected by Header
-Auth never wait. Code nodes run in n8n's built-in task runner (internal mode), which n8n does not
+(`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`), so two dispatches never overlap. The editor and
+`/healthz/readiness` never wait. Code nodes run in n8n's built-in task runner (internal mode), which n8n does not
 recommend for production: code that escapes its sandbox has n8n's own access. Only the owner account
 can edit workflows here. Code nodes and expressions cannot read environment variables
 (`N8N_BLOCK_ENV_ACCESS_IN_NODE=true`), and diagnostics and version checks are off. Bootstrap: Steps
 2 to 6 of the [deployment
-guide](deployment.md#step-2-create-the-n8n-database-and-its-local-variables).
+guide](deployment.md#step-2-create-the-n8n-database-and-the-local-variables).
 
 There are no workflow timers (Schedule triggers) inside n8n, because a scaled-to-zero instance would
-never fire them. Each workflow starts from a webhook instead:
+never fire them. The workflow starts from a webhook instead:
 
 | Workflow | Webhook | Caller | Authentication |
 | --- | --- | --- | --- |
 | `deal-alert-dispatcher.json` | `POST /webhook/spawnops-dispatch-alerts` | Cloud Scheduler job `n8n-dispatch-alerts`, 15 minutes after each collection (`15 */6 * * *`) | Google OIDC ID token of `sa-scheduler`, verified inside the workflow (HTTP 401 otherwise) |
-| `telegram-command-bot.json` | `POST /webhook/spawnops-telegram-bot` | Telegram Bot API | `X-Telegram-Bot-Api-Secret-Token` header checked by n8n (HTTP 403 otherwise), then the owner chat gate |
 
-Both webhooks answer from a **Respond to Webhook** node on every path, and only after the work is
+The webhook answers from a **Respond to Webhook** node on every path, and only after the work is
 done. Cloud Run keeps the CPU allocated while a request is open, so a run is never throttled
 halfway through.
 
@@ -84,8 +79,7 @@ is deterministic: `https://n8n-<project_number>.<region>.run.app`.
    execution, and Cloud Scheduler marks the run as failed (without retrying).
 
 The execution timeout is 300 s, inside the 330 s Scheduler deadline and the 360 s Cloud Run
-request timeout. n8n runs one production execution at a time, so a dispatch that arrives during a
-Telegram command first waits for it (up to about a minute). With healthy channels, a full batch (20 alerts × 2 channels with the pause) takes
+request timeout. With healthy channels, a full batch (20 alerts × 2 channels with the pause) takes
 about 1–2 minutes. A qualifying price drop found by a collection is notified about 15–20 minutes
 later. Anything the run leaves behind (a delivery in retry backoff, or alerts beyond `limit=20`)
 waits for the next run, 6 hours later. The dispatch runs only 4 times a day because each run wakes
@@ -146,116 +140,8 @@ first and triggers it through the Scheduler job:
    - `GET /api/v1/alerts` shows both deliveries as `delivered`;
    - the alert no longer appears in `/alerts/pending`.
 
-## n8n Telegram command bot
+## Saved executions
 
-`workflows/n8n/telegram-command-bot.json` ships **unpublished** and answers only the owner's chat:
-
-| Command | What it does |
-| --- | --- |
-| `/price <game>` or `/preco <game>` | Calls `GET /api/v1/prices/compare` and replies with the top 5 offers per currency, badges (tracked, beats historical low), degraded storefronts and direct links |
-| `/watch <storefront> <external_id> <BRL\|USD> <target_price_cents>` | Calls `POST /api/v1/catalog/watch` to create or update a tracked listing, for example `/watch epic cyberpunk-2077 BRL 7500` |
-
-Any other text from the owner gets a short usage hint. A message from any other chat goes from
-**Owner chat only** straight to **Respond 200 OK**, with no API call, no reply and no change. The
-HTTP 200 keeps Telegram from redelivering it.
-
-Two layers protect the webhook. First, the **Telegram webhook** node uses Header Auth: n8n answers
-HTTP 403 to any request whose `X-Telegram-Bot-Api-Secret-Token` header is missing or wrong,
-before a single node runs. Second, the owner gate requires a numeric `owner_chat_id` and an exact
-match with the update's `chat.id`.
-
-Setup before publishing:
-
-1. Generate the webhook secret and keep it in your password manager. Telegram accepts 1–256
-   characters from `A-Z`, `a-z`, `0-9`, `_` and `-`; 64 hex characters fit:
-   `openssl rand -hex 32`.
-2. Import `telegram-command-bot.json` and create its credentials:
-   - **Telegram API** `SpawnOps Telegram bot` (replies), the same credential as the dispatcher;
-   - **Header Auth** `SpawnOps operator API token` (for `/watch`);
-   - **Header Auth** named `SpawnOps Telegram webhook secret`: name
-     `X-Telegram-Bot-Api-Secret-Token`, value the secret from step 1.
-3. Create the Data Table `spawnops_telegram_dedup` (**Overview** > **Data tables**, in the same
-   project as the workflow) with one column: `updateId` (number). The nodes find it by name, so no
-   ID has to be copied into the workflow; until it exists, every owner command fails before the API
-   call (other chats still get HTTP 200).
-4. In **Workflow configuration**, set `api_base_url` and `owner_chat_id` (your numeric chat ID).
-   Confirm that the **Telegram webhook** node uses `SpawnOps Telegram webhook secret`.
-5. If an older n8n instance (for example a local one) still runs this bot with the previous
-   Telegram trigger, deactivate it there first. The old trigger registers its own webhook URL
-   with Telegram whenever it is activated, which would take the bot away from Cloud Run.
-6. **Publish** the workflow, then register the webhook with Telegram once. The token
-   and the secret are read from the prompt and passed to `curl` through file descriptors, so they
-   stay out of shell history and the process list:
-
-   ```bash
-   N8N_URI=$(terraform output -raw n8n_uri)
-   read -rsp 'Telegram bot token: ' TELEGRAM_BOT_TOKEN; echo
-   read -rsp 'Webhook secret: ' TELEGRAM_WEBHOOK_SECRET; echo
-   curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TELEGRAM_BOT_TOKEN") \
-     -H 'Content-Type: application/json' \
-     -d @<(printf '{"url":"%s/webhook/spawnops-telegram-bot","secret_token":"%s","allowed_updates":["message"]}' \
-       "$N8N_URI" "$TELEGRAM_WEBHOOK_SECRET")
-   curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/getWebhookInfo"\n' "$TELEGRAM_BOT_TOKEN")
-   unset TELEGRAM_BOT_TOKEN TELEGRAM_WEBHOOK_SECRET
-   ```
-
-   `getWebhookInfo` must show the n8n URL, `allowed_updates: ["message"]` and no
-   `last_error_message`. On failure, `--fail-with-body` prints Telegram's error description,
-   which never contains the token.
-
-### Repeated updates
-
-Telegram re-sends an update when it gets no HTTP 2xx within about 60 seconds. An n8n cold start
-takes longer than that (about 90 to 100 seconds before the workflow runs), so the first command
-after an idle period used to arrive twice and get two replies. Telegram also does not promise to
-deliver updates in order. Behind the owner gate, the workflow keeps one row per `update_id` it has
-seen in the n8n Data Table `spawnops_telegram_dedup`:
-
-1. **Check update_id** accepts only a positive whole `update_id`; **Valid update_id?** sends any
-   other update straight to **Respond 200 OK**, with no lookup, no write and no reply;
-2. **Find update_id** looks up that exact `update_id`, and **New update?** sends a repeat straight
-   to **Respond 200 OK**, with no API call and no reply;
-3. **Save update_id** stores a new `update_id` before any API call or reply, so each command is
-   answered at most once;
-4. **Prune old update_ids** deletes rows created more than 24 hours ago, so the table stays tiny.
-   It is best effort: when it deletes nothing or fails, the command still runs, and it never
-   touches the row just stored. **Parse command** runs once even when the prune emits several
-   deleted rows.
-
-Only an exact repeat is dropped, so two different commands are both answered whatever order they
-arrive in (for example a `/watch` and a `/price` sent while n8n was starting), and the random
-`update_id` Telegram picks after a week without updates is just another new id. The two
-deliveries of the same update reach n8n at the same moment, and n8n runs production executions one
-at a time (`N8N_CONCURRENCY_PRODUCTION_LIMIT=1`), so the second delivery finds the row the first one
-stored. If the Data Table lookup or write fails, the run stops without HTTP 200, and Telegram
-re-sends the update later. The first command after an idle period still takes about two minutes,
-the price of scaling n8n to zero.
-
-### Reply format
-
-**Send reply** sets the parse mode to `HTML` and escapes `&`, `<` and `>`, so Telegram shows every
-reply exactly as the workflow wrote it. Do not remove the parse mode: without one, the n8n Telegram
-node sends legacy Markdown, which turns the underscores of a GOG link into italics and breaks it.
-
-### Live smoke test
-
-1. **Missing secret.** This request must return HTTP 403:
-
-   ```bash
-   curl -i -X POST "$N8N_URI/webhook/spawnops-telegram-bot" \
-     -H 'Content-Type: application/json' -d '{"message":{"chat":{"id":123},"text":"/price hades"}}'
-   ```
-
-2. **Owner, cold start.** Wait until the `n8n` service has scaled to zero (about 15 minutes
-   without requests), then send `/price hades` from the owner chat. Exactly one reply arrives,
-   within about two minutes; warm replies take a few seconds. The Data Table now has a row with the
-   update's `update_id`. Then try `/watch ...` and a plain text message (usage hint).
-   Nothing in the replies is in italics, and `/price cyberpunk` shows a GOG link that opens the game.
-3. **Other chat.** Send `/price hades` from a second chat. It must get no reply and cause no API
-   call.
-
-n8n keeps failed executions for 7 days, and their saved data includes the incoming request
-headers — the Telegram webhook secret on the bot, and the short-lived (1-hour, n8n-scoped) Cloud
-Scheduler OIDC token on the dispatcher. Treat execution data and exports as secrets. If the
-Telegram webhook secret leaks, generate a new one, update the credential, and call `setWebhook`
-again.
+n8n keeps failed executions for 7 days, and their saved data includes the incoming request headers,
+with the short-lived (1-hour, n8n-scoped) Cloud Scheduler OIDC token. Treat execution data and exports
+as secrets.

@@ -22,7 +22,7 @@ asked to go back to it.
 
 ## Set up
 
-[docs/local-development.md](docs/local-development.md) shows how to run both services against a local
+[docs/local-development.md](docs/local-development.md) shows how to run the services against a local
 PostgreSQL and Pub/Sub emulator. You do not need a Google Cloud account.
 
 ## Make the change
