@@ -1,0 +1,13 @@
+# Keep the build context minimal: only Go sources and module files are needed.
+.git
+.env*
+.local/
+*.test
+*.out
+coverage.txt
+*.coverprofile
+bin/
+Dockerfile*
+.dockerignore
+.golangci.yml
+**/*_test.go
