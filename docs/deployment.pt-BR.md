@@ -57,7 +57,8 @@ mesmo projeto Neon, isolado do schema do `analytics-py` e das migrações do Ale
    telegram_owner_chat_id = "123456789"   # o único chat a que o bot do Telegram obedece
    ```
 
-   Num chat privado com o bot, o ID do chat é o seu ID numérico de usuário do Telegram. Para
+   Num chat privado com o bot, o ID do chat é o seu ID numérico de usuário do Telegram — prefira
+   seu chat privado a um grupo, pois qualquer membro de um grupo poderia dar comandos. Para
    descobri-lo, mande uma mensagem ao bot e leia o `message.chat.id` no `getUpdates` da Bot API, que só
    funciona enquanto o bot não tem webhook.
 
@@ -120,6 +121,10 @@ unset NEON_POOLED_URL NEON_DIRECT_URL N8N_DB_PASSWORD TELEGRAM_BOT_TOKEN
   `OPERATOR_API_TOKEN` de menos de 32 caracteres ou com espaço em branco em uma das pontas. O comando acima gera 64 caracteres.
 - Guarde o token de operador no seu gerenciador de senhas. O n8n e os operadores precisam dele, e
   você pode lê-lo de volta com `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN`.
+- Sempre que rotacionar ou substituir uma versão de secret (exceto `N8N_ENCRYPTION_KEY`, que nunca
+  deve ser rotacionada), destrua as versões substituídas com
+  `gcloud secrets versions destroy <N> --secret=<NAME>` para que versões antigas ativas não
+  continuem sendo cobradas a US$ 0,06/versão/mês acima do free tier de 6 versões.
 
 ### Etapa 5: serviço n8n privado e conta de dono
 

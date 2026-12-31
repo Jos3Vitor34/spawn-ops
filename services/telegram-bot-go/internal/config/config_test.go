@@ -65,7 +65,7 @@ func TestLoadReadsOptionalOverrides(t *testing.T) {
 		"PORT":                      "9090",
 		"TELEGRAM_OWNER_CHAT_ID":    "-1001234567890",
 		"ANALYTICS_BASE_URL":        "https://analytics.example.run.app///",
-		"ANALYTICS_COMPARE_TIMEOUT": "25s",
+		"ANALYTICS_COMPARE_TIMEOUT": "10s",
 		"ANALYTICS_WATCH_TIMEOUT":   "1s",
 		"TELEGRAM_SEND_TIMEOUT":     "15s",
 		"DEDUP_TTL":                 "24h",
@@ -77,7 +77,7 @@ func TestLoadReadsOptionalOverrides(t *testing.T) {
 	if cfg.Port != 9090 || cfg.OwnerChatID != -1001234567890 || cfg.AnalyticsBaseURL != "https://analytics.example.run.app" {
 		t.Errorf("port, owner or base URL = %d, %d, %q", cfg.Port, cfg.OwnerChatID, cfg.AnalyticsBaseURL)
 	}
-	if cfg.CompareTimeout != 25*time.Second || cfg.WatchTimeout != time.Second || cfg.SendTimeout != 15*time.Second {
+	if cfg.CompareTimeout != 10*time.Second || cfg.WatchTimeout != time.Second || cfg.SendTimeout != 15*time.Second {
 		t.Errorf("timeouts = %s, %s, %s", cfg.CompareTimeout, cfg.WatchTimeout, cfg.SendTimeout)
 	}
 	if cfg.DedupTTL != 24*time.Hour || cfg.DedupMaxEntries != 10000 {
@@ -90,6 +90,12 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		"empty bot token":                     {"TELEGRAM_BOT_TOKEN", ""},
 		"blank bot token":                     {"TELEGRAM_BOT_TOKEN", "   "},
 		"padded bot token":                    {"TELEGRAM_BOT_TOKEN", botToken + "\n"},
+		"bot token without colon":             {"TELEGRAM_BOT_TOKEN", "not-a-telegram-token"},
+		"bot token with non-numeric id":       {"TELEGRAM_BOT_TOKEN", "abc:test-bot-token"},
+		"bot token with internal space":       {"TELEGRAM_BOT_TOKEN", "123456:test bot token"},
+		"bot token with slash":                {"TELEGRAM_BOT_TOKEN", "123456:test/bot"},
+		"bot token with query":                {"TELEGRAM_BOT_TOKEN", "123456:test?x=1"},
+		"bot token with fragment":             {"TELEGRAM_BOT_TOKEN", "123456:test#x"},
 		"empty webhook secret":                {"TELEGRAM_WEBHOOK_SECRET", ""},
 		"short webhook secret":                {"TELEGRAM_WEBHOOK_SECRET", strings.Repeat("a", 31)},
 		"webhook secret charset":              {"TELEGRAM_WEBHOOK_SECRET", strings.Repeat("a", 32) + "!"},
@@ -97,6 +103,9 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		"empty operator token":                {"OPERATOR_API_TOKEN", ""},
 		"short operator token":                {"OPERATOR_API_TOKEN", strings.Repeat("a", 31)},
 		"padded operator token":               {"OPERATOR_API_TOKEN", " " + operatorToken},
+		"operator token with internal space":  {"OPERATOR_API_TOKEN", strings.Repeat("a", 16) + " " + strings.Repeat("b", 16)},
+		"operator token with control char":    {"OPERATOR_API_TOKEN", strings.Repeat("a", 16) + "\r\n" + strings.Repeat("b", 16)},
+		"operator token with non-ascii":       {"OPERATOR_API_TOKEN", strings.Repeat("a", 31) + "é"},
 		"empty owner":                         {"TELEGRAM_OWNER_CHAT_ID", ""},
 		"placeholder owner":                   {"TELEGRAM_OWNER_CHAT_ID", "REPLACE_WITH_OWNER_CHAT_ID"},
 		"padded owner":                        {"TELEGRAM_OWNER_CHAT_ID", "123 "},
@@ -191,5 +200,44 @@ func TestLoadAllowsPlainHTTPOnlyForLocalDevelopment(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "ALLOW_INSECURE_ANALYTICS_URL") {
 			t.Errorf("K_SERVICE=%q: error = %v, want the local-only override rejected", service, err)
 		}
+	}
+}
+
+func TestLoadEnforcesCombinedTimeoutBudget(t *testing.T) {
+	if _, err := load(map[string]string{
+		"ANALYTICS_COMPARE_TIMEOUT": "10s",
+		"ANALYTICS_WATCH_TIMEOUT":   "15s",
+		"TELEGRAM_SEND_TIMEOUT":     "10s",
+	}); err != nil {
+		t.Fatalf("Load() rejected timeouts summing to exact 25s cap: %v", err)
+	}
+
+	overBudget := map[string]struct {
+		overrides map[string]string
+		wantKey   string
+	}{
+		"compare plus default send exceeds 25s": {
+			overrides: map[string]string{"ANALYTICS_COMPARE_TIMEOUT": "21s"},
+			wantKey:   "ANALYTICS_COMPARE_TIMEOUT",
+		},
+		"watch plus default send exceeds 25s": {
+			overrides: map[string]string{"ANALYTICS_WATCH_TIMEOUT": "21s"},
+			wantKey:   "ANALYTICS_WATCH_TIMEOUT",
+		},
+		"default compare plus send exceeds 25s": {
+			overrides: map[string]string{"TELEGRAM_SEND_TIMEOUT": "6s"},
+			wantKey:   "TELEGRAM_SEND_TIMEOUT",
+		},
+	}
+	for name, tt := range overBudget {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load(tt.overrides)
+			if err == nil {
+				t.Fatalf("Load() accepted combined timeouts over 25s: %+v", cfg)
+			}
+			if !strings.Contains(err.Error(), tt.wantKey) || !strings.Contains(err.Error(), "TELEGRAM_SEND_TIMEOUT") {
+				t.Errorf("error %q should name %s and TELEGRAM_SEND_TIMEOUT", err, tt.wantKey)
+			}
+		})
 	}
 }

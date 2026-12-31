@@ -502,7 +502,7 @@ resource "google_cloud_run_v2_service" "telegram_bot" {
 
   template {
     service_account                  = var.telegram_bot_sa_email
-    timeout                          = "30s" # 20s API call + 5s reply (R-004)
+    timeout                          = "35s" # cold start + 20s API call + 5s reply (R-004)
     max_instance_request_concurrency = 8
 
     scaling {

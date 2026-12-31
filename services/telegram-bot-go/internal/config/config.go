@@ -31,10 +31,13 @@ type Config struct {
 const (
 	insecureURLVariable = "ALLOW_INSECURE_ANALYTICS_URL"
 	minSecretLength     = 32
+	maxCombinedTimeout  = 25 * time.Second
 )
 
 var (
+	botTokenPattern      = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
 	webhookSecretPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	operatorTokenPattern = regexp.MustCompile(`^[\x21-\x7E]+$`)
 	chatIDPattern        = regexp.MustCompile(`^-?[0-9]{1,20}$`)
 )
 
@@ -59,8 +62,20 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		DedupTTL:         p.durationInRange("DEDUP_TTL", 15*time.Minute, time.Minute, 24*time.Hour),
 		DedupMaxEntries:  p.positiveInt("DEDUP_MAX_ENTRIES", 1000, 10000),
 	}
+	if cfg.BotToken != "" && !botTokenPattern.MatchString(cfg.BotToken) {
+		p.fail("TELEGRAM_BOT_TOKEN must match <digits>:<token> with only letters, digits, _ and -")
+	}
 	if cfg.WebhookSecret != "" && !webhookSecretPattern.MatchString(cfg.WebhookSecret) {
 		p.fail("TELEGRAM_WEBHOOK_SECRET may only contain letters, digits, _ and -")
+	}
+	if cfg.OperatorAPIToken != "" && !operatorTokenPattern.MatchString(cfg.OperatorAPIToken) {
+		p.fail("OPERATOR_API_TOKEN must contain only printable ASCII characters without whitespace")
+	}
+	if cfg.CompareTimeout+cfg.SendTimeout > maxCombinedTimeout {
+		p.fail("ANALYTICS_COMPARE_TIMEOUT plus TELEGRAM_SEND_TIMEOUT must not exceed 25s")
+	}
+	if cfg.WatchTimeout+cfg.SendTimeout > maxCombinedTimeout {
+		p.fail("ANALYTICS_WATCH_TIMEOUT plus TELEGRAM_SEND_TIMEOUT must not exceed 25s")
 	}
 	if len(p.errs) > 0 {
 		return Config{}, fmt.Errorf("invalid telegram bot configuration: %w", errors.Join(p.errs...))

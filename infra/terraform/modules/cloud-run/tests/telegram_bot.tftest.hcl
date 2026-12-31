@@ -56,8 +56,8 @@ run "scales_to_zero_on_one_small_instance" {
   }
 
   assert {
-    condition     = google_cloud_run_v2_service.telegram_bot.template[0].timeout == "30s"
-    error_message = "telegram-bot-go must use a 30s request timeout."
+    condition     = google_cloud_run_v2_service.telegram_bot.template[0].timeout == "35s"
+    error_message = "telegram-bot-go must use a 35s request timeout (cold start + 20s API + 5s reply)."
   }
 
   assert {

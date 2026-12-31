@@ -153,7 +153,7 @@ A configuração, os ajustes e a triagem estão no
 | --- | --- | --- | --- |
 | Cloud Run `collector-go` | min 0, max 2, concurrency 8, timeout 630s, 256Mi, 1 vCPU | 120 execuções/mês × ~30s + buscas sob demanda em cache miss | $0,00 (free tier) |
 | Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU (2 durante a partida, `startup_cpu_boost`) | ~2.500–5.000 requisições/mês (inclui o polling do n8n depois de cada coleta e os comandos `/price`); o boost na partida soma no máximo ~16.000 vCPU-s | $0,00 (free tier) |
-| Cloud Run `telegram-bot-go` | min 0, max 1, concurrency 8, `cpu_idle = true`, 256Mi, 1 vCPU, timeout 30s | só os comandos do dono | $0,00 (free tier) |
+| Cloud Run `telegram-bot-go` | min 0, max 1, concurrency 8, `cpu_idle = true`, 256Mi, 1 vCPU, timeout 35s | só os comandos do dono | $0,00 (free tier) |
 | Cloud Run `n8n` | min 0, max 1, `cpu_idle = true`, 1Gi, 1 vCPU, timeout 360s | 120 execuções de despacho/mês (cada uma com cold start), ~15.000 vCPU-s | $0,00 (free tier) |
 | Cloud Scheduler | 2 jobs (`0 */6 * * *` coleta, `15 */6 * * *` despacho do n8n) | 2 jobs | $0,00 (3 jobs grátis) |
 | Pub/Sub | tópico + DLQ + assinatura pull da DLQ | < 100 MB/mês | $0,00 (10 GB grátis) |

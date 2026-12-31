@@ -149,7 +149,7 @@ Setup, tuning and triage are in the
 | --- | --- | --- | --- |
 | Cloud Run `collector-go` | min 0, max 2, concurrency 8, timeout 630s, 256Mi, 1 vCPU | 120 runs/month × ~30s + on-demand searches on cache misses | $0.00 (free tier) |
 | Cloud Run `analytics-py` | min 0, max 5, 512Mi, 1 vCPU (2 while starting, `startup_cpu_boost`) | ~2,500–5,000 requests/month (includes the n8n polling after each collection and `/price` commands); the startup boost adds at most ~16,000 vCPU-s | $0.00 (free tier) |
-| Cloud Run `telegram-bot-go` | min 0, max 1, concurrency 8, `cpu_idle = true`, 256Mi, 1 vCPU, timeout 30s | the owner's commands only | $0.00 (free tier) |
+| Cloud Run `telegram-bot-go` | min 0, max 1, concurrency 8, `cpu_idle = true`, 256Mi, 1 vCPU, timeout 35s | the owner's commands only | $0.00 (free tier) |
 | Cloud Run `n8n` | min 0, max 1, `cpu_idle = true`, 1Gi, 1 vCPU, timeout 360s | 120 dispatch runs/month (each a cold start), ~15,000 vCPU-s | $0.00 (free tier) |
 | Cloud Scheduler | 2 jobs (`0 */6 * * *` collection, `15 */6 * * *` n8n dispatch) | 2 jobs | $0.00 (3 free jobs) |
 | Pub/Sub | topic + DLQ + DLQ pull subscription | < 100 MB/month | $0.00 (10 GB free) |
