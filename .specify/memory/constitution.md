@@ -1,15 +1,23 @@
 <!--
 Sync Impact Report
-- Version change: 1.2.0 → 1.2.1
+- Version change: 1.2.1 → 2.0.0
+- Rationale: Production telemetry (2026-12-28 to 2026-12-31) established that n8n Cloud Run cold starts take a median of 105.5 s (n=25, range 41.6–127.3 s; gen1 74.8 s, gen2 66.3 s with >160 s spikes), structurally breaching Feature 003 SC-002 (interactive `/price` reply within 30 s from zero instances) and exceeding Telegram's ~60 s webhook retry window. By contrast, Go (`collector-go`) cold-starts in a median of 1.3 s (max 5.8 s) and `/api/v1/prices/compare` answers in a median of 2.7 s (max 13.4 s). Moving interactive Telegram commands into a dedicated Go Cloud Run service (`services/telegram-bot-go/`) achieves ~5–20 s cold-start replies while keeping n8n focused exclusively on asynchronous 6-hourly alert dispatching (`deal-alert-dispatcher.json`).
 - Modified principles:
-  - I. Polyglot Architecture & Asynchronous Decoupling (updated SQLAlchemy minimum version floor from 2.0 to 2.1+ to align with validated production runtime 2.1.9, match the Go 1.23+ / Python 3.12+ floor convention, and enable migration from deprecated Select.distinct(*expr) to sqlalchemy.dialects.postgresql.distinct_on)
+  - I. Polyglot Architecture & Asynchronous Decoupling (MAJOR: moved owner-restricted interactive Telegram command workflows out of n8n into a dedicated Go service `services/telegram-bot-go/`; authorized bounded synchronous HTTP calls from `telegram-bot-go` to `analytics-py` public/operator REST endpoints `GET /api/v1/prices/compare` and `POST /api/v1/catalog/watch` while keeping `collector-go` -> `analytics-py` synchronous HTTP strictly prohibited)
+  - IV. Security & DevSecOps (specified two-layer defense-in-depth authentication and fail-closed startup validation for `services/telegram-bot-go/` public webhook)
+  - V. Quality, Observability & Maintainability (explicitly codified the 85% Go statement coverage floor alongside Python across all Go service modules)
 - Modified sections:
-  - Technology Stack & Repository Boundaries (updated async SQLAlchemy 2.0 to async SQLAlchemy 2.1+ under services/analytics-py/)
+  - Technology Stack & Repository Boundaries (added `services/telegram-bot-go/`; narrowed `workflows/n8n/` to alert orchestration and outbound notifications)
+  - Development Workflow & Quality Gates (updated Go verification commands to cover both `services/collector-go/` and `services/telegram-bot-go/` with >= 85% coverage)
 - Added sections: None
 - Removed sections: None
-- Impact: None on running services, database schema, data integrity, or Terraform state (analytics-py already runs SQLAlchemy 2.1.9 in production since PR #8)
-- Follow-up TODOs:
-  - Builder follow-up PR to set sqlalchemy[asyncio]>=2.1,<2.2 in services/analytics-py/pyproject.toml, replace the 2 deprecated Select.distinct(col) calls with sqlalchemy.dialects.postgresql.distinct_on, and update Builder-owned docs/docstrings (CLAUDE.md, docs/architecture*.md, and 3 docstrings). Historical specs 001 and 002 remain unchanged as point-in-time records.
+- Impact on existing services & Terraform state:
+  - No breaking change to `collector-go`, `analytics-py`, Pub/Sub topology, or Neon database schema.
+  - Adds a new scale-to-zero Cloud Run service (`telegram-bot-go`), service account (`sa-telegram-bot`), and 2 Secret Manager secrets (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, ~US$ 0.06/month above the 6 free active versions) in `infra/terraform/`.
+  - `workflows/n8n/telegram-command-bot.json` is retired from the repository in Feature 005; production cutover and instant rollback happen via Telegram Bot API `setWebhook`.
+- Migration steps:
+  - Dedicated amendment PR updating `.specify/memory/constitution.md` and `GEMINI.md`.
+  - Feature 005 (`005-telegram-bot-go`) implements `services/telegram-bot-go/`, Terraform resources, CI/CodeQL/Dependabot/`deploy.yml` updates, removes `workflows/n8n/telegram-command-bot.json`, updates bilingual docs, and cuts over production via `setWebhook` (deactivating the legacy n8n bot workflow and deleting `spawnops_telegram_dedup` only after live verification).
 -->
 
 # SpawnOps Constitution
@@ -21,14 +29,16 @@ Sync Impact Report
 SpawnOps MUST enforce strict language, runtime, and communication boundaries across its monorepo so that each workload runs on the runtime best suited to its operational profile without tight coupling:
 
 - **Concurrent HTTP Collection & Search (Go 1.23+)**: All external HTTP scraping, scheduled price collection, and on-demand multi-store catalog search MUST be implemented exclusively in Go 1.23+ under `services/collector-go/`. Collectors MUST use bounded worker pools, per-domain rate limiters, per-host timeouts, and exponential backoff with jitter for transient failures.
+- **Interactive Telegram Command Bot (Go 1.23+)**: All owner-restricted interactive Telegram command webhook handling (`/price`, `/preco`, `/watch`) MUST be implemented in Go 1.23+ under `services/telegram-bot-go/` as an independent Go module (never a root `go.mod`). The bot service MUST remain stateless across cold starts (aside from bounded in-memory deduplication), MUST NOT scrape external storefronts directly, and MUST NOT access PostgreSQL, Cloud Pub/Sub, or Cloud Storage directly.
 - **Analytical Domain, Persistence & REST API (Python 3.12+)**: All analytical domain logic, relational persistence, database schema migrations, comparison caching, and public/internal REST APIs MUST be implemented exclusively in Python 3.12+ under `services/analytics-py/` using FastAPI, Pydantic v2, asynchronous SQLAlchemy 2.1+, and Alembic.
-- **Asynchronous Event-Driven Ingestion & Bounded Synchronous Search Exception**:
+- **Asynchronous Event-Driven Ingestion & Bounded Synchronous Exceptions**:
   - All scheduled price collection, price-snapshot ingestion, and alert-triggering communication between `services/collector-go/` and `services/analytics-py/` MUST occur exclusively asynchronously through Google Cloud Pub/Sub using the `raw-game-prices` topic paired with the `raw-game-prices-dlq` dead-letter topic.
   - `collector-go` MUST NEVER call `analytics-py` synchronously over HTTP.
-  - **Narrow Read-Only Search Exception**: `analytics-py` MAY issue a bounded, read-only synchronous HTTP query to `collector-go` (`GET /internal/v1/search`) exclusively on cache miss for on-demand multi-store price comparison, provided all of the following guardrails are enforced: (1) authenticated service-to-service Cloud Run IAM/OIDC invocation (`roles/run.invoker`), (2) strict per-storefront timeout (<= 4 seconds) with graceful partial-result degradation on timeout or rate throttling, (3) short-TTL comparison caching (20 minutes) paired with per-caller rate limiting on the public comparison surface, and (4) zero state mutation or Pub/Sub ingestion side effects during search. All other direct synchronous HTTP coupling between `collector-go` and `analytics-py` remains strictly PROHIBITED.
-- **Decoupled Triggers, Orchestration & Notifications**: Periodic collection triggers MUST be managed by GCP Cloud Scheduler, while multi-step alert orchestration, outbound user notifications (Discord and Telegram), and owner-restricted interactive Telegram command workflows MUST be decoupled into n8n workflows versioned as declarative JSON files under `workflows/n8n/`.
+  - **Narrow Read-Only Search Exception (`analytics-py` → `collector-go`)**: `analytics-py` MAY issue a bounded, read-only synchronous HTTP query to `collector-go` (`GET /internal/v1/search`) exclusively on cache miss for on-demand multi-store price comparison, provided all of the following guardrails are enforced: (1) authenticated service-to-service Cloud Run IAM/OIDC invocation (`roles/run.invoker`), (2) strict per-storefront timeout (<= 4 seconds) with graceful partial-result degradation on timeout or rate throttling, (3) short-TTL comparison caching (20 minutes) paired with per-caller rate limiting on the public comparison surface, and (4) zero state mutation or Pub/Sub ingestion side effects during search. All other direct synchronous HTTP coupling between `collector-go` and `analytics-py` remains strictly PROHIBITED.
+  - **Interactive Bot API Exception (`telegram-bot-go` → `analytics-py`)**: `services/telegram-bot-go/` MAY issue bounded synchronous HTTP requests exclusively to the documented REST API surface of `services/analytics-py/` (`GET /api/v1/prices/compare` and `POST /api/v1/catalog/watch`), provided all of the following guardrails are enforced: (1) operator writes authenticate via `OPERATOR_API_TOKEN` retrieved from GCP Secret Manager, (2) strict per-request HTTP timeouts keep end-to-end interactive latency within the 30-second cold-start SLA with sanitized user-facing errors and zero internal retries, (3) public rate limiting on `/api/v1/prices/compare` remains enforced without bypass, and (4) `telegram-bot-go` NEVER calls `collector-go`, external storefronts, PostgreSQL, Pub/Sub, or GCS directly.
+- **Decoupled Triggers, Orchestration & Notifications**: Periodic collection and alert-dispatch triggers MUST be managed by GCP Cloud Scheduler, while multi-step alert orchestration and outbound user notifications (Discord and Telegram) MUST be decoupled into n8n workflows versioned as declarative JSON files under `workflows/n8n/`.
 
-**Rationale**: Isolating high-concurrency I/O in Go, rich domain modeling and schema evolution in Python, and event buffering in Pub/Sub prevents cascading failures and enables independent scaling. Allowing a single, strictly bounded, IAM-authenticated read-only search path on comparison cache miss delivers low-latency interactive multi-store comparison without compromising the asynchronous durability of scheduled price ingestion or alert pipelines.
+**Rationale**: Isolating high-concurrency storefront I/O in `collector-go`, low-latency scale-to-zero interactive Telegram webhook handling in `telegram-bot-go`, rich analytical domain modeling and schema evolution in `analytics-py`, event buffering in Pub/Sub, and 6-hourly multi-channel alert dispatch in `n8n` matches each workload to the runtime that satisfies its latency and cost constraints without compromising asynchronous ingestion durability.
 
 ### II. Data Contract & Financial Integrity (NON-NEGOTIABLE)
 
@@ -53,20 +63,20 @@ SpawnOps MUST operate as a cost-disciplined, 100% serverless architecture anchor
 Security controls MUST be built into CI/CD, infrastructure, and runtime service boundaries by default:
 
 - **Zero Static Credentials**: Hardcoded credentials, API tokens, and static Service Account JSON keys are strictly PROHIBITED in source code, configuration files, containers, and CI secrets. CI/CD authentication to GCP MUST use GitHub Actions with Workload Identity Federation (WIF), and runtime secrets MUST be retrieved exclusively from GCP Secret Manager.
-- **Authenticated Internal Endpoints & Strict Validation**: Internal Cloud Run endpoints receiving Pub/Sub Push deliveries MUST validate Google-signed OIDC tokens (verifying signature, issuer, audience, and authorized service account). Internal Cloud Run endpoints invoked service-to-service (including `collector-go` collection and on-demand search endpoints) MUST require Cloud Run IAM / Google-signed OIDC authentication (`roles/run.invoker`). Public endpoints capable of triggering live upstream storefront lookups MUST enforce per-caller rate limiting alongside short-TTL caching. All incoming payloads and business rules MUST be enforced via strict schema validation before any state mutation.
+- **Authenticated Endpoints & Strict Validation**: Internal Cloud Run endpoints receiving Pub/Sub Push deliveries MUST validate Google-signed OIDC tokens (verifying signature, issuer, audience, and authorized service account). Internal Cloud Run endpoints invoked service-to-service (including `collector-go` collection and on-demand search endpoints) MUST require Cloud Run IAM / Google-signed OIDC authentication (`roles/run.invoker`). Public endpoints capable of triggering live upstream storefront lookups MUST enforce per-caller rate limiting alongside short-TTL caching. Public Telegram webhook endpoints (`services/telegram-bot-go/`) MUST authenticate every request in constant time against Telegram's `X-Telegram-Bot-Api-Secret-Token` header backed by Secret Manager (`TELEGRAM_WEBHOOK_SECRET`), MUST enforce a strict numeric owner chat ID gate before any downstream API call or reply, and MUST fail closed at startup if required credentials or owner configuration are missing or malformed. All incoming payloads and business rules MUST be enforced via strict schema validation before any state mutation.
 
-**Rationale**: Keyless WIF authentication, OIDC/IAM-verified internal endpoints, and per-caller rate limiting eliminate long-lived credential leakage vectors, prevent unauthorized event injection, and protect upstream storefronts and serverless quotas from abuse.
+**Rationale**: Keyless WIF authentication, OIDC/IAM-verified internal endpoints, constant-time webhook secret verification paired with an owner chat gate, and per-caller rate limiting eliminate long-lived credential leakage vectors, prevent unauthorized event injection or command execution, and protect upstream storefronts and serverless quotas from abuse.
 
 ### V. Quality, Observability & Maintainability (NON-NEGOTIABLE)
 
 Every change MUST meet automated verification, observability, licensing, and documentation standards prior to merge:
 
-- **Mandatory TDD & Automated Coverage**: Test-Driven Development (TDD) is mandatory for every new feature and bug fix. Go services MUST pass `go test -race ./...`, and Python services MUST pass `pytest` with a minimum test coverage of 85%.
-- **Mandatory Static & Security Gates**: Before any commit or merge, all static analysis and security gates MUST pass with zero errors: `go vet` and `golangci-lint` for Go; `Ruff` and `mypy --strict` for Python; and `govulncheck ./...`, `pip-audit`, `gitleaks`, and `Trivy` in CI pipelines.
-- **Structured JSON Logging & Correlation**: All services MUST emit structured JSON logs (`log/slog` in Go and `structlog` in Python) and MUST propagate both `trace_id` and `event_id` on every log entry across service boundaries.
+- **Mandatory TDD & Automated Coverage**: Test-Driven Development (TDD) is mandatory for every new feature and bug fix. Every Go service module (`services/collector-go/` and `services/telegram-bot-go/`) MUST pass `go test -race ./...` with a minimum statement coverage of 85%, and Python services MUST pass `pytest` with a minimum test coverage of 85%.
+- **Mandatory Static & Security Gates**: Before any commit or merge, all static analysis and security gates MUST pass with zero errors: `go vet` and `golangci-lint` for every Go module; `Ruff` and `mypy --strict` for Python; and `govulncheck ./...`, `pip-audit`, `gitleaks`, and `Trivy` in CI pipelines.
+- **Structured JSON Logging & Correlation**: All services MUST emit structured JSON logs (`log/slog` in Go and `structlog` in Python) and MUST propagate `trace_id` (and `event_id` on price-event flows) across service boundaries without logging secrets, tokens, or raw webhook headers.
 - **Open-Source Licensing & Bilingual Documentation**: The repository MUST be licensed under the Apache License 2.0, and user-facing and architectural documentation MUST be maintained bilingually in Portuguese (PT-BR) and English (EN).
 
-**Rationale**: Automated race detection, strict static typing, language-specific and supply-chain vulnerability scanning, and end-to-end correlated JSON logs catch defects early and make asynchronous distributed flows debuggable in production.
+**Rationale**: Automated race detection, strict static typing, language-specific and supply-chain vulnerability scanning, and end-to-end correlated JSON logs catch defects early and make distributed flows debuggable in production.
 
 ### VI. Code & Communication Language (NON-NEGOTIABLE)
 
@@ -83,9 +93,10 @@ SpawnOps MUST maintain strict linguistic consistency across technical artifacts,
 The SpawnOps monorepo MUST adhere to the following canonical layout and stack constraints:
 
 - `services/collector-go/`: Go 1.23+ concurrent HTTP collector and search service (worker pools, per-domain rate limiting, exponential backoff, `log/slog` JSON logs, Pub/Sub publisher, IAM/OIDC-authenticated read-only on-demand multi-store search).
+- `services/telegram-bot-go/`: Go 1.23+ scale-to-zero interactive Telegram command bot service (independent Go module, constant-time `X-Telegram-Bot-Api-Secret-Token` validation, numeric owner chat ID gate, bounded in-memory `update_id` deduplication, integer-cent HTML-escaped replies, `log/slog` JSON logs, bounded synchronous HTTP client to `analytics-py`).
 - `services/analytics-py/`: Python 3.12+ analytics domain and REST API (FastAPI, Pydantic v2, async SQLAlchemy 2.1+, Alembic migrations, serverless PostgreSQL such as Neon, `structlog` JSON logs, OIDC-protected Pub/Sub Push consumer, short-TTL comparison cache).
-- `workflows/n8n/`: Declarative n8n workflow JSON definitions for multi-step alert orchestration, outbound Discord/Telegram notifications, and owner-restricted interactive Telegram commands.
-- `infra/terraform/`: Terraform modules and environment configurations for all GCP serverless resources (Cloud Run `min-instances=0`, Cloud Scheduler for periodic collection triggers, Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`, Artifact Registry retention policies, Secret Manager, WIF, and least-privilege IAM).
+- `workflows/n8n/`: Declarative n8n workflow JSON definitions for multi-step alert orchestration and outbound Discord/Telegram notifications (`deal-alert-dispatcher.json`).
+- `infra/terraform/`: Terraform modules and environment configurations for all GCP serverless resources (Cloud Run `min-instances=0`, Cloud Scheduler for periodic collection and alert-dispatch triggers, Pub/Sub `raw-game-prices` + `raw-game-prices-dlq`, Artifact Registry retention policies, Secret Manager, WIF, Cloud Monitoring, and least-privilege IAM).
 - **Licensing & Docs**: Root `LICENSE` MUST contain Apache 2.0; root public documentation MUST maintain `README.md` (EN) and `README.pt-BR.md` (PT-BR) in parity.
 
 ## Development Workflow & Quality Gates
@@ -94,7 +105,7 @@ All feature development, pull requests, and CI pipelines MUST enforce the follow
 
 1. **Test-First Implementation**: Write failing unit/integration tests covering the contract and edge cases (including integer-cent arithmetic, ISO 4217 currency isolation, and `event_id` idempotency) before implementing production code.
 2. **Local Pre-Commit Verification**:
-   - Go (`services/collector-go/`): `go vet ./...`, `golangci-lint run`, and `go test -race ./...`.
+   - Go (`services/collector-go/` and `services/telegram-bot-go/`): `go vet ./...`, `golangci-lint run`, and `go test -race ./...` (minimum 85% statement coverage).
    - Python (`services/analytics-py/`): `ruff check .`, `ruff format --check .`, `mypy --strict`, and `pytest --cov --cov-fail-under=85`.
    - Terraform (`infra/terraform/`): `terraform fmt -check` and `terraform validate`.
 3. **CI DevSecOps Pipeline (GitHub Actions + WIF)**:
@@ -113,4 +124,4 @@ This constitution supersedes all informal practices, ad-hoc scripts, and conveni
   - `MINOR`: Addition of a new principle/section or material expansion of governance requirements.
   - `PATCH`: Clarifications, wording improvements, or non-semantic refinements.
 
-**Version**: 1.2.1 | **Ratified**: 2026-11-22 | **Last Amended**: 2026-12-29
+**Version**: 2.0.0 | **Ratified**: 2026-11-22 | **Last Amended**: 2026-12-31
