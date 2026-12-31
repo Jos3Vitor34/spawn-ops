@@ -244,6 +244,7 @@ real collection through the Pub/Sub emulator and run the quality gates, follow
 | [Local development](docs/local-development.md) | Environment, running the services, quality gates |
 | [n8n workflow](docs/n8n.md) | n8n on Cloud Run, the alert dispatcher and its smoke test |
 | [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification, alert setup and triage, Telegram webhook registration |
+| [Changelog](CHANGELOG.md) | What each release added, changed and fixed |
 | [Contributing](CONTRIBUTING.md) | How to report a bug, propose a change and open a pull request |
 | [Security policy](SECURITY.md) | How to report a vulnerability |
 
