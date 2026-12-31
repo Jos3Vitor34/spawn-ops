@@ -39,14 +39,14 @@ terraform -chdir=environments/prod validate
 
 ## 2. Production Bootstrap (Terraform-First, Before First Deploy)
 
-1. Add `telegram_owner_chat_id = "<your_numeric_chat_id>"` to your gitignored `infra/terraform/environments/prod/telegram.auto.tfvars` (or existing gitignored `*.auto.tfvars`). Never commit this file.
+1. Add `telegram_owner_chat_id = "<your_private_numeric_chat_id>"` to your gitignored `infra/terraform/environments/prod/telegram.auto.tfvars` (or existing gitignored `*.auto.tfvars`). Use your **private** Telegram chat ID (in a group chat, any member could issue `/price` or `/watch`). Never commit this file.
 2. Create the new secret shells and `sa-telegram-bot` IAM bindings first:
    ```bash
    terraform -chdir=infra/terraform/environments/prod apply \
      -target=module.storage_secrets \
      -target=module.iam_wif
    ```
-3. Populate the two new Secret Manager secrets out-of-band (generate a fresh 48-char `[A-Za-z0-9_-]` webhook secret, or reuse the existing one without trailing newlines):
+3. Populate the two new Secret Manager secrets out-of-band (generate a fresh 48-char `[A-Za-z0-9_-]` webhook secret, or reuse the existing one without trailing newlines; if you ever rotate or replace a version, destroy superseded versions with `gcloud secrets versions destroy <N> --secret=<NAME>` so only the 7 active versions remain billed):
    ```bash
    printf '%s' '<YOUR_TELEGRAM_BOT_TOKEN>' | gcloud secrets versions add TELEGRAM_BOT_TOKEN --data-file=-
    printf '%s' '<YOUR_32_PLUS_CHAR_WEBHOOK_SECRET>' | gcloud secrets versions add TELEGRAM_WEBHOOK_SECRET --data-file=-

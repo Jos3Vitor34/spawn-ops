@@ -2,7 +2,7 @@
 
 **Feature**: `005-telegram-bot-go` | **Date**: 2026-12-31 | **Constitution**: `v2.0.0`
 
-**Service**: `services/telegram-bot-go/` (`telegram-bot-go` on Cloud Run: `min_instance_count = 0`, `max_instance_count = 1`, `max_instance_request_concurrency = 8`, `cpu_idle = true`, `timeout = 30s`, `memory = 256Mi`, `ingress = INGRESS_TRAFFIC_ALL`, `allUsers` invoker).
+**Service**: `services/telegram-bot-go/` (`telegram-bot-go` on Cloud Run: `min_instance_count = 0`, `max_instance_count = 1`, `max_instance_request_concurrency = 8`, `cpu_idle = true`, `timeout = 35s`, `memory = 256Mi`, `ingress = INGRESS_TRAFFIC_ALL`, `allUsers` invoker).
 
 ---
 
@@ -126,7 +126,7 @@ Example: /watch epic cyberpunk-2077 BRL 7500
 
 - Escape plain text strictly for Telegram HTML parse mode: `&` → `&amp;`, `<` → `&lt;`, `>` → `&gt;`.
 - Truncate plain text cleanly before escaping (target `<= 4000` runes with trailing `…` if truncated) and verify the HTML-escaped string does not exceed Telegram's `4096`-character limit (re-truncating on rune boundaries before escaping if heavy `&`/`<`/`>` expansion pushes it past `4096`, so no HTML entity is ever split).
-- Request: `POST https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage`, `Content-Type: application/json`, timeout `5s` (derived from server shutdown context so replies still deliver after an upstream `20s` timeout), redirects disabled, `1 MiB` response cap:
+- Request: `POST https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage`, `Content-Type: application/json`, timeout `5s` (derived from `context.WithoutCancel(r.Context())` so `trace_id` is preserved, replies still deliver after an upstream `20s` timeout, and `SIGTERM` does not cancel an in-flight command into returning a false HTTP `200`; `server.Shutdown` uses an `8s` grace period below Cloud Run's `10s` `SIGTERM` window so any command outlasting grace exits with a broken connection and is safely retried by Telegram on a new instance), redirects disabled, `1 MiB` response cap:
   ```json
   {
     "chat_id": 123456789,
@@ -144,14 +144,14 @@ Example: /watch epic cyberpunk-2077 BRL 7500
 | Environment Variable | Source in Cloud Run | Validation Rule | Default |
 | --- | --- | --- | --- |
 | `PORT` | Cloud Run runtime | Valid TCP port `1..65535` | `8080` |
-| `TELEGRAM_BOT_TOKEN` | Secret Manager (`latest`) | Required, non-empty, no leading/trailing whitespace | *(none)* |
+| `TELEGRAM_BOT_TOKEN` | Secret Manager (`latest`) | Required, matches `^[0-9]+:[A-Za-z0-9_-]+$` (no whitespace or URL-breaking characters) | *(none)* |
 | `TELEGRAM_WEBHOOK_SECRET` | Secret Manager (`latest`) | Required, length `>= 32`, `^[A-Za-z0-9_-]+$`, no whitespace | *(none)* |
-| `OPERATOR_API_TOKEN` | Secret Manager (`latest`) | Required, length `>= 32`, no leading/trailing whitespace | *(none)* |
-| `TELEGRAM_OWNER_CHAT_ID` | Terraform env (`*.auto.tfvars`) | Required, `^-?[0-9]{1,20}$`, valid `int64` | *(none)* |
-| `ANALYTICS_BASE_URL` | Terraform env (`analytics_uri`) | Required, valid `https://` URL with non-empty host (trailing `/` stripped); `http://` rejected unless `ALLOW_INSECURE_ANALYTICS_URL=true` (local dev/tests only, never in Terraform) | *(none)* |
+| `OPERATOR_API_TOKEN` | Secret Manager (`latest`) | Required, length `>= 32`, printable ASCII without whitespace (`^[\x21-\x7E]{32,}$`) | *(none)* |
+| `TELEGRAM_OWNER_CHAT_ID` | Terraform env (`*.auto.tfvars`) | Required, `^-?[0-9]{1,20}$`, valid non-zero `int64` (use your private chat ID; any member of a group chat could issue commands) | *(none)* |
+| `ANALYTICS_BASE_URL` | Terraform env (`analytics_uri`) | Required, valid `https://` URL with non-empty host (trailing `/` stripped); `http://` rejected unless `ALLOW_INSECURE_ANALYTICS_URL=true` (local dev/tests only, forbidden when `K_SERVICE` is set, never in Terraform) | *(none)* |
 | `ANALYTICS_COMPARE_TIMEOUT` | Optional env | Positive Go duration `1s..25s` | `20s` |
 | `ANALYTICS_WATCH_TIMEOUT` | Optional env | Positive Go duration `1s..25s` | `15s` |
-| `TELEGRAM_SEND_TIMEOUT` | Optional env | Positive Go duration `1s..15s` | `5s` |
+| `TELEGRAM_SEND_TIMEOUT` | Optional env | Positive Go duration `1s..15s`; combined budget MUST satisfy `max(ANALYTICS_COMPARE_TIMEOUT, ANALYTICS_WATCH_TIMEOUT) + TELEGRAM_SEND_TIMEOUT <= 25s` | `5s` |
 | `DEDUP_TTL` | Optional env | Positive Go duration `1m..24h` | `15m` |
 | `DEDUP_MAX_ENTRIES` | Optional env | Integer `1..10000` | `1000` |
 

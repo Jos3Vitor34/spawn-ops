@@ -47,7 +47,7 @@ This document records the architectural decisions, production telemetry rational
   2. Create a dedicated service account `sa-telegram-bot` in `infra/terraform/modules/iam-wif/main.tf` with `roles/secretmanager.secretAccessor` granted **strictly** on three secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, and the existing `OPERATOR_API_TOKEN`. Zero access to `NEON_DATABASE_URL`, `NEON_DIRECT_DATABASE_URL`, `N8N_*`, GCS, Pub/Sub, or `collector-go`.
   3. Grant `sa-github-deploy` `roles/iam.serviceAccountUser` on `sa-telegram-bot` and `roles/run.developer` on `telegram-bot-go` (mirroring `collector-go` and `analytics-py`).
   4. Configure `TELEGRAM_OWNER_CHAT_ID` as a validated Terraform variable (`var.telegram_owner_chat_id`, regex `^-?[0-9]{1,20}$`) supplied in a gitignored `infra/terraform/environments/prod/*.auto.tfvars` file (same pattern as `monitoring_alert_email` and `n8n_db_host`) and injected as a plain Cloud Run environment variable.
-  5. Enforce fail-closed startup validation in `services/telegram-bot-go/internal/config/`: refuse to start if any secret or config var is missing, has leading/trailing whitespace, `TELEGRAM_WEBHOOK_SECRET` is `< 32` chars or outside `[A-Za-z0-9_-]`, `OPERATOR_API_TOKEN` is `< 32` chars, `TELEGRAM_OWNER_CHAT_ID` is non-numeric, or `ANALYTICS_BASE_URL` is not a valid HTTPS URL (with an explicit dev-only allowance for `http://localhost` / `http://127.0.0.1` when `ALLOW_INSECURE_ANALYTICS_URL=true` or non-Cloud-Run local testing — wait: even cleaner, require `https://` unless `ALLOW_HTTP_ANALYTICS=true` defaulting to `false`, never set in Terraform!).
+  5. Enforce fail-closed startup validation in `services/telegram-bot-go/internal/config/`: refuse to start if any secret or config var is missing or malformed — `TELEGRAM_BOT_TOKEN` must match `^[0-9]+:[A-Za-z0-9_-]+$`, `TELEGRAM_WEBHOOK_SECRET` must be `>= 32` chars in `[A-Za-z0-9_-]`, `OPERATOR_API_TOKEN` must be `>= 32` printable ASCII chars without whitespace (`^[\x21-\x7E]{32,}$`), `TELEGRAM_OWNER_CHAT_ID` must be a non-zero 64-bit integer matching `^-?[0-9]{1,20}$`, `ANALYTICS_BASE_URL` must be a valid `https://` URL unless `ALLOW_INSECURE_ANALYTICS_URL=true` (default `false`, forbidden when `K_SERVICE` is set, never set in Terraform), and `max(ANALYTICS_COMPARE_TIMEOUT, ANALYTICS_WATCH_TIMEOUT) + TELEGRAM_SEND_TIMEOUT <= 25s`.
 - **Rationale**:
   - `TELEGRAM_OWNER_CHAT_ID` is an authorization identifier rather than a cryptographic secret (Layer 1 `TELEGRAM_WEBHOOK_SECRET` already authenticates the caller). Keeping it in `*.auto.tfvars` keeps personal IDs out of public git history and CI logs at **$0.00/month** instead of adding another Secret Manager version.
   - Dedicated `sa-telegram-bot` obeys Least Privilege IAM (Constitution Principle IV) and ensures compromise of `telegram-bot-go` cannot reach Neon, Pub/Sub, GCS, or `collector-go`.
@@ -57,16 +57,17 @@ This document records the architectural decisions, production telemetry rational
 ## R-004: End-to-End Timeout Budget (`<= 30 s` SLA) & Error Handling
 
 - **Decision**:
-  - Cloud Run request timeout: **`30s`** (matching `SC-001` / `003 SC-002`).
+  - Cloud Run request timeout: **`35s`** (`10 s` headroom above the `25 s` in-handler timeout cap so even a `5.8 s` Go cold start + `20 s` API timeout + `5 s` `sendMessage` completes without triggering a Cloud Run `504` / `5xx` alert, while keeping `SC-001` / `003 SC-002` `<= 30 s` for normal cold starts and staying well below Telegram's `~60 s` retry window).
   - `GET /api/v1/prices/compare`: **`20s`** timeout (`ANALYTICS_COMPARE_TIMEOUT=20s`), zero internal retries.
   - `POST /api/v1/catalog/watch`: **`15s`** timeout (`ANALYTICS_WATCH_TIMEOUT=15s`), zero internal retries.
-  - Telegram `sendMessage`: **`5s`** timeout (`TELEGRAM_SEND_TIMEOUT=5s`) using a fresh timeout context derived from the server shutdown context (decoupled from any expired upstream API timeout, while still respecting `SIGTERM`).
+  - Telegram `sendMessage`: **`5s`** timeout (`TELEGRAM_SEND_TIMEOUT=5s`) using a fresh timeout context derived from `context.WithoutCancel(r.Context())` (preserving `trace_id` and decoupling from client disconnect or upstream API timeout without canceling in-flight commands on `SIGTERM`). On `SIGTERM`, `server.Shutdown` waits up to `8s` (below Cloud Run's `10s` grace period): commands that finish inside `8s` deliver the reply and return `200`; commands that outlast `8s` exit with the process without writing `200`, so Telegram retries on a new instance instead of silently dropping the command.
+  - Startup config invariant: `max(ANALYTICS_COMPARE_TIMEOUT, ANALYTICS_WATCH_TIMEOUT) + TELEGRAM_SEND_TIMEOUT <= 25s`.
   - Synchronous execution under `cpu_idle = true`: `sendMessage` MUST finish before the HTTP handler writes HTTP `200 {"ok":true}`.
   - Every `analytics-py` HTTP client call disables automatic redirects (`CheckRedirect` returning `http.ErrUseLastResponse`), caps response reads at `1 MiB` (`io.LimitReader`), and propagates `trace_id` via `X-Cloud-Trace-Context`.
   - Every Telegram `sendMessage` error MUST sanitize/redact the request URL so `https://api.telegram.org/bot<TOKEN>/sendMessage` NEVER appears in structured logs or error returns.
 - **Rationale**:
-  - Worst-case cold start breakdown: `telegram-bot-go` boot (`~1.3–5.8 s`) + `/prices/compare` (`~2.7–13.4 s`, capped at `20 s`) + `sendMessage` (`~0.3–1 s`, capped at `5 s`) = **`~5–20 s`** typical, **`<= 25 s`** in-handler worst case (safely under Cloud Run's `30 s` timeout and Telegram's `~60 s` retry window).
-  - Reserving `5 s` for `sendMessage` after a `20 s` API timeout ensures the owner receives an explicit timeout message instead of silent silence.
+  - Cold start breakdown: `telegram-bot-go` boot (`~1.3–5.8 s`) + `/prices/compare` (`~2.7–13.4 s`, capped at `20 s`) + `sendMessage` (`~0.3–1 s`, capped at `5 s`) = **`~5–20 s`** typical (meeting `SC-001 <= 30 s`), **`<= 30.8 s`** absolute worst case (safely inside Cloud Run's `35 s` timeout and Telegram's `~60 s` retry window).
+  - Reserving `5 s` for `sendMessage` after a `20 s` API timeout ensures the owner receives an explicit timeout message instead of silent silence or a Cloud Run `504`.
 
 ---
 
@@ -103,10 +104,10 @@ This document records the architectural decisions, production telemetry rational
   - Maintain **two independent Go modules**: `services/collector-go/go.mod` and `services/telegram-bot-go/go.mod` (still **never** a root `go.mod`). Both use `go 1.26.0` minimum directive and build/test with Go `1.27` in CI/Dockerfile/CodeQL.
   - Mirror `services/collector-go/.golangci.yml` into `services/telegram-bot-go/.golangci.yml` (updating `goimports.local-prefixes` to `github.com/Jos3Vitor34/spawn-ops/services/telegram-bot-go`) so `forbidigo` enforces zero floats and JSON-only `slog` logging across both Go services, keeping CodeQL's `go/log-injection` exclusion valid alongside `TestRequestDataCannotForgeLogEntries`.
   - Update `.github/workflows/ci.yml` to run the full Go quality gate (`go mod verify`, `go vet`, `golangci-lint`, `go test -race` with `GO_COVERAGE_MIN=85`, `govulncheck`) on both modules via matrix or parallel jobs required by `ci-success`.
-  - Update `.github/workflows/codeql.yml` to cache both `go.sum` files and build both `services/collector-go` and `services/telegram-bot-go`.
+  - Update `.github/workflows/codeql.yml` to cache `services/*/go.*` (covering `collector-go`'s `go.mod`/`go.sum` and zero-dependency `telegram-bot-go`'s `go.mod`) and build both `services/collector-go` and `services/telegram-bot-go`.
   - Update `.github/dependabot.yml` with monthly `gomod` and `docker` entries for `/services/telegram-bot-go`.
   - Update `.github/workflows/deploy.yml` to build, `trivy image` scan (`HIGH,CRITICAL`), push, deploy (`--min-instances 0 --max-instances 1 --concurrency 8`), verify scale-to-zero, and `/health` smoke-check `telegram-bot-go`.
-  - Add `module.cloud_run.telegram_bot_service_name` to `module.monitoring.cloud_run_service_names` in `infra/terraform/environments/prod/main.tf` — the existing `cloud_run_5xx` alert policy and 15-tile dashboard dynamically iterate over `var.cloud_run_service_names`, giving `telegram-bot-go` automatic `5xx` alerting and dashboard panels at **$0.00/month** extra monitoring cost.
+  - Add `module.cloud_run.telegram_bot_service_name` to `module.monitoring.cloud_run_service_names` in `infra/terraform/environments/prod/main.tf` — the existing `cloud_run_5xx` alert policy and 15-tile dashboard dynamically iterate over `var.cloud_run_service_names`, giving `telegram-bot-go` automatic `5xx` alerting and dashboard panels at **$0.00/month** today (raising the post-`2027-09-01` alerting upper bound by `~$0.04–0.05/month`, from `~$1.70` to `~$1.75/month`, for the 8th evaluated time series).
 
 ---
 
@@ -114,9 +115,9 @@ This document records the architectural decisions, production telemetry rational
 
 | Component | Feature 005 Change | Marginal Monthly Cost |
 | --- | --- | --- |
-| Cloud Run (`telegram-bot-go`) | `min=0, max=1, conc=8, 1 vCPU, 256Mi, cpu_idle=true, timeout=30s` | `$0.00` (owner-only traffic, well within 2M req & 180k vCPU-s free tier) |
-| Artifact Registry | 3rd image (`telegram-bot-go`), `keep-latest-3` policy already applies per package (~8–12 MB distroless binary) | `$0.00` (total repo storage well under 0.5 GB free tier) |
-| Secret Manager | +2 active secret versions (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`; 5 → 7 total; 6 free/month) | `~$0.06/month` (`1 × $0.06`) |
-| Cloud Monitoring | Added to existing `cloud_run_5xx` policy & dashboard (no new alert policy, no custom metrics) | `$0.00` (free system metrics; same 4 policies post-`2027-09-01`) |
+| Cloud Run (`telegram-bot-go`) | `min=0, max=1, conc=8, 1 vCPU, 256Mi, cpu_idle=true, timeout=35s` | `$0.00` (owner-only traffic, well within 2M req & 180k vCPU-s free tier) |
+| Artifact Registry | 3rd custom image (`telegram-bot-go`), `keep-latest-3` policy already applies per package (~8–12 MB distroless binary) | `$0.00` (total repo storage well under 0.5 GB free tier) |
+| Secret Manager | +2 active secret versions (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`; target 5 → 7 active total; 6 free/month). Destroy old versions after rotations (`gcloud secrets versions destroy`) so disabled/superseded versions do not keep billing at `$0.06/version/month`. | `~$0.06/month` (`1 × $0.06` when old versions are cleaned up) |
+| Cloud Monitoring | Added to existing `cloud_run_5xx` policy & dashboard (no new alert policy, no custom metrics; evaluated time-series ceiling 7 → 8) | `$0.00` today; `+$0.04–0.05/month` on the post-`2027-09-01` alerting ceiling (total alerting ceiling `~$1.70` → `~$1.75/month`) |
 | Neon Serverless PG | Zero new connections; legacy `spawnops_telegram_dedup` Data Table removed after cutover | `$0.00` (slight reduction in n8n DB wakeups) |
-| **Total Marginal Cost** | **100% Scale-to-Zero Serverless** | **`~$0.06/month` (total stack remains strictly `< US$ 10.00/month`)** |
+| **Total Marginal Cost** | **100% Scale-to-Zero Serverless** | **`~$0.06/month` today (`~$0.10–0.11/month` post-`2027-09-01`); total stack stays strictly `< US$ 10.00/month`** |

@@ -20,14 +20,14 @@ Provision all GCP resources declaratively in `infra/terraform/` (2 new Secret Ma
 
 **Testing**: Mandatory TDD (`go test -race -count=1 -covermode=atomic ./...` with `>= 85%` statement coverage, `go vet ./...`, `golangci-lint run`, `govulncheck ./...`); offline Terraform unit tests (`terraform test` with `mock_provider "google" {}`); Python `pytest --cov --cov-fail-under=85` after retiring n8n bot tests; `gitleaks`, `Trivy` (`fs` + `image`), and `CodeQL` (`security-extended`).
 
-**Target Platform**: Google Cloud Run (`us-central1`, `min_instance_count = 0`, `max_instance_count = 1`, `max_instance_request_concurrency = 8`, `cpu = 1`, `memory = 256Mi`, `cpu_idle = true`, `timeout = 30s`, `distroless/static-debian12` non-root `10001:10001`).
+**Target Platform**: Google Cloud Run (`us-central1`, `min_instance_count = 0`, `max_instance_count = 1`, `max_instance_request_concurrency = 8`, `cpu = 1`, `memory = 256Mi`, `cpu_idle = true`, `timeout = 35s`, `distroless/static-debian12` non-root `10001:10001`).
 
 **Project Type**: Polyglot serverless monorepo extension (independent Go module + Terraform IaC + CI/CD + bilingual docs).
 
 **Performance Goals**: Cold-start interactive `/price` reply in **<= 30 seconds** (target ~5–20 s); warm reply in **<= 5 seconds** (`SC-001`, superseding `003 SC-002`).
 
 **Constraints**:
-- Strictly `< US$ 10.00/month` total SpawnOps spend (marginal cost **~$0.06/month** for 1 Secret Manager version above the 6-version free tier; Cloud Run, Artifact Registry, and Monitoring stay within free tier).
+- Strictly `< US$ 10.00/month` total SpawnOps spend (marginal cost **~$0.06/month** today for 1 active Secret Manager version above the 6-version free tier when old rotated versions are destroyed, plus **~$0.04–0.05/month** on the post-`2027-09-01` Cloud Monitoring alerting ceiling — `~$1.70` → `~$1.75/month` across 8 evaluated series; Cloud Run and Artifact Registry stay within free tier).
 - Zero floating-point types or functions (`forbidigo` enforced); integer `int64` cents and string formatting only.
 - Zero `TELEGRAM_BOT_TOKEN` leakage in logs or Go `*url.Error` strings.
 - Independent Go modules at `services/collector-go/go.mod` and `services/telegram-bot-go/go.mod` (never add a root `go.mod`).
