@@ -29,7 +29,9 @@ Both webhooks run on `https://n8n-<project_number>.<region>.run.app` (`N8N_PROXY
 
 ---
 
-## 2. Telegram Command Bot Webhook (`telegram-command-bot.json`)
+## 2. Telegram Command Bot Webhook (`telegram-command-bot.json`) — Superseded by Feature `005-telegram-bot-go`
+
+> **Superseded (2026-12-31, Constitution `v2.0.0`, Feature `005-telegram-bot-go`)**: Interactive Telegram commands moved to `services/telegram-bot-go/` (`POST /webhook/telegram`, specified in `specs/005-telegram-bot-go/contracts/telegram-bot-webhook.md`), and `workflows/n8n/telegram-command-bot.json` is retired in Feature `005`. This section is retained for historical reference and emergency rollback via `setWebhook` until legacy n8n cleanup completes.
 
 - **Method & Path**: `POST /webhook/spawnops-telegram-bot`
 - **Caller**: Telegram Bot API servers (configured via one-time `setWebhook` with `url`, `secret_token`, and `allowed_updates=["message"]`).
