@@ -33,15 +33,19 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Go — services/collector-go
+  # Go — services/collector-go and services/telegram-bot-go (independent modules)
   # ---------------------------------------------------------------------------
   go:
-    name: Go (collector-go)
+    name: Go (${{ matrix.service }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [collector-go, telegram-bot-go]
     defaults:
       run:
-        working-directory: services/collector-go
+        working-directory: services/${{ matrix.service }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,13 +55,14 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # go.mod's `go` directive is the minimum language version (1.26.0);
+          # Each go.mod's `go` directive is the minimum language version (1.26.0);
           # CI always runs the latest 1.27.x patch (the Dockerfile builder image) so
           # production is built with the toolchain CI tests and govulncheck does not flag
           # standard-library CVEs that are already fixed upstream.
           go-version: "1.27"
           check-latest: true
-          cache-dependency-path: services/collector-go/go.sum
+          # telegram-bot-go has no dependencies, so it has no go.sum.
+          cache-dependency-path: services/${{ matrix.service }}/go.*
 
       - name: Detect Go sources
         id: detect
@@ -66,7 +71,7 @@ jobs:
             echo "has_go=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_go=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=collector-go::No Go sources yet; vet/lint/test/govulncheck gates skipped."
+            echo "::notice title=${{ matrix.service }}::No Go sources yet; vet/lint/test/govulncheck gates skipped."
           fi
 
       - name: go mod verify
@@ -81,7 +86,7 @@ jobs:
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: services/collector-go
+          working-directory: services/${{ matrix.service }}
 
       # Fails closed: a missing or unreadable total does not pass the coverage gate.
       - name: go test -race (coverage >= 85%)

@@ -100,10 +100,10 @@
 
 **Purpose**: Ensure every GitHub Actions workflow and Dependabot rule covers `services/telegram-bot-go/` at the same security and coverage bar as `services/collector-go/`.
 
-- [ ] T026 [P] [US4] Update `.github/workflows/ci.yml` to run `go mod verify`, `go vet`, `golangci-lint`, `go test -race` (`GO_COVERAGE_MIN=85`), and `govulncheck` for both `services/collector-go` and `services/telegram-bot-go` (via matrix or dedicated job) and require both in `ci-success`
-- [ ] T027 [P] [US4] Update `.github/workflows/codeql.yml` to cache both `services/collector-go/go.sum` and `services/telegram-bot-go/go.sum` and add an explicit `Build telegram-bot-go` (`go build ./...` in `services/telegram-bot-go`) step
-- [ ] T028 [P] [US4] Update `.github/dependabot.yml` to add monthly `gomod` and `docker` entries for `/services/telegram-bot-go` (`commit-message.prefix: "chore(telegram-bot-go)"`)
-- [ ] T029 [US4] Update `.github/workflows/deploy.yml` to build the 3rd image (`services/telegram-bot-go`), scan it with `trivy image` (`HIGH,CRITICAL`, blocking before push), push to Artifact Registry, deploy `telegram-bot-go` (`--min-instances 0 --max-instances 1 --concurrency 8`) after `analytics-py`, include `telegram-bot-go` in the scale-to-zero guardrail check, and verify Ready + `/health` `{"status":"ok"}` smoke check
+- [X] T026 [P] [US4] Update `.github/workflows/ci.yml` to run `go mod verify`, `go vet`, `golangci-lint`, `go test -race` (`GO_COVERAGE_MIN=85`), and `govulncheck` for both `services/collector-go` and `services/telegram-bot-go` (via matrix or dedicated job) and require both in `ci-success`
+- [X] T027 [P] [US4] Update `.github/workflows/codeql.yml` to cache both `services/collector-go/go.sum` and `services/telegram-bot-go/go.sum` and add an explicit `Build telegram-bot-go` (`go build ./...` in `services/telegram-bot-go`) step
+- [X] T028 [P] [US4] Update `.github/dependabot.yml` to add monthly `gomod` and `docker` entries for `/services/telegram-bot-go` (`commit-message.prefix: "chore(telegram-bot-go)"`)
+- [X] T029 [US4] Update `.github/workflows/deploy.yml` to build the 3rd image (`services/telegram-bot-go`), scan it with `trivy image` (`HIGH,CRITICAL`, blocking before push), push to Artifact Registry, deploy `telegram-bot-go` (`--min-instances 0 --max-instances 1 --concurrency 8`) after `analytics-py`, include `telegram-bot-go` in the scale-to-zero guardrail check, and verify Ready + `/health` `{"status":"ok"}` smoke check
 
 **Checkpoint**: CI/CD, CodeQL, Dependabot, and `deploy.yml` enforce all Constitution `v2.0.0` gates across all 3 custom images and both Go modules.
 
