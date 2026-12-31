@@ -62,7 +62,7 @@ o webhook publicado. A conta de dono, o workflow, as credenciais criptografadas 
 com falha (guardadas por 7 dias) ficam num banco `n8n` dedicado no mesmo projeto Neon, acessado via
 TLS pelo endpoint direto, separado do schema do `analytics-py`.
 
-**Uma única exceção limitada e somente leitura (Constituição v1.2.0, Princípio I):** em um cache
+**Exceção limitada e somente leitura para busca (Constituição v1.2.0, Princípio I):** em um cache
 miss da comparação, o `analytics-py` chama `GET /internal/v1/search` no `collector-go` com um ID
 token OIDC assinado pelo Google (`roles/run.invoker`). Cada loja tem no máximo 4 segundos, lojas
 lentas ou com throttling aparecem como degradadas em vez de derrubar a requisição, os resultados

@@ -61,7 +61,7 @@ Neon, run its migrations and mounted the published webhook. n8n's owner account,
 encrypted credentials and failed executions (kept 7 days) live in a dedicated `n8n` database on the
 same Neon project, reached over TLS on the direct endpoint, apart from the `analytics-py` schema.
 
-**One bounded read-only exception (Constitution v1.2.0, Principle I):** on a comparison cache miss,
+**Bounded read-only search exception (Constitution v1.2.0, Principle I):** on a comparison cache miss,
 `analytics-py` calls `GET /internal/v1/search` on `collector-go` with a Google-signed OIDC ID token
 (`roles/run.invoker`). Each storefront gets at most 4 seconds, slow or throttled storefronts are
 reported as degraded instead of failing the request, results are cached for 20 minutes, callers

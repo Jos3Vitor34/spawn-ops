@@ -85,28 +85,37 @@ on.
 the Cloud Run cold start.
 [R-005 (Phase 1)](../specs/001-game-price-radar/research.md#r-005-serverless-postgresql-neon-connection-pooling-from-cloud-run)
 
-## 5. One bounded synchronous exception, added by amending the constitution
+## 5. Two bounded synchronous exceptions, added by amending the constitution
 
-**Context.** Interactive comparison needs live prices in seconds, which an asynchronous
+**Context.** Ingestion stays strictly asynchronous over Pub/Sub, but interactive flows (on-demand
+comparison and Telegram commands) need live answers in seconds, which an asynchronous
 request/reply over Pub/Sub cannot deliver.
 
-**Decision.** Constitution v1.2.0 allows exactly one synchronous path:
-`analytics-py → GET /internal/v1/search` on `collector-go`, on cache miss only. The path:
-- is read-only and authenticated with OIDC and `roles/run.invoker`;
-- gives each storefront at most 4 s and returns partial results when one is slow or throttled;
-- is cached for 20 minutes and rate limited per caller.
-
-The collector accepts all ingress, but IAM allows only the scheduler and analytics service
-accounts.
+**Decision.** Two constitutional amendments open narrow, explicit synchronous paths while keeping
+`collector-go → analytics-py` strictly prohibited:
+- **On-demand comparison (Constitution v1.2.0):** `analytics-py → GET /internal/v1/search` on
+  `collector-go`, on cache miss only — read-only, authenticated with OIDC and `roles/run.invoker`,
+  capped at 4 s per storefront with partial results when one is slow or throttled, cached for
+  20 minutes and rate limited per caller. The collector accepts all ingress, and IAM allows only
+  the scheduler and analytics service accounts.
+- **Interactive Telegram bot (Constitution v2.0.0):** `telegram-bot-go → analytics-py`
+  (`GET /api/v1/prices/compare` and `POST /api/v1/catalog/watch`) — bounded per-request timeouts
+  (20 s for `/price`, 15 s for `/watch`) with zero internal retries, `OPERATOR_API_TOKEN` from
+  Secret Manager for `/watch`, and no bypass of public rate limiting. The bot never calls
+  `collector-go`, storefronts, PostgreSQL, Pub/Sub or GCS directly.
 
 **Rejected.**
 - A Serverless VPC Connector: about US$ 7–15 a month, above the budget.
-- Pub/Sub request/reply: too slow for an interactive call.
-- Scraping from Python: all storefront I/O stays in Go.
+- Pub/Sub request/reply: too slow for interactive flows.
+- Scraping from Python or directly from the Telegram bot: all storefront I/O stays in
+  `collector-go`, and all domain/database access stays in `analytics-py`.
+- Keeping interactive Telegram commands in n8n: its cold starts in production took a median of
+  105.5 s, breaching the 30 s budget and triggering Telegram webhook retries.
 
-**Trade-off accepted.** A synchronous dependency exists, so it was made explicit, narrow and
-documented as an amendment instead of being hidden.
+**Trade-off accepted.** Synchronous runtime dependencies exist on the interactive paths, so both
+are narrow, bounded by strict timeouts and documented as formal amendments instead of being hidden.
 [R-001 (Phase 2)](../specs/002-multistore-price-comparison/research.md#r-001-bounded-read-only-search-path-analytics-py--collector-go--cloud-run-ingressconcurrency)
+· [Research (005 Telegram bot)](../specs/005-telegram-bot-go/research.md)
 
 ## 6. The comparison cache is a PostgreSQL table
 

@@ -144,7 +144,7 @@ acknowledges it per channel.</sub>
 | [Pub/Sub push, made idempotent by a `UNIQUE (event_id)` in PostgreSQL](docs/decisions.md#2-pubsub-push-with-database-enforced-idempotency) | A Redis lock (always on) or in-memory deduplication (lost at scale to zero) | A row lock serializes the snapshots of each listing |
 | [Neon serverless PostgreSQL](docs/decisions.md#4-neon-serverless-postgresql-instead-of-cloud-sql) | Cloud SQL, about US$ 9–15 a month because it never stops | The first query after an idle period is slower |
 | [Comparison cache in a PostgreSQL table](docs/decisions.md#6-the-comparison-cache-is-a-postgresql-table) | Memorystore for Redis, about US$ 35 a month | A cache hit costs one database query (under 50 ms) |
-| [One synchronous call, for on-demand comparison only](docs/decisions.md#5-one-bounded-synchronous-exception-added-by-amending-the-constitution) | Request/reply over Pub/Sub, too slow for an interactive call | A runtime dependency, limited to 4 s per storefront and to cache misses |
+| [Two bounded synchronous paths, for interactive flows only](docs/decisions.md#5-two-bounded-synchronous-exceptions-added-by-amending-the-constitution) | Request/reply over Pub/Sub, too slow for interactive calls | Runtime dependencies on interactive paths, capped by strict timeouts (4 s/storefront on cache miss; 20 s/15 s in the bot) |
 
 [docs/decisions.md](docs/decisions.md) has all eleven, with the rejected options and links to the
 research behind them.
@@ -173,7 +173,7 @@ than 2027-09-01, which would add at most about US$ 1.75 a month.
 
 | Layer | Technologies |
 | --- | --- |
-| Languages | Go 1.27, Python 3.12, HCL (Terraform), SQL |
+| Languages | Go 1.27 (`go.mod` ≥ 1.26), Python 3.12, HCL (Terraform), SQL |
 | Collector service (`collector-go`) | Go standard library (`net/http`, `log/slog`), `golang.org/x/time/rate` (per-storefront rate limiting), `golang.org/x/sync/errgroup` (bounded worker pools), `google/uuid` |
 | Telegram bot (`telegram-bot-go`) | Go standard library only |
 | Analytics API (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.1 (async) + asyncpg, Alembic, structlog, httpx |
