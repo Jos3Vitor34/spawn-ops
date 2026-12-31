@@ -1,0 +1,92 @@
+# golangci-lint v2 configuration for services/telegram-bot-go.
+# Gate: `golangci-lint run` MUST pass with zero issues (Constitution Principle V).
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose     # unclosed HTTP response bodies (analytics-py and Telegram clients)
+    - contextcheck  # context propagation through the handler and both HTTP clients
+    - copyloopvar
+    - errorlint     # wrapped error handling (errors.Is, errors.As)
+    - forbidigo     # Principle II: forbid float-based price handling
+    - gocritic
+    - gosec         # security checks
+    - misspell
+    - noctx         # every outbound HTTP request must carry a context
+    - nolintlint
+    - prealloc
+    - revive
+    - sloglint      # structured log/slog usage (trace_id / event_id attributes)
+    - unconvert
+    - unparam
+    - usestdlibvars
+  settings:
+    forbidigo:
+      # Resolve identifiers by type/package so aliased imports
+      # (e.g. `sc "strconv"; sc.ParseFloat`) cannot bypass the rules.
+      analyze-types: true
+      forbid:
+        - pattern: ^strconv\.(ParseFloat|FormatFloat|AppendFloat)$
+          pkg: ^strconv$
+          msg: "Monetary values must be parsed with exact integer arithmetic (int64 cents); floats are prohibited by Constitution Principle II."
+        - pattern: ^float(32|64)$
+          msg: "Floating-point types are prohibited for prices (Constitution Principle II); use int64 cents."
+        - pattern: ^fmt\.Print(f|ln)?$
+          pkg: ^fmt$
+          msg: "Use structured log/slog JSON logging with trace_id and event_id (Constitution Principle V)."
+        # The two rules below keep every log entry in the JSON handler, which escapes line breaks:
+        # .github/workflows/codeql.yml excludes go/log-injection because of it.
+        - pattern: ^log\.(New|Default|Output|(Print|Fatal|Panic)(f|ln)?)$
+          pkg: ^log$
+          msg: "Use structured log/slog JSON logging with trace_id and event_id (Constitution Principle V)."
+        - pattern: ^slog\.NewTextHandler$
+          pkg: ^log/slog$
+          msg: "Use httpserver.NewLogger: logs must be structured JSON (Constitution Principle V)."
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+    gosec:
+      excludes:
+        - G104 # duplicated by errcheck
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    sloglint:
+      attr-only: true
+      no-global: default
+      context: scope
+      key-naming-case: snake
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: unused-parameter
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - unparam
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Jos3Vitor34/spawn-ops/services/telegram-bot-go

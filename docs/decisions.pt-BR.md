@@ -218,8 +218,8 @@ exige nova pesquisa, nova spec e código novo, não só ligar uma flag.
 
 ## 11. A imagem do n8n é um espelho da oficial, com um gate do Trivy em camadas
 
-**Contexto.** O SpawnOps gera as imagens do `collector-go` e do `analytics-py`, e o `deploy.yml`
-barra qualquer uma delas com um achado HIGH ou CRITICAL que tenha correção. O n8n é diferente: a
+**Contexto.** O SpawnOps gera as imagens do `collector-go`, do `analytics-py` e do `telegram-bot-go`, e
+o `deploy.yml` barra qualquer uma delas com um achado HIGH ou CRITICAL que tenha correção. O n8n é diferente: a
 produção roda a versão oficial `n8nio/n8n`, recomprimida em gzip só porque o Cloud Run não importa
 as camadas misturadas em gzip e zstd. O SpawnOps não consegue corrigir os pacotes de Node.js e do
 sistema dentro dessa imagem, e as versões oficiais saem com achados HIGH que têm correção.
@@ -229,10 +229,9 @@ com correção barram a atualização, exceto numa emergência documentada em qu
 estritamente a exposição. Achados HIGH com correção são reportados e triados, e não barram
 quando todos vêm da imagem oficial, a versão nova não piora o perfil de vulnerabilidades da que
 está rodando e os controles compensatórios continuam valendo:
-- `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, e o n8n roda só os dois workflows versionados neste
+- `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, e o n8n roda só o workflow versionado neste
   repositório, sem código de usuário não confiável;
-- os dois webhooks autenticam cada requisição (um token OIDC do Google, ou o header secret do
-  Telegram mais a checagem do chat do dono);
+- o webhook dele autentica cada requisição (um token OIDC do Google);
 - a service account `sa-n8n` só lê os seus 2 secrets, e o n8n tem um banco próprio.
 
 O Terraform também recusa imagens do n8n anteriores à 3.x, porque o módulo depende do

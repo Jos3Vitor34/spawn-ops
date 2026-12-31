@@ -212,8 +212,8 @@ back means new research, a new spec and new code, not flipping a flag.
 
 ## 11. The n8n image is an upstream mirror with a tiered Trivy gate
 
-**Context.** SpawnOps builds `collector-go` and `analytics-py` itself, and `deploy.yml` blocks
-either image on any fixable HIGH or CRITICAL finding. n8n is different: production runs the
+**Context.** SpawnOps builds `collector-go`, `analytics-py` and `telegram-bot-go` itself, and
+`deploy.yml` blocks each image on any fixable HIGH or CRITICAL finding. n8n is different: production runs the
 official `n8nio/n8n` release, re-compressed to gzip only because Cloud Run cannot import its mixed
 gzip and zstd layers. SpawnOps cannot patch the Node.js and OS packages inside that image, and
 official releases ship with fixable HIGH findings.
@@ -223,10 +223,9 @@ findings block the upgrade, except in a documented emergency where the new relea
 reduces exposure. Fixable HIGH findings are reported and triaged, and they do not block
 when all of them come from the upstream image, the new release does not regress the vulnerability
 profile of the running one, and the compensating controls still hold:
-- `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, and n8n runs only the two workflows versioned in this
+- `N8N_BLOCK_ENV_ACCESS_IN_NODE=true`, and n8n runs only the workflow versioned in this
   repository, with no untrusted user code;
-- both webhooks authenticate every request (a Google OIDC token, or the Telegram secret header
-  plus the owner chat check);
+- its webhook authenticates every request (a Google OIDC token);
 - the `sa-n8n` service account can read only its 2 secrets, and n8n has its own database.
 
 Terraform also rejects n8n images older than 3.x, because the module relies on 3.x behavior

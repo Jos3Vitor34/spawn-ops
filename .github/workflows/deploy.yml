@@ -18,7 +18,8 @@
 # and concurrency values below must match the Terraform cloud-run module
 # (collector-go = up to 2 instances with concurrency 8 so on-demand searches
 # keep answering during a collection cycle, research.md R-001; analytics-py =
-# 5 instances) to avoid drift.
+# 5 instances; telegram-bot-go = 1 instance with concurrency 8, because it
+# recognizes repeated Telegram updates in memory) to avoid drift.
 #
 # Required GitHub repository variables (non-sensitive identifiers, not secrets):
 #   GCP_PROJECT_ID                  e.g. spawnops-prod
@@ -54,9 +55,12 @@ env:
   PYTHON_VERSION: "3.12"
   COLLECTOR_SERVICE: collector-go
   ANALYTICS_SERVICE: analytics-py
+  TELEGRAM_BOT_SERVICE: telegram-bot-go
   COLLECTOR_MAX_INSTANCES: "2"
   COLLECTOR_CONCURRENCY: "8"
   ANALYTICS_MAX_INSTANCES: "5"
+  TELEGRAM_BOT_MAX_INSTANCES: "1"
+  TELEGRAM_BOT_CONCURRENCY: "8"
 
 jobs:
   deploy:
@@ -96,7 +100,7 @@ jobs:
               missing=1
             fi
           done
-          for dockerfile in services/collector-go/Dockerfile services/analytics-py/Dockerfile; do
+          for dockerfile in services/collector-go/Dockerfile services/analytics-py/Dockerfile services/telegram-bot-go/Dockerfile; do
             if [ ! -f "$dockerfile" ]; then
               echo "::error::${dockerfile} not found; container images cannot be built."
               missing=1
@@ -124,6 +128,7 @@ jobs:
           registry="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPOSITORY}"
           collector_image="${registry}/${COLLECTOR_SERVICE}:${DEPLOY_SHA}"
           analytics_image="${registry}/${ANALYTICS_SERVICE}:${DEPLOY_SHA}"
+          telegram_bot_image="${registry}/${TELEGRAM_BOT_SERVICE}:${DEPLOY_SHA}"
 
           docker build --pull \
             --label "org.opencontainers.image.revision=${DEPLOY_SHA}" \
@@ -131,9 +136,15 @@ jobs:
           docker build --pull \
             --label "org.opencontainers.image.revision=${DEPLOY_SHA}" \
             -t "$analytics_image" services/analytics-py
+          docker build --pull \
+            --label "org.opencontainers.image.revision=${DEPLOY_SHA}" \
+            -t "$telegram_bot_image" services/telegram-bot-go
 
-          echo "collector=${collector_image}" >> "$GITHUB_OUTPUT"
-          echo "analytics=${analytics_image}" >> "$GITHUB_OUTPUT"
+          {
+            echo "collector=${collector_image}"
+            echo "analytics=${analytics_image}"
+            echo "telegram_bot=${telegram_bot_image}"
+          } >> "$GITHUB_OUTPUT"
 
       # Constitution Principle V: blocking CVEs fail the pipeline before any push or deploy.
       - name: Trivy image scan (collector-go)
@@ -156,13 +167,25 @@ jobs:
           exit-code: "1"
           format: table
 
+      - name: Trivy image scan (telegram-bot-go)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.images.outputs.telegram_bot }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
       - name: Push images to Artifact Registry
         env:
           COLLECTOR_IMAGE: ${{ steps.images.outputs.collector }}
           ANALYTICS_IMAGE: ${{ steps.images.outputs.analytics }}
+          TELEGRAM_BOT_IMAGE: ${{ steps.images.outputs.telegram_bot }}
         run: |
           docker push "$COLLECTOR_IMAGE"
           docker push "$ANALYTICS_IMAGE"
+          docker push "$TELEGRAM_BOT_IMAGE"
 
       - name: Read migration secret from Secret Manager
         id: secrets
@@ -211,9 +234,22 @@ jobs:
             --max-instances "$ANALYTICS_MAX_INSTANCES" \
             --quiet
 
+      # After analytics-py, whose API it calls.
+      - name: Deploy telegram-bot-go to Cloud Run (min-instances=0)
+        env:
+          IMAGE: ${{ steps.images.outputs.telegram_bot }}
+        run: |
+          gcloud run deploy "$TELEGRAM_BOT_SERVICE" \
+            --image "$IMAGE" \
+            --region "$GCP_REGION" \
+            --min-instances 0 \
+            --max-instances "$TELEGRAM_BOT_MAX_INSTANCES" \
+            --concurrency "$TELEGRAM_BOT_CONCURRENCY" \
+            --quiet
+
       - name: Verify scale-to-zero guardrail
         run: |
-          for service in "$ANALYTICS_SERVICE" "$COLLECTOR_SERVICE"; do
+          for service in "$ANALYTICS_SERVICE" "$COLLECTOR_SERVICE" "$TELEGRAM_BOT_SERVICE"; do
             desc=$(gcloud run services describe "$service" --region "$GCP_REGION" --format=json)
             # Revision-level and service-level minimum instances must both be zero.
             revision_min=$(jq -r '.spec.template.metadata.annotations["autoscaling.knative.dev/minScale"] // "0"' <<<"$desc")
@@ -227,7 +263,7 @@ jobs:
 
       - name: Post-deploy smoke check
         run: |
-          for service in "$ANALYTICS_SERVICE" "$COLLECTOR_SERVICE"; do
+          for service in "$ANALYTICS_SERVICE" "$COLLECTOR_SERVICE" "$TELEGRAM_BOT_SERVICE"; do
             ready=$(gcloud run services describe "$service" --region "$GCP_REGION" --format=json \
               | jq -r '.status.conditions[]? | select(.type=="Ready") | .status')
             echo "${service}: Ready=${ready}"
@@ -237,7 +273,10 @@ jobs:
             fi
           done
 
-          analytics_url=$(gcloud run services describe "$ANALYTICS_SERVICE" --region "$GCP_REGION" --format='value(status.url)')
-          response=$(curl --fail --silent --show-error --max-time 15 --retry 3 --retry-delay 2 "${analytics_url}/health")
-          echo "analytics-py /health: ${response}"
-          jq -e '.status == "ok"' <<<"$response" > /dev/null
+          # collector-go is private, so only the two public services can be called from here.
+          for service in "$ANALYTICS_SERVICE" "$TELEGRAM_BOT_SERVICE"; do
+            url=$(gcloud run services describe "$service" --region "$GCP_REGION" --format='value(status.url)')
+            response=$(curl --fail --silent --show-error --max-time 15 --retry 3 --retry-delay 2 "${url}/health")
+            echo "${service} /health: ${response}"
+            jq -e '.status == "ok"' <<<"$response" > /dev/null
+          done

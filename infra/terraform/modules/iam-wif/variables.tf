@@ -61,3 +61,13 @@ variable "n8n_encryption_key_secret_id" {
   description = "Secret Manager ID of N8N_ENCRYPTION_KEY (read only by the n8n runtime identity)."
   type        = string
 }
+
+variable "telegram_bot_token_secret_id" {
+  description = "Secret Manager ID of TELEGRAM_BOT_TOKEN (read only by the telegram-bot-go runtime identity)."
+  type        = string
+}
+
+variable "telegram_webhook_secret_secret_id" {
+  description = "Secret Manager ID of TELEGRAM_WEBHOOK_SECRET (read only by the telegram-bot-go runtime identity)."
+  type        = string
+}

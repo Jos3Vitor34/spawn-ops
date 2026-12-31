@@ -2,7 +2,7 @@
 
 > English: [local-development.md](local-development.md)
 
-Rode os dois serviços localmente com PostgreSQL 16 e o emulador do Pub/Sub, depois rode os mesmos gates do CI.
+Rode os serviços localmente com PostgreSQL 16 e o emulador do Pub/Sub, depois rode os mesmos gates do CI.
 
 ## Desenvolvimento local
 
@@ -31,22 +31,23 @@ para IPv6, cada nova conexão com o banco fica esperando o fallback para IPv4.
 cp .env.example .env.local   # a partir da raiz do repositório
 ```
 
-O [`.env.example`](../.env.example) lista as configurações dos dois serviços, com padrões só para uso
+O [`.env.example`](../.env.example) lista as configurações dos serviços, com padrões só para uso
 local que funcionam com o `docker-compose.yml`. O git ignora o `.env.local`. Nunca commite
 credenciais reais.
 
-Nenhum dos serviços lê o `.env.local` sozinho. Exporte-o em cada terminal antes de iniciar um
+Nenhum serviço lê o `.env.local` sozinho. Exporte-o em cada terminal antes de iniciar um
 serviço; os caminhos relativos do manifesto supõem que você depois entre no diretório do serviço:
 
 ```bash
 set -a; . ./.env.local; set +a   # a partir da raiz do repositório
 ```
 
-Os dois serviços falham de forma segura no Cloud Run (`K_SERVICE` definido) quando encontram
+Os serviços falham de forma segura no Cloud Run (`K_SERVICE` definido) quando encontram
 configurações exclusivamente locais:
 - o `analytics-py` recusa `PUBSUB_OIDC_VERIFY=false` e `COLLECTOR_OIDC_ENABLED=false`;
 - o `collector-go` recusa `CATALOG_MANIFEST_PATH`, `PUBSUB_EMULATOR_HOST` e
-  `STORAGE_EMULATOR_HOST`.
+  `STORAGE_EMULATOR_HOST`;
+- o `telegram-bot-go` recusa `ALLOW_INSECURE_ANALYTICS_URL=true`.
 
 ### 3. Migre e execute
 
@@ -95,6 +96,25 @@ go run ./cmd/collector             # escuta em :8080
 curl -X POST http://127.0.0.1:8080/internal/collect
 ```
 
+Suba o `telegram-bot-go` e envie um comando como o Telegram faria:
+
+```bash
+# Terminal 4: telegram-bot-go (a partir da raiz do repositório)
+set -a; . ./.env.local; set +a
+cd services/telegram-bot-go
+PORT=8081 go run ./cmd/telegram-bot
+
+# Qualquer terminal com o .env.local exportado (passo 2)
+curl -X POST http://127.0.0.1:8081/webhook/telegram \
+  -H "X-Telegram-Bot-Api-Secret-Token: ${TELEGRAM_WEBHOOK_SECRET}" \
+  -d '{"update_id":1,"message":{"chat":{"id":123456789},"text":"/price hades"}}'
+```
+
+Ele responde `{"ok":true}`. Com o token falso do `.env.example`, o Telegram recusa a resposta e o log
+mostra `telegram_reply_failed`. Para ver as respostas, defina no `.env.local` o `TELEGRAM_BOT_TOKEN` e o
+`TELEGRAM_OWNER_CHAT_ID` de um bot de teste seu e do seu chat com ele. Repita a requisição com outro
+`update_id`, porque o bot ignora um que já viu.
+
 Os cenários completos de validação ponta a ponta (catálogo e autenticação, coleta e correlação de
 logs, ingestão idempotente e supressão de alertas, consultas agrupadas por moeda e acks de
 entrega) estão em
@@ -110,8 +130,8 @@ Todos os gates precisam passar antes de um commit ou merge. O CI os aplica em
 resultados para o code scanning.
 
 ```bash
-# Go (services/collector-go/)
-# O CI também exige pelo menos 85% de cobertura total de statements
+# Go (em services/collector-go/ e em services/telegram-bot-go/)
+# O CI também exige pelo menos 85% de cobertura total de statements em cada um
 go vet ./... && golangci-lint run && go test -race -cover ./... && govulncheck ./...
 
 # Python (services/analytics-py/, com o PostgreSQL do docker compose rodando)

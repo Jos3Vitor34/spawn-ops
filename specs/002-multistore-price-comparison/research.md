@@ -170,7 +170,9 @@ This document resolves all technical unknowns and records the architectural, Fin
 
 ---
 
-## R-008: Interactive Telegram Commands Architecture (`workflows/n8n/`)
+## R-008: Interactive Telegram Commands Architecture (`workflows/n8n/`) — Superseded by Feature `005-telegram-bot-go`
+
+> **Superseded (2026-12-31, Constitution `v2.0.0`, Feature `005-telegram-bot-go`)**: Production n8n Cloud Run cold-start telemetry (`2026-12-28`–`2026-12-31`, `n = 25`, median `105.5 s`, range `41.6–127.3 s`; gen1 `74.8 s`, gen2 `66.3 s` with `> 160 s` spikes) proved that hosting interactive Telegram commands on n8n structurally cannot satisfy the 30-second cold-start SLA (`003 SC-002`). Under Constitution `v2.0.0` and Feature `005`, interactive `/price`, `/preco`, `/preço`, and `/watch` handling moved to the standalone Go service `services/telegram-bot-go/` (`specs/005-telegram-bot-go/contracts/telegram-bot-webhook.md`), retiring `workflows/n8n/telegram-command-bot.json` and the `spawnops_telegram_dedup` Data Table while keeping `POST /api/v1/catalog/watch` and `GET /api/v1/prices/compare` in `analytics-py` unchanged. The original Phase 2 decision record is preserved below for historical traceability.
 
 - **Decision**: Create a dedicated companion n8n workflow file `workflows/n8n/telegram-command-bot.json` (keeping `workflows/n8n/deal-alert-dispatcher.json` focused exclusively on outbound alert polling/dispatching).
   - **Trigger**: Originally `n8n-nodes-base.telegramTrigger`, superseded in Feature `003` (`specs/003-n8n-cloud-run/research.md` R-002/R-004 and `contracts/n8n-webhooks.md` §2) by a Header-Auth `POST /webhook/spawnops-telegram-bot` webhook with `responseMode: "responseNode"` under Cloud Run `cpu_idle = true`.

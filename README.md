@@ -36,9 +36,10 @@ Cyberpunk 2077 at R$ 59,97 on Steam and R$ 59,95 on GOG.</sub>
 
 <p align="center"><img src="docs/assets/telegram-price-command.gif" alt="The /price cyberpunk 2077 command in Telegram: about 6 seconds after it is sent, one reply lists the prices per store in BRL and USD, with links" width="420"></p>
 
-<sub>`/price` on the owner's Telegram bot, recorded in real time on 2026-12-26. n8n was already awake and
-the prices came from the 20-minute cache, so the reply took about 6 s. After an idle period the first
-reply takes up to about two minutes (see [Known limitations](#known-limitations)).</sub>
+<sub>`/price` on the owner's Telegram bot, recorded in real time on 2026-12-26, when the bot still ran in
+n8n. n8n was already awake and the prices came from the 20-minute cache, so the reply took about 6 s.
+The Go service that replaced it sends the same reply (see
+[Lessons from production](#lessons-from-production)).</sub>
 
 ## Try it live
 
@@ -76,7 +77,7 @@ for 20 minutes.
   Google-signed OIDC tokens, to the Python service, and a dead-letter topic catches poison
   messages. The collector never calls the API.
 - **Financial correctness.** Prices are integer cents end to end (Go `int64`, Pydantic
-  `StrictInt`, PostgreSQL `INTEGER`, string formatting in n8n). GOG decimal strings are parsed
+  `StrictInt`, PostgreSQL `INTEGER`, integer and string formatting in the messages). GOG decimal strings are parsed
   with exact string arithmetic. Currencies are never compared or mixed.
 - **Exactly-once effects on at-least-once delivery.** Each price carries a UUID v4 `event_id` with
   a `UNIQUE` constraint and `ON CONFLICT DO NOTHING`, and alert suppression stops repeated
@@ -88,17 +89,17 @@ for 20 minutes.
   account keys). Internal endpoints require Cloud Run IAM or verified OIDC, secrets live in Secret
   Manager, and store URLs pass a strict host allowlist.
 - **FinOps by design.** Everything scales to zero, n8n included (see the measured bill in
-  [Running cost](#running-cost)): it runs on Cloud Run with request-based billing, woken by a Cloud Scheduler OIDC call or a
-  Telegram webhook. The deploy pipeline fails if `collector-go` or `analytics-py` is left with a
+  [Running cost](#running-cost)): it runs on Cloud Run with request-based billing, woken by a Cloud
+  Scheduler OIDC call. The deploy pipeline fails if one of the three services it ships is left with a
   non-zero minimum instance count, and Terraform pins n8n to 0.
 - **Monitoring as code.** Terraform declares four Cloud Monitoring alerts (dead-letter queue, 5xx
   responses, failed Scheduler runs and 7 hours without a published price), each with its runbook in
   the notification, plus [one operations dashboard](docs/architecture.md#monitoring).
-- **Quality gates.** The project was built test-first, with about 15k lines of tests for about
-  7.8k lines of service code. CI runs `go test -race`, `mypy --strict`, 85% coverage gates for
-  Go and Python (94% and 97% in December 2026), Terraform module tests (`terraform test`), and the
-  govulncheck, pip-audit, gitleaks and Trivy scanners. CodeQL analyzes both services and the
-  workflows.
+- **Quality gates.** The project was built test-first, with about 17k lines of tests for about
+  9k lines of service code. CI runs `go test -race`, `mypy --strict`, 85% coverage gates for
+  Go and Python (94% to 97% in December 2026), Terraform module tests (`terraform test`), and the
+  govulncheck, pip-audit, gitleaks and Trivy scanners. CodeQL analyzes the three
+  services and the workflows.
 - **Contract tests on both sides.** The Go publisher and the Python consumer are tested against the
   same Pub/Sub event schema, so a contract change that reaches only one of them fails CI. The
   public API is compared with its OpenAPI contract in both directions.
@@ -121,8 +122,9 @@ flowchart TD
     N8N -->|"1 delivery/s"| TELEGRAM["Telegram"]
     N8N -->|per-channel ack| ANA
     ANA -->|"GET /internal/v1/search on cache miss (OIDC, run.invoker)"| COL
-    TELEGRAM -->|"POST /webhook/spawnops-telegram-bot (secret token)"| BOT
-    BOT["n8n on Cloud Run<br/>telegram-command-bot"] -->|"/price, /watch"| ANA
+    TELEGRAM -->|"POST /webhook/telegram (secret token)"| BOT
+    BOT["telegram-bot-go<br/>Go 1.27, Cloud Run min=0, max=1"] -->|"/price, /watch"| ANA
+    BOT -->|reply| TELEGRAM
     N8N --> N8NDB[("Neon<br/>n8n database")]
 ```
 
@@ -131,13 +133,9 @@ How the boundaries, invariants, costs and security model fit together:
 
 ![The deal-alert-dispatcher workflow in the n8n editor: webhook, Google OIDC verification, a 401 branch, then a paced loop that sends each delivery to Discord or Telegram and reports its status](docs/assets/n8n-deal-alert-dispatcher.png)
 
-![The telegram-command-bot workflow in the n8n editor: webhook, owner chat check, repeated-update check, then /price to the comparison API or /watch to the catalog, and a Telegram reply](docs/assets/n8n-telegram-command-bot.png)
-
-<sub>The two production workflows in n8n 3.x on Cloud Run. `deal-alert-dispatcher` (top) runs only
-for a Cloud Scheduler call with a verified Google OIDC token, sends each pending delivery to
-Discord or Telegram one per second and acknowledges it per channel. `telegram-command-bot`
-(bottom) answers only the owner's chat and drops repeated Telegram updates: `/price` queries the
-comparison API and `/watch` adds a game to the catalog.</sub>
+<sub>The production alert workflow in n8n 3.x on Cloud Run. It runs only for a Cloud Scheduler call with a
+verified Google OIDC token, sends each pending delivery to Discord or Telegram one per second and
+acknowledges it per channel.</sub>
 
 ## Design trade-offs
 
@@ -160,14 +158,14 @@ month. That covers everything that ran in those 26 days: the three Cloud Run ser
 comparisons, alert dispatch and the n8n 3.x upgrade. Free tier discounts and credits covered all of
 it, so the net cost was R$ 0,00. n8n adds no always-on
 cost: it is billed only while it handles a Cloud Scheduler dispatch (15 minutes after each
-collection, 120 a month) or a Telegram command, and its database shares the existing Neon free
+collection, 120 a month), and its database shares the existing Neon free
 tier (per-component estimate in
 [docs/architecture.md](docs/architecture.md#finops-serverless-under-us-10month)). A monthly
 budget of R$ 60 sends alerts at 50%, 90% and 100% of gross spend. Credits are excluded, so the
 free-trial credit cannot hide real usage. Terraform manages the budget as `google_billing_budget`
 in [`infra/terraform/environments/prod/budget.tf`](infra/terraform/environments/prod/budget.tf).
 The alerts and the dashboard use only free GCP metrics. Google plans to charge for alerting no sooner
-than 2027-09-01, which would add at most about US$ 1.70 a month.
+than 2027-09-01, which would add at most about US$ 1.75 a month.
 
 <p align="center"><img src="docs/assets/gcp-billing.png" alt="Google Cloud billing report by service for 1–26 December 2026: usage cost of R$ 9,05 for Cloud Run, R$ 0,87 for Secret Manager, R$ 0,72 for Artifact Registry and R$ 0,00 for Cloud Logging, Cloud Storage and Pub/Sub; savings bring every subtotal to R$ 0,00" width="800"></p>
 
@@ -177,6 +175,7 @@ than 2027-09-01, which would add at most about US$ 1.70 a month.
 | --- | --- |
 | Languages | Go 1.27, Python 3.12, HCL (Terraform), SQL |
 | Collector service (`collector-go`) | Go standard library (`net/http`, `log/slog`), `golang.org/x/time/rate` (per-storefront rate limiting), `golang.org/x/sync/errgroup` (bounded worker pools), `google/uuid` |
+| Telegram bot (`telegram-bot-go`) | Go standard library only |
 | Analytics API (`analytics-py`) | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.1 (async) + asyncpg, Alembic, structlog, httpx |
 | Data | PostgreSQL 16 (Neon serverless in production), Google Cloud Storage (catalog manifest) |
 | Messaging | Google Cloud Pub/Sub (OIDC push subscription, dead-letter topic) |
@@ -191,24 +190,26 @@ than 2027-09-01, which would add at most about US$ 1.70 a month.
 
 Dependency manifests: [`services/analytics-py/pyproject.toml`](services/analytics-py/pyproject.toml)
 (locked in `uv.lock`) and [`services/collector-go/go.mod`](services/collector-go/go.mod) (checksums
-in `go.sum`).
+in `go.sum`). [`services/telegram-bot-go/go.mod`](services/telegram-bot-go/go.mod) has no dependencies.
 
 
 ## Repository layout
 
 ```text
 services/collector-go/     Go collector (cmd/collector, internal/{adapter,catalog,collector,config,domain,httpserver,publisher,search})
+services/telegram-bot-go/  Go Telegram bot (cmd/telegram-bot, internal/{analytics,command,config,dedup,format,httpserver,telegram})
 services/analytics-py/     FastAPI service (src/spawnops_analytics/{api,core,db,schemas,services}, alembic/, tests/)
-workflows/n8n/             deal-alert-dispatcher.json, telegram-command-bot.json (both ship unpublished)
+workflows/n8n/             deal-alert-dispatcher.json (ships unpublished)
 infra/terraform/           modules/{iam-wif,storage-secrets,pubsub,cloud-run,scheduler,monitoring} + environments/prod
 .github/workflows/         ci.yml (all gates + scanners), deploy.yml (keyless WIF deploy)
 specs/001-game-price-radar/ Phase 1 spec, plan, research, data model, contracts, tasks, quickstart
 specs/002-multistore-price-comparison/ Phase 2 design artifacts (same structure)
 specs/003-n8n-cloud-run/   Serverless n8n on Cloud Run design artifacts (no data model)
 specs/004-monitoring-as-code/ Cloud Monitoring alerts and dashboard design artifacts
+specs/005-telegram-bot-go/ Go Telegram bot design artifacts (no data model)
 docs/                      Architecture, API, local development, n8n and deployment guides (EN + PT-BR)
 docker-compose.yml         PostgreSQL 16 + Pub/Sub emulator for local development and integration tests
-.env.example               Local settings for both services (copy to .env.local)
+.env.example               Local settings for the services (copy to .env.local)
 ```
 
 ## Quick start (local)
@@ -237,12 +238,12 @@ real collection through the Pub/Sub emulator and run the quality gates, follow
 
 | Guide | Contents |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Data flow, polyglot boundaries, financial invariants, monitoring, FinOps budget, security model |
+| [Architecture](docs/architecture.md) | Data flow, polyglot boundaries, Telegram bot, financial invariants, monitoring, FinOps budget, security model |
 | [Engineering decisions](docs/decisions.md) | Eleven trade-offs (context, decision, rejected options, cost accepted) with links to the research records |
 | [API](docs/api.md) | Endpoints and auth, store URL allowlist, delivery retries, multi-store comparison |
-| [Local development](docs/local-development.md) | Environment, running both services, quality gates |
-| [n8n workflows](docs/n8n.md) | n8n on Cloud Run, alert dispatcher, Telegram command bot, webhook registration and smoke tests |
-| [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification, alert setup and triage |
+| [Local development](docs/local-development.md) | Environment, running the services, quality gates |
+| [n8n workflow](docs/n8n.md) | n8n on Cloud Run, the alert dispatcher and its smoke test |
+| [Deployment](docs/deployment.md) | Staged Terraform bootstrap (including n8n and its owner account), secrets, GitHub variables, production verification, alert setup and triage, Telegram webhook registration |
 | [Contributing](CONTRIBUTING.md) | How to report a bug, propose a change and open a pull request |
 | [Security policy](SECURITY.md) | How to report a vulnerability |
 
@@ -265,9 +266,11 @@ Running the stack in production surfaced problems that the test suites could not
   the problem, and was rejected on cost.
 - **One Telegram command, two replies.** n8n takes 90–100 s to start from zero, but Telegram re-sends
   an update when it gets no answer within about 60 s, so the first command after an idle period ran
-  twice. The bot now stores each `update_id` before it acts and drops exact repeats
-  ([#32](https://github.com/Jos3Vitor34/spawn-ops/pull/32)). Keeping only the highest id seen would be simpler, but Telegram can deliver updates
-  out of order, and a valid command could be lost.
+  twice. Storing each `update_id` before acting stopped the repeats
+  ([#32](https://github.com/Jos3Vitor34/spawn-ops/pull/32)), but the first reply still took about two minutes. In a test of both Cloud
+  Run execution environments, n8n started in a median of 66 to 82 s, still too slow for a chat. So the
+  commands moved to a small Go service, and n8n kept the scheduled alerts, where nobody is waiting
+  ([research](specs/005-telegram-bot-go/research.md)).
 - **A cheap trigger kept the database awake.** Each n8n wake-up keeps Neon's compute active for
   about 20 minutes, so a dispatch every 30 minutes kept it active most of the day. The dispatcher
   now runs 15 minutes after each collection (about 10 compute-hours a month), and Terraform can
@@ -286,8 +289,8 @@ Running the stack in production surfaced problems that the test suites could not
 - **Catalog prices can be up to 6 hours old.** Scheduled collection runs every 6 hours; only the
   comparison endpoint queries the storefronts live.
 - **Cold starts.** Scale-to-zero trades the latency of the first request for cost. The first
-  Telegram command after an idle period has to start n8n, `analytics-py` and `collector-go`, and its
-  reply takes up to about two minutes. Later replies take seconds.
+  Telegram command after an idle period has to start `telegram-bot-go`, `analytics-py` and
+  `collector-go`. The bot waits at most 20 s for the prices, then says that the request timed out.
 - **Alerts cover the platform, not each Discord or Telegram delivery.** A delivery that runs out of
   retries is marked `dead_letter` in PostgreSQL, and no alert watches that table.
 - **n8n runs as a single instance.** Without a queue broker, n8n keeps in-process state, so the
@@ -306,8 +309,9 @@ Running the stack in production surfaced problems that the test suites could not
 This repository follows [Spec Kit](https://github.com/github/spec-kit). The design artifacts for
 Phase 1 are in [`specs/001-game-price-radar/`](specs/001-game-price-radar/), for Phase 2 in
 [`specs/002-multistore-price-comparison/`](specs/002-multistore-price-comparison/), for serverless
-n8n in [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/) and for monitoring in
-[`specs/004-monitoring-as-code/`](specs/004-monitoring-as-code/): spec, plan, research decisions,
+n8n in [`specs/003-n8n-cloud-run/`](specs/003-n8n-cloud-run/), for monitoring in
+[`specs/004-monitoring-as-code/`](specs/004-monitoring-as-code/) and for the Telegram bot in
+[`specs/005-telegram-bot-go/`](specs/005-telegram-bot-go/): spec, plan, research decisions,
 data model (where there is one), contracts, tasks and quickstart. The governing rules are in the
 project constitution, [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 

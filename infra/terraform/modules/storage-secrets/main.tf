@@ -20,6 +20,9 @@ locals {
     # that encrypts the credentials n8n stores there.
     "N8N_DB_PASSWORD",
     "N8N_ENCRYPTION_KEY",
+    # telegram-bot-go (005 R-003): the bot's token and the secret that Telegram sends with each update.
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_WEBHOOK_SECRET",
   ])
 }
 

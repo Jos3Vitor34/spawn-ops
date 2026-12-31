@@ -32,7 +32,7 @@ cd infra/terraform/environments/prod
 terraform init -backend-config="bucket=${STATE_BUCKET}"
 ```
 
-### Step 2: create the n8n database and its local variables
+### Step 2: create the n8n database and the local variables
 
 n8n keeps its owner account, workflows and encrypted credentials in its own database on the same
 Neon project, isolated from the `analytics-py` schema and its Alembic migrations.
@@ -43,14 +43,24 @@ Neon project, isolated from the `analytics-py` schema and its Alembic migrations
    database migrations at startup, and they need a real session, which PgBouncer's transaction
    mode does not provide. With at most one n8n instance, the direct endpoint uses very few
    connections.
-3. Every plan needs the two root variables that have no default, so put them in a local,
-   gitignored file (`*.auto.tfvars` is in `.gitignore`) before the first apply:
+3. Every plan needs the three root variables that have no default, so put them in local,
+   gitignored files (`*.auto.tfvars` is in `.gitignore`) before the first apply:
 
    ```hcl
    # infra/terraform/environments/prod/n8n.auto.tfvars
    n8n_db_host = "ep-xxxx-xxxx.<region>.aws.neon.tech"
    n8n_db_user = "n8n_user"
    ```
+
+   ```hcl
+   # infra/terraform/environments/prod/telegram.auto.tfvars
+   telegram_owner_chat_id = "123456789"   # the only chat the Telegram bot obeys
+   ```
+
+   In a private chat with the bot, the chat ID is your numeric Telegram user ID — prefer your
+   private chat over a group chat, because any member of a group can issue commands. To find it,
+   send the bot a message and read `message.chat.id` in the Bot API's `getUpdates`, which works only
+   while the bot has no webhook.
 
 ### Step 3: staged apply (APIs, secret shells, service accounts, WIF)
 
@@ -62,11 +72,11 @@ terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}" \
 ```
 
 This apply enables the APIs and creates the Secret Manager secrets (without versions), the
-catalog bucket, the six service accounts (including `sa-n8n`, which can read only the two n8n
-secrets) and the WIF pool and provider. Terraform warns that
+catalog bucket, the seven service accounts (including `sa-n8n` and `sa-telegram-bot`, which can
+read only the secrets of their own service) and the WIF pool and provider. Terraform warns that
 `-target` is for exceptional use; it is expected here.
 
-### Step 4: add the five secret versions
+### Step 4: add the seven secret versions
 
 Cloud Run refuses to create a revision that references a secret without a version, so populate
 them before the full apply. Read each value from the prompt, so it never lands in shell history
@@ -81,7 +91,10 @@ openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add OPERATOR_API_T
 read -rsp 'Neon n8n role password: ' N8N_DB_PASSWORD; echo
 printf '%s' "$N8N_DB_PASSWORD" | tr -d '\r\n' | gcloud secrets versions add N8N_DB_PASSWORD --data-file=-
 openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add N8N_ENCRYPTION_KEY --data-file=-
-unset NEON_POOLED_URL NEON_DIRECT_URL N8N_DB_PASSWORD
+read -rsp 'Telegram bot token: ' TELEGRAM_BOT_TOKEN; echo
+printf '%s' "$TELEGRAM_BOT_TOKEN" | tr -d '\r\n' | gcloud secrets versions add TELEGRAM_BOT_TOKEN --data-file=-
+openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add TELEGRAM_WEBHOOK_SECRET --data-file=-
+unset NEON_POOLED_URL NEON_DIRECT_URL N8N_DB_PASSWORD TELEGRAM_BOT_TOKEN
 ```
 
 - `NEON_DATABASE_URL`: the Neon **pooled** (`-pooler`) connection string, used by the runtime.
@@ -102,10 +115,17 @@ unset NEON_POOLED_URL NEON_DIRECT_URL N8N_DB_PASSWORD
   could no longer decrypt them, and every credential would have to be created again. Back the
   key up in your password manager instead
   (`gcloud secrets versions access latest --secret=N8N_ENCRYPTION_KEY`).
-- On Cloud Run, `analytics-py` refuses to start with an `OPERATOR_API_TOKEN` shorter than 32
-  characters, or with whitespace at either end. The command above creates 64 characters.
+- `TELEGRAM_BOT_TOKEN`: the token that @BotFather gave you. `TELEGRAM_WEBHOOK_SECRET`: Telegram sends
+  it with every update, so that the bot can tell Telegram from anyone else. It needs at least 32
+  characters from `A-Z`, `a-z`, `0-9`, `_` and `-`.
+- On Cloud Run, `analytics-py` and `telegram-bot-go` refuse to start with an `OPERATOR_API_TOKEN`
+  shorter than 32 characters, or with whitespace at either end. The command above creates 64 characters.
 - Keep the operator token in your password manager. n8n and operators need it, and you can read
   it back with `gcloud secrets versions access latest --secret=OPERATOR_API_TOKEN`.
+- Whenever you rotate or replace a secret version (except `N8N_ENCRYPTION_KEY`, which must never
+  be rotated), destroy superseded versions with
+  `gcloud secrets versions destroy <N> --secret=<NAME>` so old enabled versions do not keep billing
+  at US$ 0.06/version/month above the 6-version free tier.
 
 ### Step 5: private n8n service and owner account
 
@@ -131,10 +151,11 @@ terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}"
 This apply creates:
 
 - Artifact Registry;
-- the `collector-go` and `analytics-py` Cloud Run services, on a public placeholder image
-  whose image and client fields Terraform ignores afterwards;
-- the public `allUsers` invoker on `n8n` (Telegram cannot send IAM tokens, so the workflows
-  authenticate each webhook themselves) and the `n8n-dispatch-alerts` Cloud Scheduler job,
+- the `collector-go`, `analytics-py` and `telegram-bot-go` Cloud Run services, on a public placeholder
+  image whose image and client fields Terraform ignores afterwards;
+- the public `allUsers` invoker on `telegram-bot-go` (Telegram cannot send IAM tokens, so the service
+  authenticates each update itself);
+- the public `allUsers` invoker on `n8n` (the workflow authenticates its webhook itself) and the `n8n-dispatch-alerts` Cloud Scheduler job,
   which calls the dispatcher webhook 15 minutes after each collection (`15 */6 * * *`) with an
   OIDC token of `sa-scheduler` (`n8n_dispatch_paused = true` pauses it);
 - Pub/Sub: the topic, the DLQ, the DLQ pull subscription, the OIDC push subscription, and
@@ -181,9 +202,10 @@ gh variable set GCP_REGION --body "$REGION"   # optional, defaults to us-central
 
 `deploy.yml` runs automatically after a successful CI run on a push to `main`. You can also start
 it by hand with `gh workflow run deploy.yml --ref main`. It authenticates through WIF, builds
-both images, gates them with `trivy image` (HIGH/CRITICAL), pushes them, runs
+the three images, gates them with `trivy image` (HIGH/CRITICAL), pushes them, runs
 `alembic upgrade head` against the direct Neon URL, deploys the revisions with
-`min-instances=0` (`collector-go`: max 2 instances, concurrency 8, matching Terraform), and
+`min-instances=0` (`collector-go`: max 2 instances, concurrency 8; `telegram-bot-go`: max 1
+instance, concurrency 8; both matching Terraform), and
 verifies the scale-to-zero guardrail. It does not touch `n8n`: Terraform owns its pinned
 image, so an n8n upgrade is a change to `n8n_image` followed by `terraform apply` (see
 [Upgrading n8n](#upgrading-n8n)).
@@ -219,10 +241,11 @@ N8N_URI=$(terraform output -raw n8n_uri)
 curl -fsS "$N8N_URI/healthz/readiness"    # {"status":"ok"}
 ```
 
-Then import and smoke-test the n8n workflows as described in [n8n alert workflow](n8n.md#n8n-alert-workflow)
-and [n8n Telegram command bot](n8n.md#n8n-telegram-command-bot).
+Then import and smoke-test the [n8n alert workflow](n8n.md#n8n-alert-workflow), and connect the Telegram
+bot in [Step 10](#step-10-connect-the-telegram-bot).
 
-A healthy deployment looks like this in the Cloud Run console: the `n8n`, `analytics-py` and
+A healthy deployment looks like this in the Cloud Run console (captured before `telegram-bot-go`
+existed): the `n8n`, `analytics-py` and
 `collector-go` services in `us-central1`, scaling between bursts over the last 7 days. The
 `n8n-import-test` entry in the chart legend is a temporary service from the n8n image-import
 test, deleted afterwards.
@@ -300,6 +323,95 @@ and a failed one writes 1 `INFO` and 1 `ERROR`. Do not read `INFO / 2` as the nu
 Pausing `collector-go-collect` for longer than the absence window opens the "no price events" alert.
 Snooze the policy in the console before planned maintenance.
 
+### Step 10: connect the Telegram bot
+
+`telegram-bot-go` answers `/price`, `/preco` and `/watch` from the owner's chat (see
+[Telegram command bot](architecture.md#telegram-command-bot)). Register its webhook once. The token and
+the secret are passed to `curl` through file descriptors, so they stay out of shell history and the
+process list:
+
+```bash
+BOT_URI=$(terraform output -raw telegram_bot_uri)
+TELEGRAM_BOT_TOKEN=$(gcloud secrets versions access latest --secret=TELEGRAM_BOT_TOKEN | tr -d '\r\n')
+TELEGRAM_WEBHOOK_SECRET=$(gcloud secrets versions access latest --secret=TELEGRAM_WEBHOOK_SECRET | tr -d '\r\n')
+curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TELEGRAM_BOT_TOKEN") \
+  -H 'Content-Type: application/json' \
+  -d @<(printf '{"url":"%s/webhook/telegram","secret_token":"%s","allowed_updates":["message"]}' \
+    "$BOT_URI" "$TELEGRAM_WEBHOOK_SECRET")
+curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/getWebhookInfo"\n' "$TELEGRAM_BOT_TOKEN")
+unset TELEGRAM_BOT_TOKEN TELEGRAM_WEBHOOK_SECRET
+```
+
+`getWebhookInfo` must show the `telegram-bot-go` URL, `allowed_updates: ["message"]` and no
+`last_error_message`. On failure, `--fail-with-body` prints Telegram's error description, which never
+contains the token.
+
+Then test it:
+
+1. **Missing secret.** This request must return HTTP 403 `{"error":"forbidden"}`:
+
+   ```bash
+   curl -i -X POST "$BOT_URI/webhook/telegram" -H 'Content-Type: application/json' -d '{}'
+   ```
+
+2. **Owner, cold start.** Wait until the service has scaled to zero (about 15 minutes without
+   requests), then send `/price hades` from the owner's chat. Exactly one reply arrives, within 30
+   seconds. `/price cyberpunk` shows a GOG link that opens the game.
+3. **Other commands.** `/watch epic cyberpunk-2077 BRL 7500` confirms the listing (it creates or updates
+   it), and a plain text message gets the usage hint.
+4. **Other chat.** Send `/price hades` from a second chat. It must get no reply.
+5. **Logs.** `gcloud run services logs read telegram-bot-go --region="$REGION"` shows JSON entries with a
+   `trace_id`, and no token, chat ID or message text.
+
+If the webhook secret leaks, add a new version of `TELEGRAM_WEBHOOK_SECRET` (Step 4), deploy again with
+`gh workflow run deploy.yml --ref main`, because an instance reads its secrets only when it starts, and
+run the block above again.
+
+### Moving the Telegram bot out of n8n
+
+Until feature 005, an n8n workflow answered the Telegram commands. To move an existing deployment, with
+the old workflow still published as the way back:
+
+1. Create `telegram.auto.tfvars` (Step 2).
+2. Create the two secret shells and `sa-telegram-bot`:
+
+   ```bash
+   terraform apply -var="project_id=${PROJECT_ID}" -var="region=${REGION}" \
+     -target=module.storage_secrets -target=module.iam_wif
+   ```
+
+3. Add only the two Telegram secret versions. Generate a new webhook secret, and keep the old one until
+   the end:
+
+   ```bash
+   read -rsp 'Telegram bot token: ' TELEGRAM_BOT_TOKEN; echo
+   printf '%s' "$TELEGRAM_BOT_TOKEN" | tr -d '\r\n' | gcloud secrets versions add TELEGRAM_BOT_TOKEN --data-file=-
+   openssl rand -hex 32 | tr -d '\r\n' | gcloud secrets versions add TELEGRAM_WEBHOOK_SECRET --data-file=-
+   unset TELEGRAM_BOT_TOKEN
+   ```
+
+4. Run the full apply (Step 6) **before** the new version reaches `main`: `deploy.yml` deploys
+   `telegram-bot-go` and fails if Terraform has not created it. Then merge, and wait for the deployment.
+5. Register the webhook and test it (Step 10). Telegram has one webhook per bot, so this moves all the
+   commands at once.
+6. **If something fails**, point Telegram back at n8n, with the old secret:
+
+   ```bash
+   N8N_URI=$(terraform output -raw n8n_uri)
+   read -rsp 'Old webhook secret: ' N8N_WEBHOOK_SECRET; echo
+   TELEGRAM_BOT_TOKEN=$(gcloud secrets versions access latest --secret=TELEGRAM_BOT_TOKEN | tr -d '\r\n')
+   curl -sS --fail-with-body -K <(printf 'url = "https://api.telegram.org/bot%s/setWebhook"\n' "$TELEGRAM_BOT_TOKEN") \
+     -H 'Content-Type: application/json' \
+     -d @<(printf '{"url":"%s/webhook/spawnops-telegram-bot","secret_token":"%s","allowed_updates":["message"]}' \
+       "$N8N_URI" "$N8N_WEBHOOK_SECRET")
+   unset TELEGRAM_BOT_TOKEN N8N_WEBHOOK_SECRET
+   ```
+
+7. Once the new bot works, open n8n: unpublish and delete the workflow `SpawnOps — Telegram Command Bot`,
+   and delete the Data Table `spawnops_telegram_dedup` and the credential
+   `SpawnOps Telegram webhook secret`. Keep `SpawnOps Telegram bot` and `SpawnOps operator API token`:
+   the alert workflow uses them.
+
 ### Adding n8n to an existing deployment
 
 A deployment bootstrapped before n8n moved to Cloud Run only needs the n8n parts:
@@ -323,16 +435,16 @@ A deployment bootstrapped before n8n moved to Cloud Run only needs the n8n parts
    ```
 
 4. Step 5 (private service and owner account), then Step 6 (full apply).
-5. The readiness check from Step 8, then the workflow import. Deactivate both workflows on the
-   old n8n instance before you publish them on Cloud Run: otherwise alerts are dispatched
-   twice, and the old Telegram trigger can take the bot's webhook back.
+5. The readiness check from Step 8, then the workflow import. Deactivate the workflows on the old n8n
+   instance first: otherwise alerts are dispatched twice, and an old Telegram trigger can take the bot's
+   webhook back.
 
 ### Upgrading n8n
 
 Terraform owns the n8n image (`n8n_image`), so an upgrade is a new image followed by
 `terraform apply`. On its first start, a new n8n version migrates the `n8n` database in a single
 transaction, and some migrations are one-way (from n8n 3.0, credentials are encrypted with a data
-key that n8n stores in the database). Read the release's breaking changes and test both workflows
+key that n8n stores in the database). Read the release's breaking changes and test the workflow
 on the new version before you upgrade production. If the release drops the in-memory scheduler,
 remove `N8N_SCHEDULER_ENABLED=false` from the module first and check the idle behavior again
 (see [n8n.md](n8n.md#n8n-on-cloud-run)).

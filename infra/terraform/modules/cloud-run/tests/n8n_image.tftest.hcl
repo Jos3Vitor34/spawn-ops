@@ -20,8 +20,12 @@ variables {
   n8n_db_host                  = "ep-test.us-east-2.aws.neon.tech"
   n8n_db_user                  = "n8n_owner"
   # A Secret Manager secret ID, not a password (false positive of the gitleaks hashicorp-tf-password rule).
-  n8n_db_password_secret_id    = "N8N_DB_PASSWORD" # gitleaks:allow
-  n8n_encryption_key_secret_id = "N8N_ENCRYPTION_KEY"
+  n8n_db_password_secret_id         = "N8N_DB_PASSWORD" # gitleaks:allow
+  n8n_encryption_key_secret_id      = "N8N_ENCRYPTION_KEY"
+  telegram_bot_sa_email             = "sa-telegram-bot@spawnops-test.iam.gserviceaccount.com"
+  telegram_bot_token_secret_id      = "TELEGRAM_BOT_TOKEN"
+  telegram_webhook_secret_secret_id = "TELEGRAM_WEBHOOK_SECRET"
+  telegram_owner_chat_id            = "123456789"
 }
 
 run "accepts_default_3_x_image" {

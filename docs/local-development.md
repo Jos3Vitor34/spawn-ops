@@ -2,7 +2,7 @@
 
 > Português: [local-development.pt-BR.md](local-development.pt-BR.md)
 
-Run both services locally against PostgreSQL 16 and the Pub/Sub emulator, then run the same gates as CI.
+Run the services locally against PostgreSQL 16 and the Pub/Sub emulator, then run the same gates as CI.
 
 ## Local development
 
@@ -31,20 +31,21 @@ first, every new database connection otherwise waits for an IPv4 fallback.
 cp .env.example .env.local   # from the repository root
 ```
 
-[`.env.example`](../.env.example) lists the settings of both services, with local-only defaults that
+[`.env.example`](../.env.example) lists the settings of the services, with local-only defaults that
 work with `docker-compose.yml`. Git ignores `.env.local`. Never commit real credentials.
 
-Neither service reads `.env.local` by itself. Export it into each terminal before you start a
+No service reads `.env.local` by itself. Export it into each terminal before you start a
 service; the relative manifest paths assume that you then `cd` into the service directory:
 
 ```bash
 set -a; . ./.env.local; set +a   # from the repository root
 ```
 
-Both services fail closed on Cloud Run (`K_SERVICE` set) when they see local-only settings:
+The services fail closed on Cloud Run (`K_SERVICE` set) when they see local-only settings:
 - `analytics-py` refuses `PUBSUB_OIDC_VERIFY=false` and `COLLECTOR_OIDC_ENABLED=false`;
 - `collector-go` refuses `CATALOG_MANIFEST_PATH`, `PUBSUB_EMULATOR_HOST` and
-  `STORAGE_EMULATOR_HOST`.
+  `STORAGE_EMULATOR_HOST`;
+- `telegram-bot-go` refuses `ALLOW_INSECURE_ANALYTICS_URL=true`.
 
 ### 3. Migrate and run
 
@@ -93,6 +94,25 @@ go run ./cmd/collector             # listens on :8080
 curl -X POST http://127.0.0.1:8080/internal/collect
 ```
 
+Start `telegram-bot-go` and send it a command as Telegram would:
+
+```bash
+# Terminal 4: telegram-bot-go (from the repository root)
+set -a; . ./.env.local; set +a
+cd services/telegram-bot-go
+PORT=8081 go run ./cmd/telegram-bot
+
+# Any terminal with .env.local exported (step 2)
+curl -X POST http://127.0.0.1:8081/webhook/telegram \
+  -H "X-Telegram-Bot-Api-Secret-Token: ${TELEGRAM_WEBHOOK_SECRET}" \
+  -d '{"update_id":1,"message":{"chat":{"id":123456789},"text":"/price hades"}}'
+```
+
+It answers `{"ok":true}`. With the fake token of `.env.example`, Telegram rejects the reply and the log
+shows `telegram_reply_failed`. To see the replies, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_OWNER_CHAT_ID`
+in `.env.local` to a test bot of your own and your chat with it. Repeat the request with another
+`update_id`, because the bot ignores one that it has already seen.
+
 The full end-to-end validation scenarios (catalog and auth, collection and log correlation,
 idempotent ingestion and alert suppression, currency-grouped queries and delivery acks) are in
 [`specs/001-game-price-radar/quickstart.md`](../specs/001-game-price-radar/quickstart.md). The
@@ -106,8 +126,8 @@ All gates must pass before a commit or merge. CI enforces them in `.github/workf
 CodeQL runs only on GitHub (`.github/workflows/codeql.yml`) and reports to code scanning.
 
 ```bash
-# Go (services/collector-go/)
-# CI also requires at least 85% total statement coverage
+# Go (in services/collector-go/ and in services/telegram-bot-go/)
+# CI also requires at least 85% total statement coverage in each
 go vet ./... && golangci-lint run && go test -race -cover ./... && govulncheck ./...
 
 # Python (services/analytics-py/, with PostgreSQL from docker compose running)
